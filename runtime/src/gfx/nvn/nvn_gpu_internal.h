@@ -293,11 +293,13 @@ bool scale_in_use();
 // [nvn] dynres_host (nvn_gpu_texture.cpp): dynamic resolution on the host's images instead of the game's rebuild. The scene's render
 // targets (bound in a frame before its upscaler evaluation, never after it) take the controller's scale; all of them are remade at one
 // frame start. dynres_host_targets: the render targets of a pass about to open (no pass open), before attach_targets scales them;
-// dynres_host_upscale: an upscaler evaluation into `out`; dynres_host_frame: the first submission of a frame (no pass open).
+// dynres_host_upscale: an upscaler evaluation into `out`; dynres_host_present: a present (the frame window ends there);
+// dynres_host_frame: before the first pass or dispatch after a present (no pass open), where a new scale is taken.
 bool dynres_host_on();
 void dynres_host_targets(Texture* const* ts, uint32_t n);
 void dynres_host_upscale(Texture* out);
-void dynres_host_frame(Frame& f, uint64_t presents);
+void dynres_host_present();
+void dynres_host_frame(Frame& f);
 // [nvn] dynres (nvn_gpu_texture.cpp): a frame-rate controller for a render scale the game module applies.
 void dynres_enable(void (*apply)(float scale));                           // turns it on; apply runs on the render thread
 void dynres_on(bool on);                                                 // from a menu, after dynres_enable: off puts the scale back to 1

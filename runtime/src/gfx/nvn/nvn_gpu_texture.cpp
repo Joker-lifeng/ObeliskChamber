@@ -1236,7 +1236,9 @@ float g_scale = 1.0f;                   // render thread: the scene targets' sca
 float g_want = 1.0f;                    // render thread: the controller's scale, taken at the next frame start
 bool g_ever = false;                    // a scale under 1 was in force once (support_for_draw looks for scaled textures from then on)
 bool g_upscaled = false;                // this frame had an upscaler evaluation
-uint64_t g_presents = UINT64_MAX;
+uint64_t g_presents = 0;                // presents seen (dyn_seen marks)
+bool g_pending = false;                 // a present happened: dynres_host_frame looks at the scale before the next pass
+bool g_fresh = false;                   // targets became scene targets at the last present
 std::vector<Ref<Texture>> g_before;     // targets first seen this frame before its evaluation, not classified yet
 uint32_t g_scene_n = 0, g_output_n = 0;
 }  // namespace dynhost
@@ -1986,11 +1988,13 @@ void dynres_host_targets(Texture* const* ts, uint32_t n) {
     // output side: after this frame's evaluation, or in one pass with an output-side target or one that cannot be scaled (attach_targets
     // would bring its partners to that target's scale in every frame)
     const char* why = dynhost::g_upscaled ? "drawn after the upscaler" : nullptr;
+    uint32_t by = 0;     // the target that made the pass output side (for the log)
     for (uint32_t i = 0; i < n && !why; ++i) {
         TexGpu* g = tex_or_null(ts[i]);
         if (!g) continue;
-        if (g->dyn_class == 2) why = "in a pass with an output-side target";
-        else if (!scalable_shape(*ts[i]) || g->scale_blocked || g->transcoded || is_block_format(g->format)) why = "in a pass with a target that cannot be scaled";
+        if (g->dyn_class == 2) why = "in a pass with output-side texture";
+        else if (!scalable_shape(*ts[i]) || g->scale_blocked || g->transcoded || is_block_format(g->format)) why = "in a pass with unscalable texture";
+        if (why) by = ts[i]->id;
     }
     if (why) {
         for (uint32_t i = 0; i < n; ++i) {
@@ -2000,7 +2004,8 @@ void dynres_host_targets(Texture* const* ts, uint32_t n) {
             g->dyn_class = 2;     // a scaled image goes back to the full size when attach_targets binds it (tex_scale_wanted)
             ++dynhost::g_output_n;
             static int logged = 0;
-            if (logged++ < 40) NXLOG_I(kTag, "[dynres] host: texture %u %s %dx%d keeps its size (%s)", ts[i]->id, g->fmt ? g->fmt->name : "?", ts[i]->b.width, ts[i]->b.height, why);
+            if (logged++ < 400) NXLOG_I(kTag, "[dynres] host: texture %u %s %dx%d keeps its size (%s%s%.0u)", ts[i]->id, g->fmt ? g->fmt->name : "?", ts[i]->b.width, ts[i]->b.height, why,
+                                       by ? " " : "", by);
         }
         return;
     }
@@ -2020,23 +2025,32 @@ void dynres_host_upscale(Texture* out) {
     if (out) dynres_host_targets(one, 1);     // g_upscaled is set: the output is output side
 }
 
-void dynres_host_frame(Frame& f, uint64_t presents) {
-    if (!dynres_host_on() || presents == dynhost::g_presents) return;
-    dynhost::g_presents = presents;
-    bool fresh = false;
+// The frame window ends at the present itself, not at the next submission: a submission may hold the end of one frame, its present and
+// the start of the next, and the next frame's scene passes would otherwise count as drawn after the upscaler.
+void dynres_host_present() {
+    if (!dynres_host_on()) return;
+    ++dynhost::g_presents;
     if (dynhost::g_upscaled) {
         for (const Ref<Texture>& t : dynhost::g_before) {
             TexGpu* g = tex_or_null(t.get());
             if (!g || g->dyn_class != 0) continue;
             g->dyn_class = 1;
             ++dynhost::g_scene_n;
-            fresh = true;
+            dynhost::g_fresh = true;
             static int logged = 0;
-            if (logged++ < 40) NXLOG_I(kTag, "[dynres] host: texture %u %s %dx%d is a scene target", t->id, g->fmt ? g->fmt->name : "?", t->b.width, t->b.height);
+            if (logged++ < 400) NXLOG_I(kTag, "[dynres] host: texture %u %s %dx%d is a scene target", t->id, g->fmt ? g->fmt->name : "?", t->b.width, t->b.height);
         }
     }
     dynhost::g_before.clear();
     dynhost::g_upscaled = false;
+    dynhost::g_pending = true;
+}
+
+void dynres_host_frame(Frame& f) {
+    if (!dynhost::g_pending) return;
+    dynhost::g_pending = false;
+    const bool fresh = dynhost::g_fresh;
+    dynhost::g_fresh = false;
     const bool change = dynhost::g_want != dynhost::g_scale;
     if (!change && !(fresh && dynhost::g_scale != 1.0f)) return;
     const float from = dynhost::g_scale;

@@ -867,6 +867,7 @@ float attach_targets(bool fix) {
     if (S.depth_tex) ts[n++] = S.depth_tex.get();
     const bool host = dynres_host_on();     // [nvn] dynres_host: a scene target brought to 1 here is not blocked for good
     if (host && fix) {
+        dynres_host_frame(*F);     // the first pass after a present takes a new scale, for every scene target at once
         for (uint32_t i = 0; i < n; ++i) tex_gpu_attachment(ts[i]);
         dynres_host_targets(ts, n);
     }
@@ -6855,7 +6856,7 @@ void replay_begin_submit(Frame& f) {
     F = &f;
     tex_poll_cpu_writes();
     dynres_tick(counters().presents.load());
-    dynres_host_frame(f, counters().presents.load());   // [nvn] dynres_host: a new scale (or new scene targets) at the frame start
+    if (dynres_host_on()) dynres_host_frame(f);   // [nvn] dynres_host: a new scale (or new scene targets) after a present
     untile_scratch_tick(counters().presents.load());
     if (extras::LowLatency* ll = extras::lowlat()) ll->submit_begin();     // RENDERSUBMIT_START of the frame (S14)
     if (g_trace_frame == -2) {

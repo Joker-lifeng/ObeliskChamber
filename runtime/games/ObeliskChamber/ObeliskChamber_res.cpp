@@ -500,6 +500,14 @@ void apply(Res& r) {
             rw = std::max(64, 2 * static_cast<int32_t>(std::lround(rw * static_cast<double>(dyn) / 2)));
             rh = std::max(64, 2 * static_cast<int32_t>(std::lround(rh * static_cast<double>(dyn) / 2)));
         }
+        // [nvn] dynres_host: at the output size the game draws into its scene depth and G-buffer again after the upscaler, so the host could
+        // not scale them; 1/120 under it the game keeps its own output-size targets (3840x2160 -> 3808x2142, inside DLSS's DLAA range).
+        // The November version of [nvn] dynres did the same (dc06f124).
+        static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", false);
+        if (host_dyn && rw == ow && rh == oh) {
+            rw = 2 * static_cast<int32_t>(rw * 119LL / 240), rh = 2 * static_cast<int32_t>(rh * 119LL / 240);
+            if (first && i == 0) NXLOG_I(kTag, "[dynres] host: render %dx%d, 1/120 under the output %dx%d (the scene's targets must differ from the output's)", rw, rh, ow, oh);
+        }
         if (r.nudge && rh >= 128) rh -= 2;
         const int32_t sizes[4] = {ow, oh, rw, rh};
         std::memcpy(reinterpret_cast<void*>(cfg[i]), sizes, sizeof sizes);
