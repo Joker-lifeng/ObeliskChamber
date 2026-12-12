@@ -23,6 +23,7 @@
 #include "nxrt/config.h"
 #include "nxrt/extras.h"
 #include "nxrt/gfx.h"
+#include "nxrt/gfx_tuning.h"
 #include "nxrt/log.h"
 
 #include "../../../third_party/nvidia_streamline/include/sl.h"
@@ -230,7 +231,9 @@ public:
             sl::DLSSMode m = sl::DLSSMode::eDLAA;
             Range rg{f.out.width, f.out.height, f.out.width, f.out.height};
             const double r = static_cast<double>(f.out.width) / static_cast<double>(f.render.width);
-            if (!dlaa_ && r > 1.0005) {   // any smaller input is a scaling mode's: DLAA's range is the output size alone ([nvn] dynres renders 1/120 under it)
+            // any smaller input is a scaling mode's: DLAA's range is the output size alone. Chosen DLAA too while [nvn] dynres_host has the scene
+            // under the full size (the input is smaller only for that while).
+            if ((!dlaa_ || gfx::tuning().dynres_host_scale.load(std::memory_order_relaxed) < 1.0f) && r > 1.0005) {
                 static constexpr struct { sl::DLSSMode m; double scale; } kModes[] = {
                     {sl::DLSSMode::eUltraQuality, 1.3}, {sl::DLSSMode::eMaxQuality, 1.5}, {sl::DLSSMode::eBalanced, 1.0 / 0.58},
                     {sl::DLSSMode::eMaxPerformance, 2.0}, {sl::DLSSMode::eUltraPerformance, 3.0}};
