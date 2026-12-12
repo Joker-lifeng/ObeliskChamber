@@ -387,6 +387,15 @@ void render_loop() {
     log_set_thread_name("nvn-render");
     diag_register_thread("nvn-render", nullptr);   // so the freeze watchdog and the stall sampler can see its stack
     nxrt::hitch_set_render_thread();
+    {   // [sched] render_thread_priority: this thread's own Windows priority (render_priority is for its record worker)
+        std::string v = config_get_str("sched", "render_thread_priority", "normal");
+        for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (v == "above" || v == "above_normal") {
+            const bool ok = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) != 0;
+            NXLOG_I(kTag, "render_thread_priority above: the render thread runs at above-normal priority%s ([sched] render_thread_priority)",
+                    ok ? "" : " (SetThreadPriority failed)");
+        }
+    }
     for (;;) {
         std::function<void()> job;
         {
