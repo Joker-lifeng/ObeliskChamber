@@ -1074,7 +1074,8 @@ float render_scale_now() {
 // percent, otherwise it is undone and that level is left alone for a while (a CPU-limited scene gains nothing from fewer pixels);
 // under the target it also tries a step up now and then and keeps it when that costs less than the same percentage.
 // (The first version scaled the host images of the scene's targets instead, [gfx] render_scale's way: the game's shaders read some of
-// them by pixel position, which showed the scene shrunk, and it was slower. Removed.)
+// them by pixel position, which showed the scene shrunk, and it was slower. Removed. [nvn] dynres_host is a second try, below: the shrunk
+// scene came from targets of one pass at mixed sizes, so it scales whole frames of scene targets at once.)
 namespace dynres {
 constexpr float kStep = 0.10f;
 std::atomic<void (*)(float)> g_apply{nullptr};
@@ -1978,6 +1979,8 @@ float render_scale() { return render_scale_now(); }
 
 bool scale_in_use() { return dynhost::g_ever || render_scale_now() != 1.0f; }
 
+bool tex_dyn_scene(Texture* t) { return dynres_host_on() && t && t->gpu && !t->gpu->failed && t->gpu->dyn_class == 1; }
+
 bool dynres_host_on() {
     static const bool on = nxrt::config_get_bool("nvn", "dynres_host", false);
     return on;
@@ -2059,11 +2062,12 @@ void dynres_host_frame(Frame& f) {
     gfx::tuning().dynres_host_scale.store(dynhost::g_scale, std::memory_order_relaxed);
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<Ref<Texture>> scene = texture_registry_collect([](const Texture& t, void*) { return t.gpu && !t.gpu->failed && t.gpu->dyn_class == 1; }, nullptr);
-    int remade = 0;
+    int remade = 0, failed = 0;
     for (const Ref<Texture>& t : scene) {
         const float want = tex_scale_wanted(t.get());
-        if (want != tex_scale(t.get()) && tex_rescale(t.get(), f, want, "dynamic resolution", false)) ++remade;
+        if (want != tex_scale(t.get())) (tex_rescale(t.get(), f, want, "dynamic resolution", false) ? remade : failed)++;
     }
+    if (dynhost::g_scale == 1.0f && !failed && render_scale_now() == 1.0f) dynhost::g_ever = false;   // support_for_draw's per-draw scan off again
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     NXLOG_I(kTag, "[dynres] host: scene targets %.2f -> %.2f%s: %d images remade in %.1f ms (%u scene targets, %u output side)", static_cast<double>(from),
             static_cast<double>(dynhost::g_scale), change ? "" : " (new scene targets)", remade, ms, dynhost::g_scene_n, dynhost::g_output_n);
@@ -2071,6 +2075,7 @@ void dynres_host_frame(Frame& f) {
 
 void dynres_enable(void (*apply)(float scale)) {
     if (!apply || dynres::g_apply.exchange(apply)) return;
+    if (dynres_host_on()) gfx::tuning().dynres_host_scale.store(1.0f, std::memory_order_relaxed);   // the upscaler: host dynres at full size
     NXLOG_I(kTag, "[dynres] on: target %.0f fps, lowest scale %.2f, least gain per step %.1f%%, steps of %.0f%%%s", dynres::target(),
             static_cast<double>(dynres::floor_scale()), dynres::min_gain(), static_cast<double>(dynres::kStep) * 100.0,
             dynres_host_on() ? "; [nvn] dynres_host: the host scales the scene's targets, the game keeps its render size" : "");
@@ -2163,7 +2168,7 @@ bool tex_rescale(Texture* t, Frame& f, float to, const char* why, bool for_good)
     std::string err;
     if (device().create_image(make_desc(s, g->format, g->usage, remake_flags(*g, s)), &ni, &err) != VK_SUCCESS) {
         NXLOG_W(kTag, "texture %u: cannot remake it at %ux%u (%s): it keeps scale %.3f", t->id, s.base.width, s.base.height, err.c_str(), g->scale);
-        if (to == 1.0f && for_good) g->scale_blocked = true;
+        if (to == 1.0f) g->scale_blocked = true;     // also for [nvn] dynres_host: no retry at every pass
         return false;
     }
     static int logged = 0;

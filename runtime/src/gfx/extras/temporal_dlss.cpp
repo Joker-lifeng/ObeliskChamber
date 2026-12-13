@@ -227,13 +227,24 @@ public:
         // The mode: kept while the input size stays in its dynamic range (the game may change its render size per frame), else the one
         // whose scale is nearest the actual ratio and whose range holds the input (DLAA at the same size).
         const bool same_out = f.out.width == last_out_.width && f.out.height == last_out_.height;
-        if (!same_out || !in_range(range_, f.render) || effective_preset() != last_preset_) {   // also when the model preset changed (F1)
+        // [nvn] dynres_host back at the full size: DLAA again (when chosen, or at render ratio 1), though the input may still be in the
+        // scaling mode's range
+        const float host_scale = gfx::tuning().dynres_host_scale.load(std::memory_order_relaxed);   // [nvn] dynres_host (0: off)
+        const bool dlaa_back = last_mode_ != sl::DLSSMode::eDLAA && host_scale >= 1.0f && f.render.width > 0 &&
+                               static_cast<double>(f.out.width) / static_cast<double>(f.render.width) <= (dlaa_ ? 1e9 : 1.01);
+        if (!same_out || !in_range(range_, f.render) || effective_preset() != last_preset_ || dlaa_back) {   // also when the model preset changed (F1)
             sl::DLSSMode m = sl::DLSSMode::eDLAA;
             Range rg{f.out.width, f.out.height, f.out.width, f.out.height};
+            // [nvn] dynres_host at the full size renders 1/120 under the output at render ratio 1: still DLAA (as at ratio 1 without it), whose own dynamic range holds that (3802..3840 at 4K),
+            // so the mode is not picked again every frame
+            if (host_scale >= 1.0f) {
+                Range dr;
+                if (range_for(s, sl::DLSSMode::eDLAA, f.out, &dr) && dr.max_w >= f.out.width) rg = dr;
+            }
             const double r = static_cast<double>(f.out.width) / static_cast<double>(f.render.width);
             // any smaller input is a scaling mode's: DLAA's range is the output size alone. Chosen DLAA too while [nvn] dynres_host has the scene
             // under the full size (the input is smaller only for that while).
-            if ((!dlaa_ || gfx::tuning().dynres_host_scale.load(std::memory_order_relaxed) < 1.0f) && r > 1.0005) {
+            if ((!dlaa_ || (host_scale > 0.0f && host_scale < 1.0f)) && r > (host_scale >= 1.0f ? 1.01 : 1.0005)) {   // the 1/120 is not a smaller input
                 static constexpr struct { sl::DLSSMode m; double scale; } kModes[] = {
                     {sl::DLSSMode::eUltraQuality, 1.3}, {sl::DLSSMode::eMaxQuality, 1.5}, {sl::DLSSMode::eBalanced, 1.0 / 0.58},
                     {sl::DLSSMode::eMaxPerformance, 2.0}, {sl::DLSSMode::eUltraPerformance, 3.0}};

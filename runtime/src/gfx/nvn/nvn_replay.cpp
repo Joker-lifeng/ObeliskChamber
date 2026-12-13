@@ -865,7 +865,7 @@ float attach_targets(bool fix) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < S.ncolor && i < 8; ++i) if (S.color_tex[i]) ts[n++] = S.color_tex[i].get();
     if (S.depth_tex) ts[n++] = S.depth_tex.get();
-    const bool host = dynres_host_on();     // [nvn] dynres_host: a scene target brought to 1 here is not blocked for good
+    const bool host = dynres_host_on();     // [nvn] dynres_host: classification, and a scene target brought to 1 here is not blocked for good
     if (host && fix) {
         dynres_host_frame(*F);     // the first pass after a present takes a new scale, for every scene target at once
         for (uint32_t i = 0; i < n; ++i) tex_gpu_attachment(ts[i]);
@@ -876,7 +876,7 @@ float attach_targets(bool fix) {
         if (!tex_gpu_attachment(ts[i])) continue;
         if (fix) {
             const float want = tex_scale_wanted(ts[i]);
-            if (want != tex_scale(ts[i])) tex_rescale(ts[i], *F, want, "used as a render target", !host);
+            if (want != tex_scale(ts[i])) tex_rescale(ts[i], *F, want, "used as a render target", !tex_dyn_scene(ts[i]));
         }
         const float sc = tex_scale(ts[i]);
         lo = lo == 0.0f ? sc : std::min(lo, sc);
@@ -885,7 +885,7 @@ float attach_targets(bool fix) {
     if (lo == 0.0f) return 1.0f;
     if (lo != hi && fix) {
         for (uint32_t i = 0; i < n; ++i)
-            if (tex_gpu(ts[i]) && tex_scale(ts[i]) != lo) tex_rescale(ts[i], *F, lo, "a render target of the same pass cannot be scaled", !host);
+            if (tex_gpu(ts[i]) && tex_scale(ts[i]) != lo) tex_rescale(ts[i], *F, lo, "a render target of the same pass cannot be scaled", !tex_dyn_scene(ts[i]));
     }
     return lo;
 }
@@ -1812,7 +1812,7 @@ void prepare_textures(const ProgLayout& pl) {
         if (slice) spent += std::chrono::steady_clock::now() - t0;
     }
     for (Texture* t : need_storage) {
-        if (tex_scale(t) != 1.0f) tex_rescale(t, *F, 1.0f, "bound as a storage image");   // imageStore coordinates are not scaled (Ryujinx: ResScaleUnsupported)
+        if (tex_scale(t) != 1.0f) tex_rescale(t, *F, 1.0f, "bound as a storage image", !tex_dyn_scene(t));   // imageStore coordinates are not scaled (Ryujinx: ResScaleUnsupported)
         tex_ensure_current(t, *F);
         tex_transition(t, *F, VK_IMAGE_LAYOUT_GENERAL);
         tex_mark_gpu_written(t);
