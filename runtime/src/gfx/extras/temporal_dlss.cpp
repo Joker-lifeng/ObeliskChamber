@@ -314,7 +314,8 @@ public:
         c.clipToPrevClip = mat(f.clip_to_prev_clip);
         c.prevClipToClip = mat(f.prev_clip_to_clip);
         c.jitterOffset = sl::float2(f.jitter_px[0], f.jitter_px[1]);
-        c.mvecScale = sl::float2(1.0f, 1.0f);   // the motion vectors are already in UV units ([-1, 1] of the render size)
+        // the prepared motion vectors are already in UV units ([-1, 1] of the render size): 1; the game's own ([dlss] sdk_direct_inputs): its scale
+        c.mvecScale = sl::float2(f.dlss_mvec_scale[0], f.dlss_mvec_scale[1]);
         c.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
         c.cameraPos = sl::float3(f.cam_pos[0], f.cam_pos[1], f.cam_pos[2]);
         c.cameraUp = sl::float3(f.cam_up[0], f.cam_up[1], f.cam_up[2]);
@@ -331,10 +332,12 @@ public:
         c.motionVectorsJittered = sl::Boolean::eFalse;
         if (s.constants(c, *frame, vp) != sl::Result::eOk) return fail_frame(s, vp, "slSetConstants");
         sl::Resource col = resource(f.color), dep = resource(f.depth), mv = resource(f.motion), out = resource(f.output);
-        const sl::Extent in_ext{0, 0, f.render.width, f.render.height}, out_ext{f.output.y, f.output.x, f.out.width, f.out.height};   // sl::Extent is {top, left, ...}
-        sl::ResourceTag tags[4] = {sl::ResourceTag(&col, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
-                                   sl::ResourceTag(&dep, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
-                                   sl::ResourceTag(&mv, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &in_ext),
+        // sl::Extent is {top, left, ...}; an input's x, y are 0 except for a game image tagged directly ([dlss] sdk_direct_inputs)
+        const sl::Extent col_ext{f.color.y, f.color.x, f.render.width, f.render.height}, dep_ext{f.depth.y, f.depth.x, f.render.width, f.render.height},
+            mv_ext{f.motion.y, f.motion.x, f.render.width, f.render.height}, out_ext{f.output.y, f.output.x, f.out.width, f.out.height};
+        sl::ResourceTag tags[4] = {sl::ResourceTag(&col, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilPresent, &col_ext),
+                                   sl::ResourceTag(&dep, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &dep_ext),
+                                   sl::ResourceTag(&mv, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &mv_ext),
                                    sl::ResourceTag(&out, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilPresent, &out_ext)};
         auto* slcb = reinterpret_cast<sl::CommandBuffer*>(cb);
         if (s.tag(*frame, vp, tags, 4, slcb) != sl::Result::eOk) return fail_frame(s, vp, "slSetTagForFrame");
