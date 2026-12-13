@@ -505,7 +505,7 @@ void apply(Res& r) {
         // [nvn] dynres_host: at the output size the game draws into its scene depth and G-buffer again after the upscaler, so the host could
         // not scale them; a little under it the game keeps its own output-size targets (inside DLSS's DLAA range).
         // The November version of [nvn] dynres did the same (dc06f124).
-        static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", false);
+        static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", true);
         if (host_dyn && i == 0) nxrt::gfx::tuning().dynres_host_comp.store(1.0f, std::memory_order_relaxed);   // set again below when nudged
         if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
             // 8 pixels under on each side keeps both sizes multiples of 8 (outputs are): the game's half- and quarter-size passes need

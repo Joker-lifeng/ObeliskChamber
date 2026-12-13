@@ -12,7 +12,7 @@ struct Tuning {
     std::atomic<float> render_scale{0.0f};  // the NVN back end's resolution scale from the game's play settings ([display] render_scale); 0 = not set
     std::atomic<float> dynres_host_scale{0.0f};   // [nvn] dynres_host: the scene targets' scale in force, 0 when that is off (DLSS takes a scaling mode under 1)
     std::atomic<float> dynres_host_comp{1.0f};    // [nvn] dynres_host: output / render width when the game renders a little under the output (1/120)
-    std::atomic<bool> dynres_host_one_mode{false}; // [nvn] dynres_host_ahead: DLSS takes one mode whose range holds every scale (no re-creation at a step)
+    std::atomic<bool> dynres_host_one_mode{false}; // [nvn] dynres_host: DLSS takes one mode whose range holds every scale (no re-creation at a step)
     // A game's live scale on some floats of one fragment shader's uniform block (Pokopia: the fog strength on its height-fog pass). When the
     // scale is not 1, that block is bound from a copy in the upload ring with the chosen floats multiplied; the game's memory is left alone.
     std::atomic<uint64_t> ufs_hash{0};     // the fragment shader's hash (its 16 hex digits as a number); 0 = off

@@ -230,7 +230,7 @@ public:
         // [nvn] dynres_host back at the full size: DLAA again (when chosen, or at render ratio 1), though the input may still be in the
         // scaling mode's range
         const float host_scale = gfx::tuning().dynres_host_scale.load(std::memory_order_relaxed);   // [nvn] dynres_host (0: off)
-        // [nvn] dynres_host_ahead: one mode for every scale, so a step never re-creates the feature (DLSS's dynamic range takes the input)
+        // [nvn] dynres_host: one mode for every scale, so a step never re-creates the feature (DLSS's dynamic range takes the input)
         const bool one_mode = host_scale > 0.0f && gfx::tuning().dynres_host_one_mode.load(std::memory_order_relaxed);
         const bool dlaa_back = !one_mode && last_mode_ != sl::DLSSMode::eDLAA && host_scale >= 1.0f && f.render.width > 0 &&
                                static_cast<double>(f.out.width) / static_cast<double>(f.render.width) <= (dlaa_ ? 1e9 : 1.01);
@@ -261,7 +261,7 @@ public:
                 static bool warned = false;
                 if (!one_found && !warned) {
                     warned = true;
-                    NXLOG_W(kTag, "%s: no mode's range holds %ux%u .. %ux%u: [nvn] dynres_host_ahead picks the mode again at each step", name(), need.min_w,
+                    NXLOG_W(kTag, "%s: no mode's range holds %ux%u .. %ux%u: [nvn] dynres_host picks the mode again at each step", name(), need.min_w,
                             need.min_h, need.max_w, need.max_h);
                 }
             }
@@ -441,7 +441,7 @@ private:
     std::chrono::steady_clock::time_point retry_at_{}, free_at_{}, first_eval_{};
     char failure_[96] = {};
     sl::DLSSMode last_mode_ = sl::DLSSMode::eCount;
-    bool picked_one_ = false;   // [nvn] dynres_host_ahead: the mode was picked as the one mode for every scale
+    bool picked_one_ = false;   // [nvn] dynres_host: the mode was picked as the one mode for every scale
     int last_preset_ = -1;
     VkExtent2D last_out_ = {};
     Range range_;

@@ -297,7 +297,6 @@ bool scale_in_use();
 // dynres_host_frame: where a new scale is taken, before the first render pass or submission after a present (no pass open); compute
 // and copies before it see the old size, which their binds read.
 bool dynres_host_on();
-bool dynres_host_ahead_on();   // [nvn] dynres_host_ahead: images for the neighbouring scales are made before the switch
 void dynres_host_prepare();
 void dynres_host_targets(Texture* const* ts, uint32_t n);
 void dynres_host_upscale(Texture* out);
