@@ -183,10 +183,10 @@ void append_bytes(std::string& out, const char* label, uint64_t addr, uint64_t n
 }
 
 // A guest indirect call to an address with no function (often 0): for a virtual call, x0 is the object the call was made on and its
-// first word the vtable, so both are dumped. x0 in the first 64 KiB is a NULL object: with [memory] unmapped_access = zero (default) the
-// vtable read through it returned 0 and the call went to 0, where the console would have faulted at that read (the Continue-load audio
-// crash, a call to 0x0 returning to 0x71002a8ce8, is this: a NULL output receiver). A vtable outside the main module's read-only data,
-// or a slot holding 0 in a readable vtable, points at an object that was freed or overwritten. The return address is the caller's x30: after a tail call (BR) it is the caller's caller, and for a call made by runtime code on the
+// first word the vtable, so both are dumped. x0 in the first 64 KiB is NULL: for a virtual call, [memory] unmapped_access (default
+// zero) answered the vtable read through it with zeros and the call went to 0, where the console would have faulted at that read
+// (the Continue-load audio crash, a call to 0x0 returning to 0x71002a8ce8: a NULL output receiver). A vtable outside the main
+// module's read-only data, or a slot holding 0 in a readable vtable, points at an object that was freed or overwritten. The return address is the caller's x30: after a tail call (BR) it is the caller's caller, and for a call made by runtime code on the
 // guest's behalf it is that call's site.
 void append_bad_call(std::string& out, ::Ctx* gctx) {
     uint64_t target = 0;
@@ -195,7 +195,8 @@ void append_bad_call(std::string& out, ::Ctx* gctx) {
             static_cast<unsigned long long>(target), static_cast<unsigned long long>(lr(gctx)));
     const uint64_t obj = reg(gctx, 0);
     if (obj < 0x10000) {
-        appendf(out, "  x0 0x%llx: a NULL object (its vtable read returned 0: [memory] unmapped_access = zero)\n", static_cast<unsigned long long>(obj));
+        appendf(out, "  x0 0x%llx: NULL (for a virtual call, its vtable read was answered with zeros by [memory] unmapped_access)\n",
+                static_cast<unsigned long long>(obj));
         return;
     }
     append_bytes(out, "x0", obj, 64);

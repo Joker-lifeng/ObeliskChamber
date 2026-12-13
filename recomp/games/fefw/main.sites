@@ -253,9 +253,6 @@ entryhook 0x710115d330
 # the instruction after `fdiv s8, 1.0, fps` (s8 = 1 / the skeleton's fps at +0x358, s9 = the frame's time, x19 = the portrait), before the
 # accumulator (+0x35c) is loaded; the hook makes each call a full step of the frame's time
 inline 0x7101947e20
-# audio output receiver probe (ObeliskChamber_atkprobe.cpp, [fefw] atk_rx_trace, off by default): the voice's SetOutputReceiver 0x2a8b00
-# (x0 = the voice, x1 = the receiver, x2 = the type); the hook logs voices given a NULL receiver (the Continue-load crash) and always continues
-entryhook 0x71002a8b00
 # Sites EmblemWeave lifts with, kept here so code mods made for it find the same sites (no hook of this port uses them; a site with
 # no hook attached only passes through). EmblemWeave's npc_log: the update's reference position (v2) and the character show / hide call (x0 chara, w1 mode)
 inline 0x7101041d7c
