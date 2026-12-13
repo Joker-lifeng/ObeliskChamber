@@ -159,30 +159,43 @@ const char* region_name(uint64_t a) {
     return "outside the guest regions";
 }
 
+// Copies 8 bytes of this process's memory; never faults (ReadProcessMemory), even when another thread frees the page meanwhile.
+bool read_u64(uint64_t addr, uint64_t* v) {
+    SIZE_T got = 0;
+    return addr && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(addr)), v, sizeof *v, &got) &&
+           got == sizeof *v;
+}
+
+// Up to `n` bytes at `addr` as 64-bit words, stopping at the first one that cannot be read. A page that the write tracker keeps
+// no-access (mem/write_watch.cpp) also stops it, though the memory is live.
 void append_bytes(std::string& out, const char* label, uint64_t addr, uint64_t n) {
     appendf(out, "  %s 0x%llx (%s):", label, static_cast<unsigned long long>(addr), region_name(addr));
-    if (!addr || !readable(addr, n)) {
-        out += " not readable\n";
-        return;
+    uint64_t i = 0;
+    for (; i < n; i += 8) {
+        uint64_t v = 0;
+        if (!read_u64(addr + i, &v)) break;
+        if (i % 32 == 0) appendf(out, "\n    +0x%03llx", static_cast<unsigned long long>(i));
+        appendf(out, " %016llx", static_cast<unsigned long long>(v));
     }
-    for (uint64_t i = 0; i < n; i += 8) {
-        if (i % 32 == 0) appendf(out, "\n    +%-3llu", static_cast<unsigned long long>(i));
-        appendf(out, " %016llx", static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(addr + i))));
-    }
+    if (i == 0) out += " not readable";
+    else if (i < n) appendf(out, "\n    (not readable from +0x%llx)", static_cast<unsigned long long>(i));
     out += "\n";
 }
 
-// A guest call to an address with no function (often 0): for a virtual call, x0 is the object the call was made on and its first
-// word the vtable, so both are dumped. A vtable outside the main module's read-only data, or a slot holding 0, points at an object
-// that was freed or overwritten (for example the Continue-load audio crash, a call to 0x0 returning to 0x71002a8ce8).
+// A guest indirect call to an address with no function (often 0): for a virtual call, x0 is the object the call was made on and its
+// first word the vtable, so both are dumped. A vtable outside the main module's read-only data, or a slot holding 0, points at an
+// object that was freed or overwritten (for example the Continue-load audio crash, a call to 0x0 returning to 0x71002a8ce8). The
+// return address is the caller's x30: after a tail call (BR) it is the caller's caller, and for a call made by runtime code on the
+// guest's behalf it is that call's site.
 void append_bad_call(std::string& out, ::Ctx* gctx) {
     uint64_t target = 0;
-    if (!gctx || !last_trap_addr(&target)) return;
+    if (!gctx || !last_bad_call(&target)) return;
     appendf(out, "bad call target 0x%llx, returning to 0x%llx; object in x0 and its first word (vtable of a virtual call):\n",
             static_cast<unsigned long long>(target), static_cast<unsigned long long>(lr(gctx)));
     const uint64_t obj = reg(gctx, 0);
     append_bytes(out, "x0", obj, 64);
-    if (obj && readable(obj, 8)) append_bytes(out, "vtable", *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(obj)), 128);
+    uint64_t vt = 0;
+    if (read_u64(obj, &vt)) append_bytes(out, "vtable", vt, 256);
 }
 
 // Builds the whole report text for an exception raised on thread `tid`.

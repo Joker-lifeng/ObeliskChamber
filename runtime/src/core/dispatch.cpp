@@ -328,19 +328,18 @@ void host_callback_restore(uint32_t flags) { t_host_cb_flags = flags; }
 // ---- dispatch ---------------------------------------------------------------------------------------------------------
 
 namespace {
-std::atomic<uint64_t> g_trap_addr{0};
-std::atomic<bool> g_trapped{false};
+// Per thread: two threads can trap on the same freed object at once, and each report must name its own target.
+thread_local uint64_t t_bad_call_addr = 0;
+thread_local bool t_bad_call = false;
 }
 
-bool last_trap_addr(uint64_t* addr) {
-    if (!g_trapped.load(std::memory_order_acquire)) return false;
-    *addr = g_trap_addr.load(std::memory_order_relaxed);
+bool last_bad_call(uint64_t* addr) {
+    if (!t_bad_call) return false;
+    *addr = t_bad_call_addr;
     return true;
 }
 
 void trap(const char* what, uint64_t addr) {
-    g_trap_addr.store(addr, std::memory_order_relaxed);
-    g_trapped.store(true, std::memory_order_release);
     NXLOG_E("guest", "GUEST TRAP: %s (0x%llx)", what, static_cast<unsigned long long>(addr));
     log_flush();
     RaiseException(0xE0000001, EXCEPTION_NONCONTINUABLE, 0, nullptr);
@@ -425,6 +424,8 @@ void dispatch_call(::Ctx* c, uint64_t addr) {
         t_hle_name = saved;
         return;
     }
+    t_bad_call_addr = addr;
+    t_bad_call = true;
     trap("indirect call to an address that is not a known function", addr);
 }
 

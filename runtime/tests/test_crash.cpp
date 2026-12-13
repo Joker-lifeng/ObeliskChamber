@@ -313,8 +313,10 @@ NXTEST_CHILD(crash_trap) {
 }
 
 // A virtual call through a vtable whose slot holds 0 (the pattern of a freed object): the report dumps x0 and its vtable.
-uint64_t g_vcall_vtable[16] = {};
+namespace {
+uint64_t g_vcall_vtable[32] = {};
 uint64_t g_vcall_obj[8] = {};
+}  // namespace
 
 NXTEST_CHILD(crash_trap_vcall) {
     nxrt::CrashOptions o;
@@ -328,7 +330,8 @@ NXTEST_CHILD(crash_trap_vcall) {
     g_vcall_obj[1] = 0x0000beef0000cafeull;
     nxrt::reg(&fx.ctx, 0) = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_vcall_obj[0]));
     nxrt::diag_register_thread("child-main", &fx.ctx);
-    nxrt::trap("test vcall trap", 0);
+    nxrt::dispatch_call(&fx.ctx, 0);   // no function at 0: traps the way a lifted virtual call through a zero slot does
+    return 3;
 }
 
 NXTEST_CHILD(crash_stackoverflow) {
