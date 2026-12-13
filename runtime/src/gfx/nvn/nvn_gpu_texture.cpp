@@ -1248,6 +1248,7 @@ bool g_pending = false;                 // a present happened: dynres_host_frame
 bool g_fresh = false;                   // targets became scene targets at the last present
 std::vector<Ref<Texture>> g_before;     // targets first seen this frame before its evaluation, not classified yet
 uint32_t g_scene_n = 0, g_output_n = 0;
+std::atomic<bool> g_live{false};         // dynres_enable ran: the host path is live (read on the render thread and the main thread)
 // [nvn] dynres_host (render thread)
 std::vector<Ref<Texture>> g_prep;       // scene targets still to look at for spare images
 size_t g_prep_i = 0;
@@ -2005,9 +2006,10 @@ bool scale_in_use() { return dynhost::g_ever || render_scale_now() != 1.0f; }
 bool tex_dyn_scene(Texture* t) { return dynres_host_on() && t && t->gpu && !t->gpu->failed && t->gpu->dyn_class == 1; }
 
 bool dynres_host_on() {
-    // with [nvn] dynres on at start: turned on later from the menu, dynamic resolution takes the game rebuild (the render size is not cut)
-    static const bool on = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", true);
-    return on;
+    // from the first dynres_enable on (at start with [nvn] dynres, or when the game module turns it on from the menu after its render size
+    // is cut): before that, players with dynamic resolution off run none of this
+    static const bool cfg = nxrt::config_get_bool("nvn", "dynres_host", true);
+    return cfg && dynhost::g_live.load(std::memory_order_relaxed);
 }
 
 // [nvn] dynres_host: images for the neighbouring scales are made ahead, a few per present, and the image a step leaves is kept, so a
@@ -2229,6 +2231,7 @@ void dynres_host_prepare() {
 
 void dynres_enable(void (*apply)(float scale)) {
     if (!apply || dynres::g_apply.exchange(apply)) return;
+    dynhost::g_live.store(true, std::memory_order_relaxed);
     if (dynres_host_on()) {
         gfx::tuning().dynres_host_scale.store(1.0f, std::memory_order_relaxed);   // the upscaler: host dynres at full size
         gfx::tuning().dynres_host_one_mode.store(true, std::memory_order_relaxed);

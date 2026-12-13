@@ -103,7 +103,18 @@ struct Res {
     bool quality_written = false;  // the fields past the sizes were rewritten at least once
     bool nudge = false;            // the render height two rows short: makes the game rebuild its targets when the size did not change
     std::atomic<int> nudge_frames{0};
+    // [nvn] dynres_host: the render size is cut a little under the output (set at start with [nvn] dynres on, or when the menu turns it
+    // on); dynres_wait: turned on from the menu, dynamic resolution starts once the game renders at the cut size (res_frame)
+    std::atomic<bool> host_cut{false};
+    std::atomic<int> dynres_wait{0};
 };
+
+// [nvn] dynres_host (default on): dynamic resolution scales the scene's targets on the host; the render size is then cut a little under
+// the output
+bool host_wanted() {
+    static const bool v = nxrt::config_get_bool("nvn", "dynres_host", true);
+    return v;
+}
 
 Res& rs() {
     static Res r;
@@ -505,7 +516,7 @@ void apply(Res& r) {
         // [nvn] dynres_host: at the output size the game draws into its scene depth and G-buffer again after the upscaler, so the host could
         // not scale them; a little under it the game keeps its own output-size targets (inside DLSS's DLAA range).
         // The November version of [nvn] dynres did the same (dc06f124).
-        static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", true);
+        const bool host_dyn = r.host_cut.load(std::memory_order_relaxed);
         if (host_dyn && i == 0) nxrt::gfx::tuning().dynres_host_comp.store(1.0f, std::memory_order_relaxed);   // set again below when nudged
         if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
             // 8 pixels under on each side keeps the sizes multiples of 8 when the output's are: the game's half- and quarter-size passes
@@ -603,8 +614,22 @@ void res_live_apply(bool force) {
             asked ? "" : ": the game's render configs are not there yet, nothing changed");
 }
 
+bool render_size_landed(Res& r);
 void res_frame() {
     Res& r = rs();
+    if (const int w = r.dynres_wait.load(std::memory_order_relaxed); w > 0) {   // [nvn] dynres_host turned on from the menu
+        if (!config_get_bool("nvn", "dynres", false)) {
+            r.dynres_wait.store(0);   // turned off again before it started
+        } else if (render_size_landed(r)) {
+            r.dynres_wait.store(0);
+            nxrt::nvn::backend_dynres_enable(&dynres_apply);
+            nxrt::nvn::backend_dynres_on(true);
+            NXLOG_I(kTag, "[live] dynamic resolution on: the game renders at the cut size (after %d frames)", w);
+        } else {
+            r.dynres_wait.store(w + 1);
+            if (w == 600) NXLOG_W(kTag, "[live] dynamic resolution waits for the game to render at the cut size (600 frames so far)");
+        }
+    }
     if (r.nudge_frames.load(std::memory_order_relaxed) <= 0 || r.nudge_frames.fetch_sub(1) != 1) return;
     {
         std::lock_guard<std::mutex> lk(r.mu);
@@ -627,10 +652,35 @@ bool res_dynres_live(bool on) {
         NXLOG_W(kTag, "[live] dynamic resolution needs an Output Size other than the console's: off until one is set and the game restarted");
         return false;
     }
+    // [nvn] dynres_host: the render size is cut first (one game rebuild); dynamic resolution starts in res_frame once the game renders at
+    // it, so the host never sees the scene's targets at the output size (they would be taken for output-side ones) and DLSS never gets a
+    // size outside its range.
+    if (host_wanted() && !r.host_cut.exchange(true)) {
+        apply(r);
+        const bool asked = ask_rebuild(r);
+        r.dynres_wait.store(asked ? 1 : 0);
+        NXLOG_I(kTag, "[live] dynamic resolution on: the render size is cut a little under the output first%s",
+                asked ? " (one rebuild)" : ": the game's render configs are not there yet");
+        if (asked) return true;
+    }
     nxrt::nvn::backend_dynres_enable(&dynres_apply);
     nxrt::nvn::backend_dynres_on(true);
     NXLOG_I(kTag, "[live] dynamic resolution on");
     return true;
+}
+
+// The game renders at the size its configs ask for (w, h of config 0): a rebuild asked for has landed.
+bool render_size_landed(Res& r) {
+    uint64_t got = 0, gfx = 0;
+    int32_t cur[2] = {0, 0}, want[4] = {0, 0, 0, 0};
+    if (mem::is_mapped(r.base + kGraphicsGot, 8)) std::memcpy(&got, reinterpret_cast<const void*>(r.base + kGraphicsGot), 8);
+    if (got && mem::is_mapped(got, 8)) std::memcpy(&gfx, reinterpret_cast<const void*>(got), 8);
+    if (!gfx || !mem::is_mapped(gfx + kCurRender, 8)) return false;
+    std::memcpy(cur, reinterpret_cast<const void*>(gfx + kCurRender), 8);
+    const uint64_t c0 = config_data(r, 0);
+    if (!c0) return false;
+    std::memcpy(want, reinterpret_cast<const void*>(c0), sizeof want);
+    return cur[0] == want[2] && cur[1] == want[3];
 }
 
 void res_install(uint64_t base) {
@@ -643,8 +693,10 @@ void res_install(uint64_t base) {
     portrait_install(base);                                              // [fefw] portrait_full (on with ultrawide)
     if (!any_option(r)) return;
     if (config_get_bool("nvn", "dynres", false)) {
-        if (r.out_w > 0) nxrt::nvn::backend_dynres_enable(&dynres_apply);
-        else NXLOG_W(kTag, "[nvn] dynres needs [fefw] output (the six render configs then share one size): off");
+        if (r.out_w > 0) {
+            r.host_cut.store(host_wanted());   // before the game makes its targets: no rebuild needed
+            nxrt::nvn::backend_dynres_enable(&dynres_apply);
+        } else NXLOG_W(kTag, "[nvn] dynres needs [fefw] output (the six render configs then share one size): off");
     }
     r.sdk_fn = module_find_symbol(kGetScale);
     hle_register(kGetScale, get_current_graphics_scale);
