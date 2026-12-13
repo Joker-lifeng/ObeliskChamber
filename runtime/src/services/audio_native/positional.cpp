@@ -317,6 +317,10 @@ const Mixer::Route& Mixer::route_for(int32_t mix_id, MixContext& mixes, EffectCo
     r = Route{};
     r.frame = frame_;
     float gain = 1.0f;
+    // the route so far: dry buffer i of the voice's mix -> buffer j of the current mix (every buffer: the game routes them all onward)
+    constexpr uint32_t kBufs = ar::Constants::MixBufferCountMax;
+    float mat[kDry][kBufs] = {};
+    for (uint32_t i = 0; i < kDry; i++) mat[i][i] = 1.0f;
     int32_t id = mix_id;
     for (int hop = 0; r.why == nullptr; hop++) {
         r.why_mix = id;
@@ -342,6 +346,8 @@ const Mixer::Route& Mixer::route_for(int32_t mix_id, MixContext& mixes, EffectCo
         }
         if (fin) {
             gain *= m.Volume;
+            for (auto& row : mat)
+                for (float& v : row) v *= m.Volume;
             break;
         }
         if (m.DestinationMixId == ar::Constants::UnusedMixId || m.DestinationMixId < 0 ||
@@ -356,13 +362,31 @@ const Mixer::Route& Mixer::route_for(int32_t mix_id, MixContext& mixes, EffectCo
             row += v * v;
         }
         gain *= std::sqrt(row);
+        float next[kDry][kBufs] = {};
+        for (uint32_t i = 0; i < kDry; i++)
+            for (uint32_t k = 0; k < kBufs && k < m.BufferCount; k++) {
+                if (mat[i][k] == 0.0f) continue;
+                for (uint32_t j = 0; j < kBufs && j < dst.BufferCount; j++)
+                    next[i][j] += mat[i][k] * m.Volume * m.GetMixBufferVolume(static_cast<int32_t>(k), static_cast<int32_t>(j));
+            }
+        std::memcpy(mat, next, sizeof mat);
         id = m.DestinationMixId;
     }
     r.gain = gain;
+    for (uint32_t i = 0; i < kDry; i++)   // the final mix's first six buffers are what the device plays
+        for (uint32_t j = 0; j < kDry; j++) r.m[i][j] = mat[i][j];
     if (!route_logged_[static_cast<size_t>(mix_id)] || (had && was != r.why)) {
         route_logged_[static_cast<size_t>(mix_id)] = true;
-        if (r.why == nullptr)
-            AN_LOG_I("audio", "positional: session %d: 3D voices into mix %d: panned, dry gain to the device %.3f", session_, mix_id, r.gain);
+        if (r.why == nullptr) {
+            char rows[160] = "";
+            for (uint32_t i = 0, o = 0; i < kDry && o < sizeof rows; i++) {   // each dry buffer's power gain to the device, as amplitude
+                float pw = 0.0f;
+                for (uint32_t j = 0; j < kDry; j++) pw += r.m[i][j] * r.m[i][j];
+                o += static_cast<uint32_t>(std::snprintf(rows + o, sizeof rows - o, " %.3f", std::sqrt(pw)));
+            }
+            AN_LOG_I("audio", "positional: session %d: 3D voices into mix %d: panned, dry gain to the device %.3f (each buffer:%s)", session_, mix_id,
+                     r.gain, rows);
+        }
         else
             AN_LOG_I("audio", "positional: session %d: 3D voices into mix %d: left to the game's mix: %s (mix %d%s%s)", session_, mix_id, r.why,
                      r.why_mix, r.why_type >= 0 ? ", " : "", r.why_type >= 0 ? effect_name(r.why_type) : "");
@@ -409,9 +433,16 @@ void Mixer::plan(const VoiceInfo& v, int32_t resource, const VoiceChannelResourc
             if (rt.why != nullptr) {
                 skip(rt);
             } else {
+                // the voice's loudness as the game's mix would play it: its dry gains through the route's matrix, each final buffer
+                // summed in amplitude (what the device gets), then in power (so a direction the game sends to a quieter buffer, a surround
+                // turned down, stays as quiet on the bus)
                 float level = 0.0f;
-                for (uint32_t i = 0; i < kDry; i++) level += res.Mix[i] * res.Mix[i];
-                level = std::sqrt(level) * rt.gain;
+                for (uint32_t j = 0; j < kDry; j++) {
+                    float a = 0.0f;
+                    for (uint32_t i = 0; i < kDry; i++) a += res.Mix[i] * rt.m[i][j];
+                    level += a * a;
+                }
+                level = std::sqrt(level);
                 View vw;
                 if (camera() && view(vw) && vw.age_ms <= 1000 && std::fabs(vw.yaw) <= 45.0f) {   // turned further: about x is wrong
                     // the camera looks `down` degrees further down than the listener: turn the sound about the listener's x axis by
@@ -677,13 +708,20 @@ void Mixer::delay_bus(uint32_t layout, uint32_t samples) {
         send += a.send;
         for (uint32_t l = 0; l < kAuxLags; l++) diff[l] += a.diff[l];
     }
-    if (frames < delay_checked_) delay_checked_ = 0;   // the 10 s log started a new window
+    if (frames < delay_checked_) {   // the 10 s log started a new window: its first check needs a second one to agree
+        delay_checked_ = 0;
+        delay_seen_ = -1;
+    }
+    if (frames >= delay_checked_ + 200 && send <= 0) delay_seen_ = -1;   // silence: nothing to agree with
     if (frames >= delay_checked_ + 200 && send > 0) {
         delay_checked_ = frames;
         uint32_t best = 0;
         for (uint32_t l = 1; l < kAuxLags; l++)
             if (diff[l] < diff[best]) best = l;
-        if (diff[best] <= send * 1e-3 && best != delay_target_) {   // within -30 dB: the aux hands back the send `best` frames later
+        const bool found = diff[best] <= send * 1e-3;   // within -30 dB: the aux hands back the send `best` frames later
+        const bool agreed = found && static_cast<int32_t>(best) == delay_seen_;
+        delay_seen_ = found ? static_cast<int32_t>(best) : -1;
+        if (agreed && best != delay_target_) {
             delay_target_ = best;
             AN_LOG_I("audio", "positional: session %d: the bus waits %u frames (%.0f ms) to line up with the final mix's aux", session_, best,
                      best * 1000.0 * samples / 48000.0);
@@ -691,6 +729,7 @@ void Mixer::delay_bus(uint32_t layout, uint32_t samples) {
     }
     if (delay_target_ != 0 && frame_ > probe_frame_ + 200) {   // the aux is gone (a scene without it): nothing to line up with
         delay_target_ = 0;
+        delay_seen_ = -1;
         AN_LOG_I("audio", "positional: session %d: the final mix's aux stopped: the bus no longer waits", session_);
     }
     const size_t frame = static_cast<size_t>(samples);

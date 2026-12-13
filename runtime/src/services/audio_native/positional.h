@@ -116,7 +116,8 @@ class Mixer final : public PosSink {
     };
     struct Route {            // a destination mix's way to the final mix, worked out once per frame
         uint64_t frame = ~0ull;
-        float gain = 0.0f;    // the dry buffers' gain to the device (mix volumes and sends)
+        float gain = 0.0f;    // buffer 0's gain to the device (mix volumes and sends; the log line)
+        float m[kDry][kDry] = {};   // each dry buffer's amplitude gain into each of the final mix's first six buffers
         const char* why = nullptr;   // null: the bus can replace the dry buffers; else why not
         int32_t why_mix = 0;
         int32_t why_type = -1;       // the effect type in the way, if that is why
@@ -174,6 +175,7 @@ class Mixer final : public PosSink {
     uint32_t delay_ = 0, delay_target_ = 0, delay_write_ = 0, delay_layout_ = 0;
     uint64_t delay_checked_ = 0;      // aux probe frames when the delay was last decided
     uint64_t probe_frame_ = 0;        // frame_ of the last aux_probe call
+    int32_t delay_seen_ = -1;         // the delay the last check found (a new one is taken when two checks in a row agree)
 
     // the bus's level on the ear-level and the top speakers (the 10 s line), before the limiter
     double ear_energy_ = 0, top_energy_ = 0;
