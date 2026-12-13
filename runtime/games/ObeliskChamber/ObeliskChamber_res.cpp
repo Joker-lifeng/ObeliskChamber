@@ -508,13 +508,15 @@ void apply(Res& r) {
         static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", true);
         if (host_dyn && i == 0) nxrt::gfx::tuning().dynres_host_comp.store(1.0f, std::memory_order_relaxed);   // set again below when nudged
         if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
-            // 8 pixels under on each side keeps both sizes multiples of 8 (outputs are): the game's half- and quarter-size passes need
-            // whole blocks (3840x2160 -> 3832x2152; the earlier 1/120, 3808x2142, gave an odd half height). Inside DLSS's DLAA range.
-            rw -= 8, rh -= 8;
+            // 8 pixels under on each side keeps the sizes multiples of 8 when the output's are: the game's half- and quarter-size passes
+            // need whole blocks (3840x2160 -> 3832x2152; 1/120, 3808x2142, gave an odd half height). Under 1080 lines 8 is more than
+            // DLSS's DLAA range allows (about 1%): there the cut is the largest even number of pixels within 1/120 (720p: 6).
+            const int32_t cut = oh >= 1080 ? 8 : std::max(2, (oh / 120) & ~1);
+            rw -= cut, rh -= cut;
             if (i == 0)   // scales under 1 are of the output (the larger ratio: half scale stays at least half the output on both sides)
                 nxrt::gfx::tuning().dynres_host_comp.store(std::max(static_cast<float>(ow) / static_cast<float>(rw), static_cast<float>(oh) / static_cast<float>(rh)),
                                                            std::memory_order_relaxed);
-            if (first && i == 0) NXLOG_I(kTag, "[dynres] host: render %dx%d, 8 pixels under the output %dx%d (the scene's targets must differ from the output's)", rw, rh, ow, oh);
+            if (first && i == 0) NXLOG_I(kTag, "[dynres] host: render %dx%d, a little under the output %dx%d (the scene's targets must differ from the output's)", rw, rh, ow, oh);
         }
         if (r.nudge && rh >= 128) rh -= 2;
         const int32_t sizes[4] = {ow, oh, rw, rh};

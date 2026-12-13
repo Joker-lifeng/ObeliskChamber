@@ -2005,7 +2005,8 @@ bool scale_in_use() { return dynhost::g_ever || render_scale_now() != 1.0f; }
 bool tex_dyn_scene(Texture* t) { return dynres_host_on() && t && t->gpu && !t->gpu->failed && t->gpu->dyn_class == 1; }
 
 bool dynres_host_on() {
-    static const bool on = nxrt::config_get_bool("nvn", "dynres_host", true);
+    // with [nvn] dynres on at start: turned on later from the menu, dynamic resolution takes the game rebuild (the render size is not cut)
+    static const bool on = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", true);
     return on;
 }
 
