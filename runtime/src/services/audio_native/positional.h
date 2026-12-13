@@ -48,7 +48,7 @@ enum class Mode : uint8_t { Off, Log, Pan };
 Mode mode();       // [audio] positional: false, log or true. Read once
 bool enabled();    // mode() != Off: the game reports
 float height();    // [audio] positional_height (0..1): how much of a sound's elevation the panner uses. Read once
-bool aux_bypass(); // [audio] positional_aux_bypass (test): the bus may skip an aux effect on the final mix. Read once
+bool aux_bypass(); // [audio] positional_aux_bypass (default true): the bus may skip an aux effect on the final mix. Read once
 bool test_orbit(); // [audio] positional_test = orbit: a test tone tours the speakers on the bus (Mixer::test_tone). Read once
 bool camera();     // [audio] positional_camera: sounds are turned by the camera's tilt against the listener's. Read once
 
