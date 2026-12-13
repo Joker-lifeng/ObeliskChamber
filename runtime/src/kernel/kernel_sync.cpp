@@ -220,14 +220,17 @@ int physical_core_count() {
 // [kernel] wait_spin (default auto): the measured spin set as the defaults of spin_us = 30, spin_threads = main,Basic_Worker,
 // lock_spin_us = 30 and lock_spin_threads = main; each of those keys set in the ini or the environment still wins. Technique and numbers
 // from EmblemWeave (metrist38, e5fc38d: 0.4-0.8 ms off main's frame work in the street, 10-35 % fewer frames over 20 ms on a Ryzen 3700X).
-// A spinning thread keeps its core busy instead of sleeping, so auto turns it on only with 8 or more physical cores (the six guest cores,
-// the render thread and the driver keep a smaller CPU busy already). true / false force it.
+// A spinning thread keeps its core busy instead of sleeping, so auto first turned it on only with 8 or more physical cores (the six
+// guest cores, the render thread and the driver keep a smaller CPU busy already). Measured since on a 4-core CPU ([sched] cpu_limit = 4 on
+// the laptop's i7-10870H, Dec 13 2026, two batches of 5 runs a side): on was faster, area 3 +2.9 % and +1.7 % mean fps with the ranges
+// apart, areas 1 and 5 +2.5-3.2 %, nothing worse beyond noise. So auto is on from 4 physical cores (fewer is unmeasured and stays off);
+// true / false force it.
 bool wait_spin_on() {
     std::string v = config_get_str("kernel", "wait_spin", "auto");
     for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (v.empty() || v == "auto") {
         const int cores = physical_core_count();
-        const bool r = cores >= 8;
+        const bool r = cores >= 4;
         NXLOG_I("kernel", "[kernel] wait_spin = auto: %s (%d physical cores)", r ? "on" : "off", cores);
         return r;
     }
