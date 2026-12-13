@@ -34,6 +34,7 @@ struct Slot {
     std::atomic<uint32_t> node_id{0};
     std::atomic<float> x{0}, y{0}, z{0};
     std::atomic<int64_t> ms{0};
+    std::atomic<uint32_t> kind{0};
 };
 std::array<Slot, kMaxVoices> g_slots;
 
@@ -207,6 +208,7 @@ bool get(uint32_t id, Report& out) {
     out.y = s.y.load(std::memory_order_relaxed);
     out.z = s.z.load(std::memory_order_relaxed);
     const int64_t ms = s.ms.load(std::memory_order_relaxed);
+    out.kind = s.kind.load(std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_acquire);
     if (s.seq.load(std::memory_order_relaxed) != a) return false;
     out.age_ms = now_ms() - ms;
@@ -217,7 +219,7 @@ void log_status(VoiceContext& voices, int64_t& next_ms) {
     const int64_t now = now_ms();
     if (now < next_ms) return;
     next_ms = now + 2000;
-    unsigned in_use = 0, reported = 0, matched = 0, stale = 0, shown = 0;
+    unsigned in_use = 0, reported = 0, matched = 0, stale = 0, shown = 0, by_kind[3] = {};
     char samples[3][256] = {};
     for (uint32_t i = 0; i < voices.GetCount(); i++) {
         VoiceInfo& v = voices.GetState(static_cast<int32_t>(i));
@@ -232,6 +234,7 @@ void log_status(VoiceContext& voices, int64_t& next_ms) {
         }
         if (v.PlayState != ar::server::PlayState::Started) continue;
         matched++;
+        by_kind[r.kind < 3 ? r.kind : 0]++;
         if (shown < 3) {
             char mix[160] = "splitter";
             if (v.SplitterId == ar::Constants::UnusedSplitterId && v.ChannelsCount >= 1) {
@@ -243,8 +246,10 @@ void log_status(VoiceContext& voices, int64_t& next_ms) {
             shown++;
         }
     }
-    AN_LOG_I("audio", "positional: voices in use %u, with a 3D report %u: matched and playing %u, stale (node id differs) %u%s%s%s", in_use,
-             reported, matched, stale, samples[0], samples[1], samples[2]);
+    AN_LOG_I("audio",
+             "positional: voices in use %u, with a 3D report %u: matched and playing %u (wave sounds %u, sequence %u, stream %u), stale (node id "
+             "differs) %u%s%s%s",
+             in_use, reported, matched, by_kind[0], by_kind[1], by_kind[2], stale, samples[0], samples[1], samples[2]);
 }
 
 void pan(uint32_t channels, float x, float y, float z, float height, float* gains) {
@@ -424,6 +429,7 @@ void Mixer::plan(const VoiceInfo& v, int32_t resource, const VoiceChannelResourc
                 }
                 want = true;
                 panned_now_++;
+                panned_kind_[r.kind < 3 ? r.kind : 0]++;
             }
         }
     }
@@ -458,6 +464,7 @@ void Mixer::aux_probe(uint32_t buffer, const float* send, const float* ret, uint
     AuxStat& a = aux_[buffer];
     if (a.last_frame == frame_) return;
     a.last_frame = frame_;
+    probe_frame_ = frame_;
     if (a.history.size() != static_cast<size_t>(kAuxLags) * samples) a.history.assign(static_cast<size_t>(kAuxLags) * samples, 0.0f);
     std::memmove(a.history.data() + samples, a.history.data(), sizeof(float) * samples * (kAuxLags - 1));   // newest frame first
     std::memcpy(a.history.data(), send, sizeof(float) * samples);
@@ -525,6 +532,7 @@ void Mixer::end_frame() {
     next_log_ms_ = now + 10000;
     if (panned_ == 0 && stale_ == 0 && old_ == 0 && not_playing_ == 0 && skips_[0].why == nullptr && dropped_out_ == 0) {
         frames_ = high_ = 0;   // nothing 3D in these 10 s (menus, loading): no line
+        panned_kind_[0] = panned_kind_[1] = panned_kind_[2] = 0;
         ear_energy_ = top_energy_ = 0;
         level_samples_ = 0;
         max_el_ = -90.0f;
@@ -535,8 +543,8 @@ void Mixer::end_frame() {
     if (out_layout_ == kBusChannels && level_samples_ > 0) {
         const double n = static_cast<double>(level_samples_) * 32768.0 * 32768.0;
         auto db = [](double p) { return p > 0 ? 10.0 * std::log10(p) : -999.0; };
-        std::snprintf(lv, sizeof lv, "; bus level (each speaker's mean) ear-level 8 %.1f dBFS, top 4 %.1f dBFS, top share of the bus %.1f%%",
-                      db(ear_energy_ / n / 8), db(top_energy_ / n / 4),
+        std::snprintf(lv, sizeof lv, "; bus level (each speaker's mean) ear-level 7 %.1f dBFS, top 4 %.1f dBFS, top share of the bus %.1f%%",
+                      db(ear_energy_ / n / 7), db(top_energy_ / n / 4),
                       ear_energy_ + top_energy_ > 0 ? 100.0 * top_energy_ / (ear_energy_ + top_energy_) : 0.0);
     } else {
         std::snprintf(lv, sizeof lv, "; no top speakers in this layout");
@@ -566,15 +574,17 @@ void Mixer::end_frame() {
         why += buf;
     }
     AN_LOG_I("audio",
-             "positional: session %d, %llu frames: voice channels panned per frame %.1f (most %u); bus peak %.1f dBFS, limiter lowest gain %.2f; "
+             "positional: session %d, %llu frames: voice channels panned per frame %.1f (most %u; wave sounds %.1f, sequence %.1f, stream %.1f); bus peak %.1f dBFS, limiter lowest gain %.2f; "
              "not panned, per frame: stale report %.1f, report older than %lld ms %.1f, not playing %.1f%s; bus frames the output dropped %llu; "
              "panned more than 20 degrees up, per frame %.2f, highest %.0f degrees%s",
              session_, static_cast<unsigned long long>(frames_), static_cast<double>(panned_) / f, panned_max_,
+             static_cast<double>(panned_kind_[0]) / f, static_cast<double>(panned_kind_[1]) / f, static_cast<double>(panned_kind_[2]) / f,
              peak_ > 0.0f ? 20.0 * std::log10(peak_ / 32768.0) : -999.0, limit_min_, static_cast<double>(stale_) / f,
              static_cast<long long>(kMaxAgeMs), static_cast<double>(old_) / f, static_cast<double>(not_playing_) / f, why.c_str(),
              static_cast<unsigned long long>(dropped_out_), static_cast<double>(high_) / f, panned_ ? static_cast<double>(max_el_) : 0.0,
              cam.c_str());
     frames_ = panned_ = stale_ = old_ = not_playing_ = dropped_out_ = skips_other_ = high_ = 0;
+    panned_kind_[0] = panned_kind_[1] = panned_kind_[2] = 0;
     max_el_ = -90.0f;
     panned_max_ = 0;
     peak_ = 0.0f, limit_min_ = 1.0f;
@@ -583,7 +593,10 @@ void Mixer::end_frame() {
 
 void Mixer::out(const float** inputs, uint32_t count, uint32_t samples, ar::IHardwareDevice& dev) {
     const uint32_t layout = out_layout_;
-    if (layout == 0 || samples != samples_) return;
+    if (layout == 0 || samples != samples_) {
+        delay_layout_ = 0;   // a frame the bus missed: its delay ring starts again from silence
+        return;
+    }
     const bool bed = layout == kBusChannels;
     const float* bus[kBusChannels];
     for (uint32_t k = 0; k < layout; k++) bus[k] = bus_ + static_cast<size_t>(k) * samples;
@@ -599,7 +612,7 @@ void Mixer::out(const float** inputs, uint32_t count, uint32_t samples, ar::IHar
         for (uint32_t s = 0; s < samples; s++) {
             const float v = bus[k][s];
             bus_peak = std::max(bus_peak, std::fabs(v));
-            (bed && k >= 8 ? top_energy_ : ear_energy_) += static_cast<double>(v) * v;
+            if (k != 3 || !bed) (bed && k >= 8 ? top_energy_ : ear_energy_) += static_cast<double>(v) * v;   // the LFE gets no bus
         }
     level_samples_ += samples;
     peak_ = std::max(peak_, bus_peak);
@@ -675,6 +688,10 @@ void Mixer::delay_bus(uint32_t layout, uint32_t samples) {
             AN_LOG_I("audio", "positional: session %d: the bus waits %u frames (%.0f ms) to line up with the final mix's aux", session_, best,
                      best * 1000.0 * samples / 48000.0);
         }
+    }
+    if (delay_target_ != 0 && frame_ > probe_frame_ + 200) {   // the aux is gone (a scene without it): nothing to line up with
+        delay_target_ = 0;
+        AN_LOG_I("audio", "positional: session %d: the final mix's aux stopped: the bus no longer waits", session_);
     }
     const size_t frame = static_cast<size_t>(samples);
     if (delay_layout_ != layout || delay_ring_.size() != static_cast<size_t>(kBusChannels) * kAuxLags * frame) {
@@ -769,7 +786,7 @@ extern "C" void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float
     g_view_ms.store(now_ms() - cam_age_ms, std::memory_order_release);   // when the camera was last seen
 }
 
-extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z) {
+extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z, uint32_t kind) {
     using namespace nxrt::audio_native::positional;
     if (id >= kMaxVoices) return;
     Slot& s = g_slots[id];
@@ -781,5 +798,6 @@ extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float
     s.y.store(y, std::memory_order_relaxed);
     s.z.store(z, std::memory_order_relaxed);
     s.ms.store(now_ms(), std::memory_order_relaxed);
+    s.kind.store(kind < 3 ? kind : 0, std::memory_order_relaxed);
     s.seq.store(a + 2, std::memory_order_release);
 }

@@ -31,7 +31,8 @@
 
 extern "C" {
 int nx_audio_pos3d_on(void);                                                        // [audio] positional log or true, read once
-void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z);  // a voice's latest position (ids >= kMaxVoices dropped)
+// a voice's latest position (ids >= kMaxVoices dropped); kind: 0 wave, 1 sequence, 2 stream sound
+void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z, uint32_t kind);
 // the main camera's view direction and the listener's ahead, both in world space (camera 0, 0, 0: none seen yet), and how long ago the
 // camera was last seen (ms, -1: never), with each report
 void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float lis_x, float lis_y, float lis_z, int32_t cam_age_ms);
@@ -62,6 +63,7 @@ struct Report {
     uint32_t node_id;
     float x, y, z;       // listener space: x right, y up, -z ahead
     int64_t age_ms;      // since the game reported it
+    uint32_t kind;       // 0 wave, 1 sequence, 2 stream sound
 };
 
 bool get(uint32_t id, Report& out);       // false: never reported, or being written at this moment
@@ -141,6 +143,7 @@ class Mixer final : public PosSink {
     int64_t next_log_ms_ = 0;
     uint64_t frames_ = 0, panned_ = 0, stale_ = 0, old_ = 0, not_playing_ = 0, dropped_out_ = 0;
     uint32_t panned_max_ = 0, panned_now_ = 0;
+    uint64_t panned_kind_[3] = {};   // voice channels panned, by sound kind (Report::kind)
     float peak_ = 0.0f, limit_min_ = 1.0f;
     struct Skip {
         const char* why = nullptr;
@@ -170,6 +173,7 @@ class Mixer final : public PosSink {
     std::vector<float> delay_ring_;   // kAuxLags frames of each bus channel
     uint32_t delay_ = 0, delay_target_ = 0, delay_write_ = 0, delay_layout_ = 0;
     uint64_t delay_checked_ = 0;      // aux probe frames when the delay was last decided
+    uint64_t probe_frame_ = 0;        // frame_ of the last aux_probe call
 
     // the bus's level on the ear-level and the top speakers (the 10 s line), before the limiter
     double ear_energy_ = 0, top_energy_ = 0;

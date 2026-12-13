@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <emmintrin.h>
@@ -1908,7 +1909,7 @@ extern "C" void nx_hle_job_wait(Ctx* c, void (*orig)(Ctx*)) {
 
 // ---- Positional audio: which renderer voice plays which 3D sound, and where (off by default) ----
 // nn::atk's BasicSound::Update (main 0x7100280a00; one direct caller, the sound player's per-frame loop) is wrapped: the lifted original
-// runs unchanged, then, when the runtime's [audio] positional is on, a wave sound that has a 3D actor reports each of its renderer
+// runs unchanged, then, when the runtime's [audio] positional is on, a wave, sequence or stream sound with a 3D actor reports each of its renderer
 // voices (nn::audio VoiceInfo id and node id) with the sound's position in the listener's space. The runtime keeps the latest report
 // per voice id (services/audio_native/positional.h); the renderer matches it against the voice's node id, which changes each time a
 // voice slot is acquired, so a stale report is never used for another sound. Nothing here writes guest memory: the game's audio is the
@@ -1928,10 +1929,14 @@ extern "C" void nx_hle_job_wait(Ctx* c, void (*orig)(Ctx*)) {
 // view-projection matrix at +0xb0 (four columns of four floats), whose w row (each column's fourth value) points along the camera's view
 // in world space; an orthographic projection (w row 0, 0, 0) is skipped. It goes with how long ago the test last ran (a scene without
 // it, a menu or a cutscene, then stops using it). The runtime turns the sounds by the difference in tilt.
-// Sequence and stream sounds aren't reported yet. Guest memory read across threads (the sound player's thread reading the atk driver's
+// Sequence sounds (vtable 0x7101fbc3f0): player at +0x248 (slot 8 adds 0x248), its tracks at player +0x158 (16 pointers, 0 = unused),
+//   each track's channels a list from track +0x260 (next at channel +0x198), a channel live while its +0xc1 is set, its voice at +0x190
+//   as for a wave sound. Stream sounds (vtable 0x7101fbc848): player at +0x300 (slot 8 adds 0x300), channel count at player +0x470,
+//   channel i's voice at player +0x488 + i * 0x1080 (at most 16). Each report says which kind of sound it came from.
+// Guest memory read across threads (the sound player's thread reading the atk driver's
 // pools, which are never unmapped) may be a frame old; the node id check covers a voice that was reused meanwhile.
 extern "C" int nx_audio_pos3d_on(void);                                                   // fefw_rt.dll (runtime positional.cpp)
-extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z);
+extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z, uint32_t kind);
 extern "C" void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float lis_x, float lis_y, float lis_z, int32_t cam_age_ms);
 
 namespace {
@@ -1962,10 +1967,28 @@ int32_t pos3d_camera_age() {
 }
 
 constexpr uint64_t kWaveSoundVtable = 0x7101fbced8ull;
+constexpr uint64_t kSequenceSoundVtable = 0x7101fbc3f0ull;
+constexpr uint64_t kStreamSoundVtable = 0x7101fbc848ull;
 constexpr uint64_t kSound3DManagerAmbientUpdate = 0x7100277f50ull;
 
+// Each renderer voice of one atk Voice (1 or 2 channels), with the sound's listener-space position.
+void pos3d_voice(uint64_t voice, const float* l, uint32_t kind) {
+    if (!voice) return;
+    const int32_t n = static_cast<int32_t>(rd32(voice + 0xc4));
+    if (n < 1 || n > 2) return;
+    for (int32_t c = 0; c < n; c++) {
+        const uint64_t impl = rd64(voice + 0x60 * static_cast<uint64_t>(c) + 0x58);
+        if (!impl || rd8(impl + 0x31) != 1) continue;
+        const uint64_t info = rd64(impl + 0x20);
+        if (!info) continue;
+        nx_audio_pos3d_put(rd32(info + 0x10), rd32(info + 0x14), l[0], l[1], l[2], kind);
+    }
+}
+
 void pos3d_report(uint64_t sound) {
-    if (rd64(sound) != kWaveSoundVtable) return;
+    const uint64_t vt = rd64(sound);
+    const uint32_t kind = vt == kWaveSoundVtable ? 0 : vt == kSequenceSoundVtable ? 1 : vt == kStreamSoundVtable ? 2 : 3;
+    if (kind == 3) return;
     const uint64_t manager = rd64(sound + 0x40), param = rd64(sound + 0x58);
     if (!manager || !param) return;
     const uint64_t mtable = rd64(manager);
@@ -1981,18 +2004,22 @@ void pos3d_report(uint64_t sound) {
     // the listener's ahead (-z) in world space: minus its matrix's third row
     nx_audio_pos3d_view(g_pos3d_cam[0].load(std::memory_order_relaxed), g_pos3d_cam[1].load(std::memory_order_relaxed),
                         g_pos3d_cam[2].load(std::memory_order_relaxed), -m[2], -m[6], -m[10], pos3d_camera_age());
-    const uint64_t channel = rd64(sound + 0x250 + 0x168);
-    if (!channel) return;
-    const uint64_t voice = rd64(channel + 0x190);
-    if (!voice) return;
-    const int32_t n = static_cast<int32_t>(rd32(voice + 0xc4));
-    if (n < 1 || n > 2) return;
-    for (int32_t c = 0; c < n; c++) {
-        const uint64_t impl = rd64(voice + 0x60 * static_cast<uint64_t>(c) + 0x58);
-        if (!impl || rd8(impl + 0x31) != 1) continue;
-        const uint64_t info = rd64(impl + 0x20);
-        if (!info) continue;
-        nx_audio_pos3d_put(rd32(info + 0x10), rd32(info + 0x14), l[0], l[1], l[2]);
+    if (kind == 0) {            // wave sound: its player's one channel
+        const uint64_t channel = rd64(sound + 0x250 + 0x168);
+        if (channel) pos3d_voice(rd64(channel + 0x190), l, kind);
+    } else if (kind == 1) {     // sequence sound: up to 16 tracks, each a list of channels (live while +0xc1 is set)
+        const uint64_t player = sound + 0x248;
+        for (uint64_t t = 0; t < 16; t++) {
+            const uint64_t track = rd64(player + 0x158 + 8 * t);
+            if (!track) continue;
+            uint64_t ch = rd64(track + 0x260);
+            for (int i = 0; ch && i < 64; i++, ch = rd64(ch + 0x198))   // bounded: the driver thread may relink it meanwhile
+                if (rd8(ch + 0xc1) != 0) pos3d_voice(rd64(ch + 0x190), l, kind);
+        }
+    } else {                    // stream sound: up to 16 channels of 0x1080 bytes, each with its voice
+        const uint64_t player = sound + 0x300;
+        const int32_t n = std::clamp(static_cast<int32_t>(rd32(player + 0x470)), 0, 16);
+        for (int32_t i = 0; i < n; i++) pos3d_voice(rd64(player + 0x488 + static_cast<uint64_t>(i) * 0x1080), l, kind);
     }
 }
 
