@@ -26,6 +26,7 @@
 #include "bridge.h"
 #include "dsp_switch.h"
 #include "generator.h"
+#include "positional.h"
 #include "state.h"
 #include "updater.h"
 #include "audio_log.h"
@@ -218,6 +219,7 @@ class Session {
         const ar::ResultCode r = update(refs, in, out, perf_out, &retired_);
         if (r != ar::ResultCode::Success) return r;
         if (event_ != nullptr) event_->Clear();
+        if (positional::enabled()) positional::log_status(voices_, pos3d_next_ms_);
         track_usage();
         update_ticks_ += system_ticks() - start;
         return r;
@@ -465,6 +467,7 @@ class Session {
     Estimator estimator_;
     uint64_t elapsed_frames_ = 0;
     uint64_t rendering_start_tick_ = 0, update_ticks_ = 0, generate_ticks_ = 0;
+    int64_t pos3d_next_ms_ = 0;   // [audio] positional: when this session logs its next debug line (positional.h)
     Frame frame_;
     FrameBuffers frame_buffers_;
     NativeDsp dsp_;

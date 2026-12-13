@@ -9,7 +9,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fefw_build_pipelines.h` (74) `ObeliskChamber.exe --build-pipelines` (S1): the lines it prints and the status file it keeps, for the launcher (launcher/src-tauri/src/ pipelines.rs reads the file) and for a p...
 - `fefw_cpu.h` (118) The CPU features the game needs, checked before any game code runs (fefw_main.cpp check_cpu_or_exit, first thing).
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
-- `fefw_hle.cpp` (1904) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
+- `fefw_hle.cpp` (1970) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
 - `fefw_main.cpp` (818) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072) as a native Windows process.
 - `fefw_rt_api.h` (36) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
 - `fefw_stub.cpp` (42) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
@@ -91,7 +91,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## recomp/include/nxrecomp
 
 - `ctx.h` (326) nxrecomp: the generated-code ABI. Everything the lifted code (the output of the nxrecomp lifter) needs from the outside, in one header: - the guest CPU context `Ctx` and the 128...
-- `cxx.h` (798) C++ helpers for the code the lifter's tier 2 emits (nxrecomp/lift/tier2).
+- `cxx.h` (800) C++ helpers for the code the lifter's tier 2 emits (nxrecomp/lift/tier2).
 - `cxx_fp.h` (152) Helpers for tier-2 code of one instruction family (see nxrecomp/lift/tier2/x_*.py).
 - `cxx_ldst.h` (56) Helpers for tier-2 code of one instruction family (see nxrecomp/lift/tier2/x_*.py).
 - `cxx_lse.h` (8) Helpers for tier-2 code of one instruction family (see nxrecomp/lift/tier2/x_*.py).
@@ -157,7 +157,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `game.h` (93) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
 - `gauge.h` (159) Gauges for long-session monitoring (S34).
 - `gfx.h` (450) Vulkan 1.3 device layer of the graphics shell (S4b).
-- `gfx_tuning.h` (23) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
+- `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
 - `hipc.h` (64) HIPC message encoding/decoding (the wire format of the Horizon IPC command buffer, thread-local region +0).
@@ -317,7 +317,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `taau.h` (78) The built-in temporal upscaler behind the NVN2 DLSS API (src/gfx/nvn/api_dlss_replay.cpp): one compute pass per frame, no SDK and no DLL.
 - `temporal.cpp` (540) Temporal upscaling: the camera from the G-buffer uniform block, the input pass (motion vectors, depth and colour copies) and the backend call (temporal.h).
 - `temporal.h` (102) Temporal upscaling / anti-aliasing on the HDR scene before the game's tone map: AMD FSR 3.1 (FidelityFX API, temporal_ffx.cpp), NVIDIA DLSS / DLAA (Streamline, temporal_dlss.cpp...
-- `temporal_dlss.cpp` (600) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
+- `temporal_dlss.cpp` (639) NVIDIA DLSS Super Resolution / DLAA through Streamline (temporal.h).
 - `temporal_ffx.cpp` (234) AMD FSR 3.1 through the FidelityFX API (temporal.h).
 - `temporal_xess.cpp` (588) Intel XeSS Super Resolution (temporal.h).
 - `win_display.cpp` (204) Windows display HDR query (win_display.cpp), see win_display.h.
@@ -334,7 +334,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `api_device.cpp` (674) NVNdevice, NVNqueue, NVNsync, NVNevent and NVNwindow (S4d).
 - `api_dlss.cpp` (357) NVN2 DLSS entry points (api_dlss.h): the network builder, the network, the evaluation parameters and nvnCommandBufferEvaluateDlss.
 - `api_dlss.h` (112) NVN2 DLSS on the host (api_dlss.cpp: the entry points;
-- `api_dlss_replay.cpp` (853) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
+- `api_dlss_replay.cpp` (854) The render-thread half of NVN2 DLSS (api_dlss.h): an EvaluateDlss command upscales the input colour region into the output region with the host upscaler of [dlss] upscaler, then...
 - `api_memory.cpp` (571) NVNmemoryPool, NVNbuffer, NVNtexturePool and NVNsamplerPool (family memory).
 - `api_program.cpp` (271) NVNprogram: the host Program object (nvn_core.h) behind the 0xC0-byte guest object, and the entry points that set its stages.
 - `api_sampler.cpp` (322) NVNsamplerBuilder and NVNsampler through the typed thunks: plain data in the guest objects, no host resource.
@@ -366,10 +366,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_gpl.cpp` (1399) Pipelines linked from separately compiled parts (S24, VK_EXT_graphics_pipeline_library).
 - `nvn_gpu.cpp` (2120) The Vulkan side of the NVN back end: the render thread, submission slots (command buffer, descriptor pools, upload memory), the timeline semaphore, deferred destruction, barrier...
 - `nvn_gpu.h` (74) The boundary between the NVN entry points (host side, api_*.cpp) and the GPU back end (render thread, nvn_gpu*.cpp, nvn_replay.cpp).
-- `nvn_gpu_internal.h` (464) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
+- `nvn_gpu_internal.h` (480) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
 - `nvn_gpu_pool.cpp` (2492) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (46) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
-- `nvn_gpu_texture.cpp` (4739) Texture images of the NVN back end (render thread only).
+- `nvn_gpu_texture.cpp` (5067) Texture images of the NVN back end (render thread only).
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
 - `nvn_loader.cpp` (288) NVN front-end shell (declarations in include/nxrt/nvn.h): nvnBootstrapLoader / nvnDeviceGetProcAddress and a logging stub for every entry point of the generated table.
 - `nvn_mask_clear.cpp` (284) Masked colour clear (declarations in nvn_mask_clear.h): one layout with a fragment push constant range, one pipeline per (format, attachment count, attachment, mask, kind, sampl...
@@ -380,12 +380,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_pipeline.h` (324) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
-- `nvn_present.cpp` (256) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
+- `nvn_present.cpp` (257) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (251) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1280) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
 - `nvn_register.cpp` (32)
-- `nvn_replay.cpp` (7141) The command list interpreter of the NVN back end (render thread).
+- `nvn_replay.cpp` (7148) The command list interpreter of the NVN back end (render thread).
 - `nvn_residency.cpp` (294) Texture residency: the pool feedback marks (nvn_residency.h).
 - `nvn_residency.h` (79) Texture residency ([gfx] residency, #133, #116, #123, #137): which textures the shaders still sample, and the video memory of the ones they stopped sampling given back while thi...
 - `nvn_shaders.cpp` (1964) Also: the reflection of Wonder's runtime/src/nvn/nvn_spirv_reflect.cpp is in this file too (one source file builds it).
@@ -459,7 +459,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `handles.cpp` (98) Kernel handle table (include/nxrt/kernel.h).
 - `host_place.cpp` (131) Placement of the runtime's own busy host threads next to the console core model (notes/threads.md).
 - `kernel_internal.h` (43) Internal to src/kernel: state shared by thread.cpp, kernel_sync.cpp and svc_thread.cpp.
-- `kernel_sync.cpp` (792) Kernel-level synchronisation with the semantics of the Horizon SVCs: ArbitrateLock/Unlock (guest mutex words), WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables...
+- `kernel_sync.cpp` (784) Kernel-level synchronisation with the semantics of the Horizon SVCs: ArbitrateLock/Unlock (guest mutex words), WaitProcessWideKeyAtomic/SignalProcessWideKey (condition variables...
 - `occupancy.cpp` (329) [kernel] occupancy = <seconds> (diagnostic, off by default;
 - `sched.cpp` (395) Console core model. The application cores of the console (3 on Switch 1, 6 on Switch 2) are as many host processors;
 - `starvation_guard.cpp` (329) Aging for guest threads that the host scheduler leaves ready but never runs (S20, debug note 422).
@@ -554,10 +554,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `port_bridge.h` (399) The Ryujinx.Audio port's command lists on our DSP: each port command becomes one of our records (cmd.h) and our DSP (bridge.h) runs it, or, with `shadow`, runs it on private cop...
 - `port_shadow.h` (236) [audio] renderer = shadow: each game session gets one of our sessions and one of the Ryujinx.Audio port's, fed the same updates and rendered in step on our audio thread (manager...
 - `port_thread.h` (30) [audio] thread = native for the Ryujinx.Audio port ([audio] renderer = ryujinx): the port's sessions rendered on our audio thread (audio_thread.h) instead of the port's manager ...
+- `positional.cpp` (111) [audio] positional: the per-voice table of 3D sound positions the game side reports, and the renderer's debug check of it (positional.h).
+- `positional.h` (33) [audio] positional (off by default; first stage of positional audio): where each 3D sound's renderer voices are.
 - `protocol.h` (128) Formats the game reads or writes that the Ryujinx.Audio port keeps inside its server headers (audren/Server), copied here so that our own renderer (state.h, session.h) does not ...
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
 - `reverb3d.h` (438) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
-- `session.h` (474) One audio renderer session of our own ([audio] renderer = native): what the Ryujinx.Audio port's AudioRenderSystem does for a session, on our own state (state.h), update reader ...
+- `session.h` (477) One audio renderer session of our own ([audio] renderer = native): what the Ryujinx.Audio port's AudioRenderSystem does for a session, on our own state (state.h), update reader ...
 - `sort.h` (108) .NET's Array.Sort for int keys with a comparison (introsort: insertion sort up to 16 elements, median-of-three quicksort, heap sort past the depth limit).
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
 - `state.h` (1016) Our own audio renderer's server state: everything a session keeps between the game's updates and the frames it renders.

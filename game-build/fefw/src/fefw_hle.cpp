@@ -1902,3 +1902,69 @@ extern "C" void nx_hle_job_wait(Ctx* c, void (*orig)(Ctx*)) {
     js_add(g_js.wait_invoke_ns, t_invoke_ns - inv0);
     js_maybe_log(t1);
 }
+
+// ---- Positional audio: which renderer voice plays which 3D sound, and where (off by default) ----
+// nn::atk's BasicSound::Update (main 0x7100280a00; one direct caller, the sound player's per-frame loop) is wrapped: the lifted original
+// runs unchanged, then, when the runtime's [audio] positional is on, a wave sound that has a 3D actor reports each of its renderer
+// voices (nn::audio VoiceInfo id and node id) with the sound's position in the listener's space. The runtime keeps the latest report
+// per voice id (services/audio_native/positional.h); the renderer matches it against the voice's node id, which changes each time a
+// voice slot is acquired, so a stale report is never used for another sound. Nothing here writes guest memory: the game's audio is the
+// same with the switch on or off.
+// The walk (this build of main; the nn::atk library linked into it), each field as the code that uses it reads it:
+//   sound: vtable 0x7101fbced8 = WaveSound; +0x40 the ambient parameter callback (a Sound3DManager when its table's slot 2 is
+//     0x7100277f50, Sound3DManager's ambient update), +0x58 the sound's own 3D parameters (position: 3 floats at +0);
+//     its driver player at +0x250 (WaveSound's player getter, slot 8, adds 0x250).
+//   manager: listener list at +0x28 (end) / +0x30 (first node; node +8 = next); the listener is node - 0x88, its matrix 4 x float4 at +0.
+//     The listener-space position is col0 * x + col1 * y + col2 * z + col3, multiply then two fused multiply-adds then an add, as the
+//     engine's pan step (0x71002776b0) computes it. The engine's pan reads atan2(x, -z): x is right, -z ahead.
+//   player +0x168 the channel (0 when none) -> channel +0x190 the voice -> voice +0xc4 its channel count (1 or 2), +0x60 * c + 0x58 the
+//     pooled nn::audio voice of channel c -> that +0x31 set while it holds a voice slot, +0x20 its nn::audio::VoiceType (one pointer:
+//     the VoiceInfo) -> VoiceInfo +0x10 id (the renderer's voice slot), +0x14 node id.
+// Sequence and stream sounds aren't reported yet. Guest memory read across threads (the sound player's thread reading the atk driver's
+// pools, which are never unmapped) may be a frame old; the node id check covers a voice that was reused meanwhile.
+extern "C" int nx_audio_pos3d_on(void);                                                   // fefw_rt.dll (runtime positional.cpp)
+extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z);
+
+namespace {
+
+constexpr uint64_t kWaveSoundVtable = 0x7101fbced8ull;
+constexpr uint64_t kSound3DManagerAmbientUpdate = 0x7100277f50ull;
+
+void pos3d_report(uint64_t sound) {
+    if (rd64(sound) != kWaveSoundVtable) return;
+    const uint64_t manager = rd64(sound + 0x40), param = rd64(sound + 0x58);
+    if (!manager || !param) return;
+    const uint64_t mtable = rd64(manager);
+    if (!mtable || rd64(mtable + 0x10) != kSound3DManagerAmbientUpdate) return;
+    const uint64_t node = rd64(manager + 0x30);
+    if (!node || node == manager + 0x28) return;    // no listener
+    const uint64_t listener = node - 0x88;
+    float m[16], p[3];
+    memcpy(m, reinterpret_cast<const void*>(listener), sizeof m);
+    memcpy(p, reinterpret_cast<const void*>(param), sizeof p);
+    float l[3];
+    for (int k = 0; k < 3; k++) l[k] = fmaf(m[8 + k], p[2], fmaf(m[4 + k], p[1], m[k] * p[0])) + m[12 + k];
+    const uint64_t channel = rd64(sound + 0x250 + 0x168);
+    if (!channel) return;
+    const uint64_t voice = rd64(channel + 0x190);
+    if (!voice) return;
+    const int32_t n = static_cast<int32_t>(rd32(voice + 0xc4));
+    if (n < 1 || n > 2) return;
+    for (int32_t c = 0; c < n; c++) {
+        const uint64_t impl = rd64(voice + 0x60 * static_cast<uint64_t>(c) + 0x58);
+        if (!impl || rd8(impl + 0x31) != 1) continue;
+        const uint64_t info = rd64(impl + 0x20);
+        if (!info) continue;
+        nx_audio_pos3d_put(rd32(info + 0x10), rd32(info + 0x14), l[0], l[1], l[2]);
+    }
+}
+
+}  // namespace
+
+// nn::atk BasicSound::Update(sound): the lifted original, then the report above when [audio] positional is on
+extern "C" void nx_hle_atk_sound_update(Ctx* c, void (*orig)(Ctx*)) {
+    static const int on = nx_audio_pos3d_on();
+    const uint64_t sound = c->x[0];
+    orig(c);
+    if (on) pos3d_report(sound);
+}
