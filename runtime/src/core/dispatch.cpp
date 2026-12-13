@@ -327,7 +327,20 @@ void host_callback_restore(uint32_t flags) { t_host_cb_flags = flags; }
 
 // ---- dispatch ---------------------------------------------------------------------------------------------------------
 
+namespace {
+std::atomic<uint64_t> g_trap_addr{0};
+std::atomic<bool> g_trapped{false};
+}
+
+bool last_trap_addr(uint64_t* addr) {
+    if (!g_trapped.load(std::memory_order_acquire)) return false;
+    *addr = g_trap_addr.load(std::memory_order_relaxed);
+    return true;
+}
+
 void trap(const char* what, uint64_t addr) {
+    g_trap_addr.store(addr, std::memory_order_relaxed);
+    g_trapped.store(true, std::memory_order_release);
     NXLOG_E("guest", "GUEST TRAP: %s (0x%llx)", what, static_cast<unsigned long long>(addr));
     log_flush();
     RaiseException(0xE0000001, EXCEPTION_NONCONTINUABLE, 0, nullptr);

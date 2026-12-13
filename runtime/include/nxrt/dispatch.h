@@ -57,5 +57,7 @@ void host_callback_restore(uint32_t flags);
 // 0xE0000001, handled by the crash handler).
 void dispatch_call(::Ctx* c, uint64_t addr);
 [[noreturn]] void trap(const char* what, uint64_t addr);   // logs "GUEST TRAP: what (0xaddr)" and raises 0xE0000001
+// The target address of the last trap() and whether one happened: the crash report reads it to describe a bad indirect call.
+bool last_trap_addr(uint64_t* addr);
 
 }  // namespace nxrt

@@ -147,6 +147,44 @@ bool write_file(const std::string& path, const std::string& text) {
     return ok && done == text.size();
 }
 
+// Which part of the guest address space `a` is in (memory.h layout), for the bad-call section below.
+const char* region_name(uint64_t a) {
+    using namespace mem;
+    if (a - kMainBase < kRemoteBase - kMainBase) return "main module";
+    if (a - kSdkBase < kHeapBase - kSdkBase) return "sdk modules";
+    if (a - kHeapBase < kHeapMax) return "heap";
+    if (a - kAliasBase < kAliasSize) return "heap alias view";
+    if (a - kStackBase < kStackSize) return "thread stacks";
+    if (a - kKernelBase < kKernelSize) return "kernel region (also the native small-allocator slots)";
+    return "outside the guest regions";
+}
+
+void append_bytes(std::string& out, const char* label, uint64_t addr, uint64_t n) {
+    appendf(out, "  %s 0x%llx (%s):", label, static_cast<unsigned long long>(addr), region_name(addr));
+    if (!addr || !readable(addr, n)) {
+        out += " not readable\n";
+        return;
+    }
+    for (uint64_t i = 0; i < n; i += 8) {
+        if (i % 32 == 0) appendf(out, "\n    +%-3llu", static_cast<unsigned long long>(i));
+        appendf(out, " %016llx", static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(addr + i))));
+    }
+    out += "\n";
+}
+
+// A guest call to an address with no function (often 0): for a virtual call, x0 is the object the call was made on and its first
+// word the vtable, so both are dumped. A vtable outside the main module's read-only data, or a slot holding 0, points at an object
+// that was freed or overwritten (for example the Continue-load audio crash, a call to 0x0 returning to 0x71002a8ce8).
+void append_bad_call(std::string& out, ::Ctx* gctx) {
+    uint64_t target = 0;
+    if (!gctx || !last_trap_addr(&target)) return;
+    appendf(out, "bad call target 0x%llx, returning to 0x%llx; object in x0 and its first word (vtable of a virtual call):\n",
+            static_cast<unsigned long long>(target), static_cast<unsigned long long>(lr(gctx)));
+    const uint64_t obj = reg(gctx, 0);
+    append_bytes(out, "x0", obj, 64);
+    if (obj && readable(obj, 8)) append_bytes(out, "vtable", *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(obj)), 128);
+}
+
 // Builds the whole report text for an exception raised on thread `tid`.
 std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD tid) {
     g_reports.fetch_add(1, std::memory_order_relaxed);
@@ -228,6 +266,8 @@ std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD t
         appendf(out, "  sp %016llx   tpidr %016llx   tpidrro %016llx\n", static_cast<unsigned long long>(sp(gctx)),
                 static_cast<unsigned long long>(tpidr_el0(gctx)), static_cast<unsigned long long>(tpidrro_el0(gctx)));
     }
+
+    if (rec->ExceptionCode == kTrapCode) append_bad_call(out, gctx);
 
     // Guest frame chain: lr of the Ctx, then the return address of every frame reachable through x29.
     if (!gctx) {
