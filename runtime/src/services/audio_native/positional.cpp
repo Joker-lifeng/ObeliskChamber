@@ -113,7 +113,7 @@ int32_t dry_effect(MixInfo& m, EffectContext& effects, bool final_mix) {
                 break;
             }
             case ar::EffectType::AuxiliaryBuffer:
-                if (final_mix && aux_bypass()) break;   // [audio] positional_aux_bypass (test): the bus skips the final mix's aux
+                if (final_mix && aux_bypass()) break;   // [audio] positional_aux_bypass (on by default): the bus skips the final mix's aux
                 [[fallthrough]];
             case ar::EffectType::CaptureBuffer: {
                 const auto& p = static_cast<AuxiliaryBufferEffectInfo*>(fx)->Parameter;   // both are RingEffect with this parameter
@@ -159,8 +159,10 @@ float height() {
 
 bool aux_bypass() {
     static const bool on = [] {
-        const bool v = nxrt::config_get_bool("audio", "positional_aux_bypass", false);
-        if (v && mode() == Mode::Pan) AN_LOG_I("audio", "[audio] positional_aux_bypass = 1: panned voices skip an aux effect on the final mix (test)");
+        // On by default (Kai, Dec 13 2026): in this game every 3D voice reaches a final mix whose aux reads all six buffers, so without
+        // the bypass nothing is panned; that aux measured as a bit-exact pass-through 5 frames later, which the bus waits out.
+        const bool v = nxrt::config_get_bool("audio", "positional_aux_bypass", true);
+        if (mode() == Mode::Pan) AN_LOG_I("audio", "[audio] positional_aux_bypass = %d: panned voices %s an aux effect on the final mix", v ? 1 : 0, v ? "skip" : "keep");
         return v;
     }();
     return on;
