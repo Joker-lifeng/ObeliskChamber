@@ -31,6 +31,8 @@
 // one of them cannot share its image), and above 1440p output the render is capped at half per side.
 #include "ObeliskChamber_game.h"
 
+#include "nxrt/gfx_tuning.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -506,6 +508,7 @@ void apply(Res& r) {
         static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", false);
         if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
             rw = 2 * static_cast<int32_t>(rw * 119LL / 240), rh = 2 * static_cast<int32_t>(rh * 119LL / 240);
+            if (i == 0) nxrt::gfx::tuning().dynres_host_comp.store(static_cast<float>(ow) / static_cast<float>(rw), std::memory_order_relaxed);   // scales under 1 are of the output
             if (first && i == 0) NXLOG_I(kTag, "[dynres] host: render %dx%d, 1/120 under the output %dx%d (the scene's targets must differ from the output's)", rw, rh, ow, oh);
         }
         if (r.nudge && rh >= 128) rh -= 2;

@@ -108,6 +108,12 @@ struct TexGpu {
     bool scale_blocked = false;                         // was scaled, brought back to 1 (bound as a storage image, or paired with an unscaled target)
     uint8_t dyn_class = 0;                              // [nvn] dynres_host: 0 not known, 1 a scene target (scaled), 2 output side (never scaled)
     uint64_t dyn_seen = 0;                              // [nvn] dynres_host: present count + 1 when it was last listed as a candidate
+    struct DynSpare {                                   // [nvn] dynres_host_ahead: an image of this texture made for another scale, with its views
+        gfx::Image img;
+        VkExtent3D base;
+        std::map<std::array<uint32_t, 12>, VkImageView> views;
+    };
+    std::vector<DynSpare>* dyn_spares = nullptr;        // [nvn] dynres_host_ahead: images ready for the neighbouring scales (render thread)
     std::map<std::array<uint32_t, 12>, VkImageView> views;
     std::map<VkFormat, bool> sampled_formats;
     VkFormat last_sampled_fmt = VK_FORMAT_MAX_ENUM;     // sampled_formats' last answer (render thread, [nvn] lean_draws)
@@ -1242,6 +1248,12 @@ bool g_pending = false;                 // a present happened: dynres_host_frame
 bool g_fresh = false;                   // targets became scene targets at the last present
 std::vector<Ref<Texture>> g_before;     // targets first seen this frame before its evaluation, not classified yet
 uint32_t g_scene_n = 0, g_output_n = 0;
+// [nvn] dynres_host_ahead (render thread)
+std::vector<Ref<Texture>> g_prep;       // scene targets still to look at for spare images
+size_t g_prep_i = 0;
+bool g_prep_dirty = true;               // the scale or the scene targets changed: start over
+uint32_t g_prep_made = 0, g_prep_dropped = 0, g_prep_presents = 0;
+double g_prep_ms = 0;
 }  // namespace dynhost
 
 void dynres::apply(float to) {
@@ -1253,9 +1265,17 @@ void dynres::apply(float to) {
 // of at least 32x32, not block-compressed, not pitch-linear, and not square powers of two (shadow
 // maps, LUTs). Everything else, and every texture first used another way, keeps the NVN size.
 bool scalable_shape(const Texture& t);
-float attachment_scale(const Texture& t) {
+// [nvn] dynres_host: the texture scale of a scene target at host scale `host`. Under 1 the scale is of the output size: the game renders
+// 1/120 under it at render ratio 1 (ObeliskChamber_res.cpp), and DLSS's ranges end at half the output.
+float dynhost_tex_scale(const Texture& t, float host) {
     float sc = render_scale_now();
-    if (dynres_host_on() && t.gpu && t.gpu->dyn_class == 1) sc *= dynhost::g_scale;
+    if (host < 1.0f) sc *= std::min(1.0f, host * gfx::tuning().dynres_host_comp.load(std::memory_order_relaxed));
+    if (sc == 1.0f) return 1.0f;
+    return scalable_shape(t) ? sc : 1.0f;
+}
+float attachment_scale(const Texture& t) {
+    if (dynres_host_on() && t.gpu && t.gpu->dyn_class == 1) return dynhost_tex_scale(t, dynhost::g_scale);
+    const float sc = render_scale_now();
     if (sc == 1.0f) return 1.0f;
     return scalable_shape(t) ? sc : 1.0f;
 }
@@ -1986,6 +2006,14 @@ bool dynres_host_on() {
     return on;
 }
 
+// [nvn] dynres_host_ahead: images for the neighbouring scales are made ahead, a few per present, and the image a step leaves is kept, so a
+// step only swaps images (and blits their content over) instead of making them on the frame of the switch. Costs video memory: up to
+// two more sets of scene targets, one at each neighbouring scale (about 1.7 times the scene targets at the full size, less lower down).
+bool dynres_host_ahead_on() {
+    static const bool on = dynres_host_on() && nxrt::config_get_bool("nvn", "dynres_host_ahead", false);
+    return on;
+}
+
 void dynres_host_targets(Texture* const* ts, uint32_t n) {
     if (!dynres_host_on() || !dynres::active()) return;
     // output side: after this frame's evaluation, or in one pass with an output-side target or one that cannot be scaled (attach_targets
@@ -2040,6 +2068,7 @@ void dynres_host_present() {
             g->dyn_class = 1;
             ++dynhost::g_scene_n;
             dynhost::g_fresh = true;
+            dynhost::g_prep_dirty = true;
             static int logged = 0;
             if (logged++ < 400) NXLOG_I(kTag, "[dynres] host: texture %u %s %dx%d is a scene target", t->id, g->fmt ? g->fmt->name : "?", t->b.width, t->b.height);
         }
@@ -2047,6 +2076,7 @@ void dynres_host_present() {
     dynhost::g_before.clear();
     dynhost::g_upscaled = false;
     dynhost::g_pending = true;
+    dynres_host_prepare();
 }
 
 void dynres_host_frame(Frame& f) {
@@ -2058,6 +2088,7 @@ void dynres_host_frame(Frame& f) {
     if (!change && !(fresh && dynhost::g_scale != 1.0f)) return;
     const float from = dynhost::g_scale;
     dynhost::g_scale = dynhost::g_want;
+    dynhost::g_prep_dirty = true;
     if (dynhost::g_scale != 1.0f) dynhost::g_ever = true;
     gfx::tuning().dynres_host_scale.store(dynhost::g_scale, std::memory_order_relaxed);
     const auto t0 = std::chrono::steady_clock::now();
@@ -2073,12 +2104,95 @@ void dynres_host_frame(Frame& f) {
             static_cast<double>(dynhost::g_scale), change ? "" : " (new scene targets)", remade, ms, dynhost::g_scene_n, dynhost::g_output_n);
 }
 
+static VkImageCreateFlags remake_flags(const TexGpu& g, const Shape& s);
+// [nvn] dynres_host_ahead (render thread, at each present): spare images for the scales one step up and one step down, made a few at a
+// time (at most 2 images or 1 ms a present) so no frame pays for many; spares of any other size are dropped.
+void dynres_host_prepare() {
+    if (!dynres_host_ahead_on() || !dynres::active()) return;
+    using namespace dynhost;
+    if (g_prep_dirty) {
+        g_prep = texture_registry_collect([](const Texture& t, void*) { return t.gpu && !t.gpu->failed && t.gpu->dyn_class == 1; }, nullptr);
+        g_prep_i = 0;
+        g_prep_dirty = false;
+        g_prep_made = g_prep_dropped = g_prep_presents = 0;
+        g_prep_ms = 0;
+    }
+    if (g_prep_i >= g_prep.size()) return;
+    const auto step_to = [](float s) { return std::clamp(std::round(s / dynres::kStep) * dynres::kStep, dynres::floor_scale(), 1.0f); };
+    const float nbr[2] = {step_to(g_scale - dynres::kStep), step_to(g_scale + dynres::kStep)};
+    const auto t0 = std::chrono::steady_clock::now();
+    int made_now = 0;
+    ++g_prep_presents;
+    while (g_prep_i < g_prep.size() && made_now < 2 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() < 1.0) {
+        Texture* t = g_prep[g_prep_i++].get();
+        TexGpu* g = tex_or_null(t);
+        if (!g || g->failed || g->dyn_class != 1 || g->scale_blocked || g->transcoded || g->presented) continue;
+        const Shape s0 = shape_of(*t);
+        VkExtent3D want[2];
+        uint32_t nw = 0;
+        for (float sc : nbr) {
+            if (sc == g_scale) continue;
+            const float ts = dynhost_tex_scale(*t, sc);
+            VkExtent3D e = s0.base;
+            if (ts != 1.0f) e.width = static_cast<uint32_t>(std::lround(e.width * ts)), e.height = static_cast<uint32_t>(std::lround(e.height * ts));
+            if (e.width == g->base.width && e.height == g->base.height) continue;
+            bool dup = false;
+            for (uint32_t i = 0; i < nw; ++i) dup |= want[i].width == e.width && want[i].height == e.height;
+            if (!dup) want[nw++] = e;
+        }
+        const auto same = [](const VkExtent3D& a, const VkExtent3D& b) { return a.width == b.width && a.height == b.height && a.depth == b.depth; };
+        if (g->dyn_spares) {   // drop the spares no neighbouring scale wants
+            for (auto it = g->dyn_spares->begin(); it != g->dyn_spares->end();) {
+                bool keep = false;
+                for (uint32_t i = 0; i < nw; ++i) keep |= same(it->base, want[i]);
+                if (keep) { ++it; continue; }
+                gfx::Image img = it->img;
+                std::vector<VkImageView> views;
+                for (auto& kv : it->views) views.push_back(kv.second);
+                defer_destroy_vk([img, views]() mutable {
+                    for (VkImageView v : views) { vkDestroyImageView(vkdev(), v, nullptr); vk_gauge_image_views().sub(1); }
+                    device().destroy_image(img);
+                });
+                it = g->dyn_spares->erase(it);
+                ++g_prep_dropped;
+            }
+        }
+        for (uint32_t i = 0; i < nw; ++i) {
+            bool have = false;
+            if (g->dyn_spares)
+                for (const TexGpu::DynSpare& sp : *g->dyn_spares) have |= same(sp.base, want[i]);
+            if (have) continue;
+            Shape s = s0;
+            s.base = want[i];
+            gfx::Image img;
+            std::string err;
+            if (device().create_image(make_desc(s, g->format, g->usage, remake_flags(*g, s)), &img, &err) != VK_SUCCESS) {
+                static int warned = 0;
+                if (warned++ < 8) NXLOG_W(kTag, "[dynres] host: texture %u: no spare image at %ux%u (%s)", t->id, s.base.width, s.base.height, err.c_str());
+                continue;
+            }
+            if (!g->dyn_spares) g->dyn_spares = new std::vector<TexGpu::DynSpare>();
+            g->dyn_spares->push_back(TexGpu::DynSpare{img, s.base, {}});
+            ++g_prep_made;
+            ++made_now;
+        }
+    }
+    g_prep_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (g_prep_i >= g_prep.size()) {
+        NXLOG_I(kTag, "[dynres] host: ahead for %.2f: %u images made (%u spares dropped) for %.2f and %.2f, %.1f ms over %u presents", static_cast<double>(g_scale),
+                g_prep_made, g_prep_dropped, static_cast<double>(nbr[0]), static_cast<double>(nbr[1]), g_prep_ms, g_prep_presents);
+        g_prep.clear();
+    }
+}
+
 void dynres_enable(void (*apply)(float scale)) {
     if (!apply || dynres::g_apply.exchange(apply)) return;
     if (dynres_host_on()) gfx::tuning().dynres_host_scale.store(1.0f, std::memory_order_relaxed);   // the upscaler: host dynres at full size
-    NXLOG_I(kTag, "[dynres] on: target %.0f fps, lowest scale %.2f, least gain per step %.1f%%, steps of %.0f%%%s", dynres::target(),
+    if (dynres_host_ahead_on()) gfx::tuning().dynres_host_one_mode.store(true, std::memory_order_relaxed);
+    NXLOG_I(kTag, "[dynres] on: target %.0f fps, lowest scale %.2f, least gain per step %.1f%%, steps of %.0f%%%s%s", dynres::target(),
             static_cast<double>(dynres::floor_scale()), dynres::min_gain(), static_cast<double>(dynres::kStep) * 100.0,
-            dynres_host_on() ? "; [nvn] dynres_host: the host scales the scene's targets, the game keeps its render size" : "");
+            dynres_host_on() ? "; [nvn] dynres_host: the host scales the scene's targets, the game keeps its render size" : "",
+            dynres_host_ahead_on() ? "; [nvn] dynres_host_ahead: images for the neighbouring scales made ahead, DLSS keeps one mode" : "");
 }
 void dynres_on(bool on) {
     if (dynres::g_on.exchange(on) != on) NXLOG_I(kTag, "[dynres] %s (the menu)", on ? "on" : "off");
@@ -2165,8 +2279,20 @@ bool tex_rescale(Texture* t, Frame& f, float to, const char* why, bool for_good)
         s.base.height = static_cast<uint32_t>(std::lround(s.base.height * to));
     }
     gfx::Image ni;
+    std::map<std::array<uint32_t, 12>, VkImageView> spare_views;
+    bool from_spare = false;
+    if (g->dyn_spares) {   // [nvn] dynres_host_ahead: made before the switch
+        for (auto it = g->dyn_spares->begin(); it != g->dyn_spares->end(); ++it)
+            if (it->base.width == s.base.width && it->base.height == s.base.height && it->base.depth == s.base.depth) {
+                ni = it->img;
+                spare_views = std::move(it->views);
+                g->dyn_spares->erase(it);
+                from_spare = true;
+                break;
+            }
+    }
     std::string err;
-    if (device().create_image(make_desc(s, g->format, g->usage, remake_flags(*g, s)), &ni, &err) != VK_SUCCESS) {
+    if (!from_spare && device().create_image(make_desc(s, g->format, g->usage, remake_flags(*g, s)), &ni, &err) != VK_SUCCESS) {
         NXLOG_W(kTag, "texture %u: cannot remake it at %ux%u (%s): it keeps scale %.3f", t->id, s.base.width, s.base.height, err.c_str(), g->scale);
         if (to == 1.0f) g->scale_blocked = true;     // also for [nvn] dynres_host: no retry at every pass
         return false;
@@ -2202,15 +2328,24 @@ bool tex_rescale(Texture* t, Frame& f, float to, const char* why, bool for_good)
     // NVN serial alone does not retire those reads (notably boot's window swap).
     if (g->presented) device().wait_idle();
     g->presented = false;
-    std::vector<VkImageView> views;
-    for (auto& kv : g->views) views.push_back(kv.second);
-    g->views.clear();
+    if (dynres_host_ahead_on() && g->dyn_class == 1) {
+        // [nvn] dynres_host_ahead: the old image is kept, with its views, for a step back (dynres_host_prepare drops spares that are no
+        // longer a neighbouring scale; a spare is written again only steps later, after the GPU finished reading it)
+        if (!g->dyn_spares) g->dyn_spares = new std::vector<TexGpu::DynSpare>();
+        g->dyn_spares->push_back(TexGpu::DynSpare{old, g->base, std::move(g->views)});
+        g->views.clear();
+    } else {
+        std::vector<VkImageView> views;
+        for (auto& kv : g->views) views.push_back(kv.second);
+        g->views.clear();
+        defer_destroy_vk([old, views]() mutable {
+            for (VkImageView v : views) { vkDestroyImageView(vkdev(), v, nullptr); vk_gauge_image_views().sub(1); }
+            device().destroy_image(old);
+        });
+    }
+    g->views = std::move(spare_views);
     g->view_gen = g_view_gen_next.fetch_add(1, std::memory_order_relaxed);   // [nvn] tex_set_memo
     g->last_view = VK_NULL_HANDLE;
-    defer_destroy_vk([old, views]() mutable {
-        for (VkImageView v : views) { vkDestroyImageView(vkdev(), v, nullptr); vk_gauge_image_views().sub(1); }
-        device().destroy_image(old);
-    });
     g->img = ni;
     g->image_id = next_image_id();
     g->base = s.base;
@@ -4080,6 +4215,13 @@ void tex_destroy(TexGpu* g) {
         for (auto& kv : g->views) { vkDestroyImageView(vkdev(), kv.second, nullptr); vk_gauge_image_views().sub(1); }
         g->views.clear();
         device().destroy_image(g->img);
+        if (g->dyn_spares) {   // [nvn] dynres_host_ahead
+            for (TexGpu::DynSpare& sp : *g->dyn_spares) {
+                for (auto& kv : sp.views) { vkDestroyImageView(vkdev(), kv.second, nullptr); vk_gauge_image_views().sub(1); }
+                device().destroy_image(sp.img);
+            }
+            delete g->dyn_spares;
+        }
         if (g->sparse) {
             for (VkDeviceMemory m : g->sparse->chunks) vkFreeMemory(vkdev(), m, nullptr);
             delete g->sparse;
