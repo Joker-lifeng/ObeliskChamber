@@ -165,6 +165,18 @@ bool aux_bypass() {
     return on;
 }
 
+bool test_orbit() {
+    static const bool on = [] {
+        std::string v = nxrt::config_get_str("audio", "positional_test", "off");
+        for (char& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const bool o = v == "orbit";
+        if (!o && v != "off" && !v.empty()) AN_LOG_W("audio", "[audio] positional_test = %s: unknown (off or orbit), off", v.c_str());
+        if (o) AN_LOG_I("audio", "[audio] positional_test = orbit: a test tone tours the speakers (with positional = true)");
+        return o;
+    }();
+    return on;
+}
+
 bool get(uint32_t id, Report& out) {
     if (id >= kMaxVoices) return false;
     const Slot& s = g_slots[id];
@@ -227,7 +239,11 @@ void pan(uint32_t channels, float x, float y, float z, float height, float* gain
     if (channels == kBusChannels) {
         const float top = std::clamp(el / 45.0f, 0.0f, 1.0f) * (kPi / 2);
         ring(kRing12, az, std::cos(top), dir);
-        ring(kTop12, az, std::sin(top), dir);
+        float tops[kBusChannels] = {};
+        ring(kTop12, az, 1.0f, tops);
+        // past 45 degrees up the top ring's energy spreads toward all four (straight overhead: even), so overhead isn't "front"
+        const float w = std::clamp((el - 45.0f) / 45.0f, 0.0f, 1.0f), st = std::sin(top);
+        for (uint32_t k = 8; k < kBusChannels; k++) dir[k] = st * std::sqrt((1.0f - w) * tops[k] * tops[k] + w * 0.25f);
         ear = 7;
     } else if (channels == 6) {
         ring(kRing6, az, 1.0f, dir);
@@ -371,6 +387,9 @@ void Mixer::plan(const VoiceInfo& v, int32_t resource, const VoiceChannelResourc
                 float level = 0.0f;
                 for (uint32_t i = 0; i < kDry; i++) level += res.Mix[i] * res.Mix[i];
                 level = std::sqrt(level) * rt.gain;
+                const float el = std::atan2(r.y, std::sqrt(r.x * r.x + r.z * r.z)) / kDeg;
+                if (el > 20.0f) high_++;
+                max_el_ = std::max(max_el_, el);
                 if (level > 0.0f) {
                     pan(layout_, r.x, r.y, r.z, height(), g);
                     for (uint32_t k = 0; k < layout_; k++) g[k] *= level;
@@ -475,7 +494,8 @@ void Mixer::end_frame() {
     if (now < next_log_ms_) return;
     next_log_ms_ = now + 10000;
     if (panned_ == 0 && stale_ == 0 && old_ == 0 && not_playing_ == 0 && skips_[0].why == nullptr && dropped_out_ == 0) {
-        frames_ = 0;   // nothing 3D in these 10 s (menus, loading): no line
+        frames_ = high_ = 0;   // nothing 3D in these 10 s (menus, loading): no line
+        max_el_ = -90.0f;
         return;
     }
     const double f = frames_ ? static_cast<double>(frames_) : 1.0;
@@ -493,12 +513,14 @@ void Mixer::end_frame() {
     }
     AN_LOG_I("audio",
              "positional: session %d, %llu frames: voice channels panned per frame %.1f (most %u); bus peak %.1f dBFS, limiter lowest gain %.2f; "
-             "not panned, per frame: stale report %.1f, report older than %lld ms %.1f, not playing %.1f%s; bus frames the output dropped %llu",
+             "not panned, per frame: stale report %.1f, report older than %lld ms %.1f, not playing %.1f%s; bus frames the output dropped %llu; "
+             "panned more than 20 degrees up, per frame %.2f, highest %.0f degrees",
              session_, static_cast<unsigned long long>(frames_), static_cast<double>(panned_) / f, panned_max_,
              peak_ > 0.0f ? 20.0 * std::log10(peak_ / 32768.0) : -999.0, limit_min_, static_cast<double>(stale_) / f,
              static_cast<long long>(kMaxAgeMs), static_cast<double>(old_) / f, static_cast<double>(not_playing_) / f, why.c_str(),
-             static_cast<unsigned long long>(dropped_out_));
-    frames_ = panned_ = stale_ = old_ = not_playing_ = dropped_out_ = skips_other_ = 0;
+             static_cast<unsigned long long>(dropped_out_), static_cast<double>(high_) / f, panned_ ? static_cast<double>(max_el_) : 0.0);
+    frames_ = panned_ = stale_ = old_ = not_playing_ = dropped_out_ = skips_other_ = high_ = 0;
+    max_el_ = -90.0f;
     panned_max_ = 0;
     peak_ = 0.0f, limit_min_ = 1.0f;
     skips_ = {};
@@ -513,6 +535,7 @@ void Mixer::out(const float** inputs, uint32_t count, uint32_t samples, ar::IHar
     float bus_peak = 0.0f;
     for (uint32_t k = 0; k < layout; k++)
         for (uint32_t s = 0; s < samples; s++) bus_peak = std::max(bus_peak, std::fabs(bus[k][s]));
+    if (session_ == 0 && test_orbit()) test_tone(layout, samples);
     for (uint32_t k = 0; k < layout; k++)   // voices that left the bus without a ramp: their last samples fade out (the game's depop)
         if (depop_[k] != 0.0f) depop_[k] = depop_fade(bus_ + static_cast<size_t>(k) * samples, depop_[k], 0.962189f, static_cast<int32_t>(samples));
     for (uint32_t k = layout; k < kBusChannels; k++) depop_[k] = 0.0f;
@@ -569,6 +592,46 @@ void Mixer::out(const float** inputs, uint32_t count, uint32_t samples, ar::IHar
         scaled[k] = o;
     }
     if (!dev.AppendPositional(scaled, layout, samples)) dropped_out_++;
+}
+
+void Mixer::test_tone(uint32_t layout, uint32_t samples) {
+    constexpr uint64_t kRate = 48000, kPulse = kRate / 2, kOn = kRate * 3 / 10, kFade = kRate / 200;   // 0.5 s pulse slot, 0.3 s on, 5 ms ramps
+    constexpr uint64_t kStepLen = 2 * kPulse, kSteps = 17, kCircle = 12 * kRate, kTour = kSteps * kStepLen + kCircle;
+    constexpr float kAmp = 3277.0f;   // -20 dBFS peak in 16-bit scale
+    static const float kAz[8] = {0, 45, 90, 135, 180, -135, -90, -45};
+    static const char* const kName[8] = {"front", "front-right", "right", "back-right", "back", "back-left", "left", "front-left"};
+    const uint64_t t = test_pos_ % kTour;
+    const int32_t step = t < kSteps * kStepLen ? static_cast<int32_t>(t / kStepLen) : static_cast<int32_t>(kSteps);
+    float az = 0.0f, el = 0.0f;
+    if (step < 8) az = kAz[step];
+    else if (step < 16) az = kAz[step - 8], el = 45.0f;
+    else if (step == 16) el = 90.0f;
+    else az = static_cast<float>(t - kSteps * kStepLen) / static_cast<float>(kCircle) * 360.0f, el = 30.0f;
+    if (step != test_step_) {
+        test_step_ = step;
+        if (step < 16) AN_LOG_I("audio", "positional test: %s, azimuth %.0f elevation %.0f", kName[step % 8], az, el);
+        else if (step == 16) AN_LOG_I("audio", "positional test: overhead, elevation 90");
+        else AN_LOG_I("audio", "positional test: a slow circle clockwise from the front at elevation 30 (12 s)");
+    }
+    // the direction as a listener-space point 5 units out (past the close-sound spread), panned like a voice at full height
+    const float a = az * kDeg, e = el * kDeg;
+    float g[kBusChannels] = {};
+    pan(layout, 5.0f * std::sin(a) * std::cos(e), 5.0f * std::sin(e), -5.0f * std::cos(a) * std::cos(e), 1.0f, g);
+    for (uint32_t s = 0; s < samples; s++) {
+        const uint64_t ts = (test_pos_ + s) % kTour;
+        float env = 1.0f;   // the circle is one continuous tone; the steps pulse
+        if (ts < kSteps * kStepLen) {
+            const uint64_t in = ts % kPulse;
+            env = in >= kOn ? 0.0f : in < kFade ? static_cast<float>(in) / kFade : in > kOn - kFade ? static_cast<float>(kOn - in) / kFade : 1.0f;
+        }
+        const float v = kAmp * env * static_cast<float>(std::sin(test_phase_));
+        test_phase_ += 2.0 * 3.14159265358979 * 1000.0 / kRate;
+        if (test_phase_ > 2.0 * 3.14159265358979) test_phase_ -= 2.0 * 3.14159265358979;
+        const float f = static_cast<float>(s) / static_cast<float>(samples);
+        for (uint32_t k = 0; k < layout; k++) bus_[static_cast<size_t>(k) * samples + s] += v * (test_g_[k] + (g[k] - test_g_[k]) * f);
+    }
+    std::memcpy(test_g_, g, sizeof g);
+    test_pos_ += samples;
 }
 
 }  // namespace nxrt::audio_native::positional

@@ -45,6 +45,7 @@ Mode mode();       // [audio] positional: false, log or true. Read once
 bool enabled();    // mode() != Off: the game reports
 float height();    // [audio] positional_height (0..1): how much of a sound's elevation the panner uses. Read once
 bool aux_bypass(); // [audio] positional_aux_bypass (test): the bus may skip an aux effect on the final mix. Read once
+bool test_orbit(); // [audio] positional_test = orbit: a test tone tours the speakers on the bus (Mixer::test_tone). Read once
 
 struct Report {
     uint32_t node_id;
@@ -58,7 +59,8 @@ void log_status(VoiceContext& voices, int64_t& next_ms);   // positional = log: 
 
 // Constant-power gains (sum of squares 1) for a sound at listener-space (x, y, z) on a layout of `channels` channels: 12 (the bed
 // above), 6 (FL FR FC LFE RL RR at 0, +-30, +-110 degrees) or 2 (FL FR at +-30; sounds behind fold to the front). Pairwise between
-// adjacent ear-level speakers by azimuth; on the bed, elevation (times `height`) moves energy to the top ring (all of it at 45 degrees);
+// adjacent ear-level speakers by azimuth; on the bed, elevation (times `height`) moves energy to the top ring (all of it at 45 degrees,
+// spreading evenly over the four top speakers toward 90 degrees);
 // a sound nearer than about one unit spreads toward every ear-level speaker, so a sound passing through the listener doesn't jump.
 // The LFE never gets any.
 void pan(uint32_t channels, float x, float y, float z, float height, float* gains);
@@ -149,6 +151,18 @@ class Mixer final : public PosSink {
     std::array<AuxStat, kDry> aux_{};
     int64_t next_aux_log_ms_ = 0;
     void log_aux();
+
+    // [audio] positional_test = orbit (session 0 only): 1 kHz pulses (0.3 s on, 0.2 s off, -20 dBFS) added to the bus, panned like a
+    // voice: 8 directions at ear level, the same 8 at 45 degrees up (2 pulses each), overhead, then a 12 s circle at 30 degrees up; again.
+    void test_tone(uint32_t layout, uint32_t samples);
+    uint64_t test_pos_ = 0;   // samples into the tour
+    int32_t test_step_ = -1;  // the step last logged
+    float test_g_[kBusChannels] = {};
+    double test_phase_ = 0;
+
+    // elevation of the panned voices (the 10 s line)
+    uint64_t high_ = 0;       // panned voice channel frames more than 20 degrees up
+    float max_el_ = -90.0f;   // the highest elevation seen (degrees, before positional_height)
 };
 
 }  // namespace nxrt::audio_native::positional
