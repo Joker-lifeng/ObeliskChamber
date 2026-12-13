@@ -615,6 +615,7 @@ void dlss_replay(gpu::Frame& f, Obj* o) {
         }
         return;
     }
+    gpu::dynres_host_upscale(out);     // [nvn] dynres_host: targets bound from here to the frame's end keep their size
     DlssNet& net = *e->net;
     const DlssParamsData& p = e->p;
     const Settings& s = settings();
