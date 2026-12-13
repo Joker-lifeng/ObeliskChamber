@@ -635,6 +635,7 @@ inline void NativeDsp::execute(const Record& r, const FrameBuffers& list, float*
             const size_t at = static_cast<size_t>(c->in[i]) * kSamples;
             inputs[i] = at + kSamples <= c->buffers_len ? c->buffers + at : silence_;
         }
+        if (list.Pos != nullptr) list.Pos->out(inputs, c->count, kSamples, *list.OutputDevice);  // [audio] positional = true
         device_sink(*list.OutputDevice, inputs, c->count, kSamples, sink_scratch_);
     } else if (auto* c = std::get_if<PerfCmd>(&cmd)) {
         if (mem_.shadow() || c->base == nullptr) return;

@@ -141,7 +141,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/include/nxrt
 
 - `abi.h` (30) The generated-code ABI as the runtime sees it.
-- `audio_sink.h` (168) Host audio output for the audio services (S3c).
+- `audio_sink.h` (179) Host audio output for the audio services (S3c).
 - `boot_gpu.h` (15) [boot] gpu_thread (C1, a shorter start): the graphics device, the renderer and the NVN back end are made on their own thread while the main thread loads and links the game's mod...
 - `boot_timeline.h` (13) Start-up timeline (M4): the moments of a start, in seconds since the log began, gathered into one log line at the first presented frame, with the longest step named.
 - `config.h` (70) Configuration: an ini file plus environment-variable switches.
@@ -506,8 +506,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_out.cpp` (745) audout:u and audin:u (S3c): the output and capture devices an application opens for PCM streams.
 - `audio_paced.cpp` (129) The paced sink: a simulated output device.
 - `audio_sink.cpp` (285) The active host audio sink (include/nxrt/audio_sink.h): a NullSink until replaced.
-- `audio_spatial.cpp` (441) Spatial audio sink ([audio] spatial = true, off by default): plays the game's mix through the Windows spatial audio API (ISpatialAudioClient), so the spatial sound format the pl...
-- `audio_wav.cpp` (290) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
+- `audio_spatial.cpp` (512) Spatial audio sink ([audio] spatial = true, off by default): plays the game's mix through the Windows spatial audio API (ISpatialAudioClient), so the spatial sound format the pl...
+- `audio_wav.cpp` (292) 16-bit PCM WAV writer (WavWriter) and the tee sink behind [audio] wav_dump (include/nxrt/audio_sink.h).
 - `audio_xaudio2.cpp` (612) XAudio2 host sink (S3c): an AudioSink that plays the guest's interleaved int16 PCM on the output device chosen by [audio] device (the default device unless it names another one).
 - `common.cpp` (552) Shared pieces of the service library: registration, events, shared memory, the title profile and the host folders.
 - `fs.cpp` (1044) fsp-srv (S3c): the file system service of the application.
@@ -539,14 +539,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `audio_log.h` (113) Log lines from the audio thread, written by a helper thread.
 - `audio_thread.h` (113) Our audio thread: runs each 5 ms audio frame on one thread: build every session's frame, render it to the session's device, then wait until the device needs the next frame.
 - `aux_io.h` (137) Our own audio renderer: the steps that hand mix buffers to the game's own code and back.
-- `bridge.h` (724) Our own DSP: runs a frame's records (cmd.h) on its mix buffers (FrameBuffers), with the voice, filter, depop and effect-result memory the records point at.
-- `cmd.h` (287) Our own command list: what one audio frame asks the DSP to do, as plain records.
+- `bridge.h` (725) Our own DSP: runs a frame's records (cmd.h) on its mix buffers (FrameBuffers), with the voice, filter, depop and effect-result memory the records point at.
+- `cmd.h` (297) Our own command list: what one audio frame asks the DSP to do, as plain records.
 - `compressor.h` (109) Our own audio renderer: the compressor (linked across channels: mean-square level, soft knee 3 dB wide around the threshold, attack and release smoothing with a hold band, optio...
 - `delay.h` (243) Our own audio renderer: the delay effect (echo with feedback, channel spread and a one-pole low pass in the loop) for 1, 2, 4 or 6 channels, and the delay line the reverbs share.
 - `dsp_switch.cpp` (168) [audio] renderer, fast_dsp and profile (see dsp_switch.h).
 - `dsp_switch.h` (38) [audio] renderer: which audio renderer the game's audren sessions get.
 - `estimate.h` (359) The console DSP's estimated processing time of each of our records (cmd.h), for voice dropping (session.h): what the Ryujinx.Audio port's CommandProcessingTimeEstimatorVersion1 ...
-- `generator.h` (682) Our own command generator. It walks our session's state (state.h) and builds one frame's records (cmd.h) directly, in the order the Ryujinx.Audio port's CommandGenerator builds ...
+- `generator.h` (712) Our own command generator. It walks our session's state (state.h) and builds one frame's records (cmd.h) directly, in the order the Ryujinx.Audio port's CommandGenerator builds ...
 - `graph.h` (279) Our own update of the mix graph. It reads the splitter part of the game's update (splitter states and their destination lists), updates each mix's volumes, destination and effec...
 - `limiter.h` (75) Our own audio renderer: the limiter (peak detector and gain smoother with attack/release coefficients, plus a look-ahead delay) for 1, 2, 4 or 6 channels.
 - `manager.h` (200) Our audio renderer manager ([audio] renderer = native or shadow): hands out the session ids, opens one output device per session slot through the host driver (6 channels when it...
@@ -554,12 +554,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `port_bridge.h` (399) The Ryujinx.Audio port's command lists on our DSP: each port command becomes one of our records (cmd.h) and our DSP (bridge.h) runs it, or, with `shadow`, runs it on private cop...
 - `port_shadow.h` (236) [audio] renderer = shadow: each game session gets one of our sessions and one of the Ryujinx.Audio port's, fed the same updates and rendered in step on our audio thread (manager...
 - `port_thread.h` (30) [audio] thread = native for the Ryujinx.Audio port ([audio] renderer = ryujinx): the port's sessions rendered on our audio thread (audio_thread.h) instead of the port's manager ...
-- `positional.cpp` (111) [audio] positional: the per-voice table of 3D sound positions the game side reports, and the renderer's debug check of it (positional.h).
-- `positional.h` (33) [audio] positional (off by default; first stage of positional audio): where each 3D sound's renderer voices are.
+- `positional.cpp` (533) [audio] positional: the per-voice table of 3D sound positions the game side reports, the renderer's debug check of it, and our own panning of those voices (positional.h).
+- `positional.h` (139) [audio] positional (off by default): positional audio for the game's 3D sounds.
 - `protocol.h` (128) Formats the game reads or writes that the Ryujinx.Audio port keeps inside its server headers (audren/Server), copied here so that our own renderer (state.h, session.h) does not ...
 - `reverb.h` (188) Our own audio renderer: the standard reverb effect (early reflections tapped off a pre-delay line, then a 4-line feedback delay network with decaying all-pass stages and a high-...
 - `reverb3d.h` (438) Our own audio renderer: the I3DL2 reverb (the "3D" reverb with room, reflections and late-reverb levels in millibels, decay and damping in seconds and ratios, density and diffus...
-- `session.h` (477) One audio renderer session of our own ([audio] renderer = native): what the Ryujinx.Audio port's AudioRenderSystem does for a session, on our own state (state.h), update reader ...
+- `session.h` (500) One audio renderer session of our own ([audio] renderer = native): what the Ryujinx.Audio port's AudioRenderSystem does for a session, on our own state (state.h), update reader ...
 - `sort.h` (108) .NET's Array.Sort for int keys with a comparison (introsort: insertion sort up to 16 elements, median-of-three quicksort, heap sort past the depth limit).
 - `src_tables.h` (311) Our own audio renderer: the coefficient tables of the console DSP's resampler (4-tap "default" and 8-tap "high" quality, three curves each, picked by the rate ratio).
 - `state.h` (1016) Our own audio renderer's server state: everything a session keeps between the game's updates and the frames it renders.
@@ -649,9 +649,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 - `Census.cpp` (115) Implementation of the [audio] census (see Census.h).
 - `Census.h` (21) [audio] census: a log of which renderer features the title uses, counted from the DSP command lists the renderer runs.
-- `HostAudioDevice.cpp` (105) Implementation of HostAudioDevice / HostAudioDeviceDriver (see HostAudioDevice.h).
-- `HostAudioDevice.h` (57) Host output for the audio renderer: an IHardwareDevice that plays the renderer's PCM16 on the host audio sink (nxrt::audio::sink()).
-- `IHardwareDevice.h` (29) Port of Ryujinx.Audio/Integration/IHardwareDevice.cs (Ryubing fork, MIT): the output device a DeviceSinkCommand writes PCM16 to.
+- `HostAudioDevice.cpp` (132) Implementation of HostAudioDevice / HostAudioDeviceDriver (see HostAudioDevice.h).
+- `HostAudioDevice.h` (65) Host output for the audio renderer: an IHardwareDevice that plays the renderer's PCM16 on the host audio sink (nxrt::audio::sink()).
+- `IHardwareDevice.h` (37) Port of Ryujinx.Audio/Integration/IHardwareDevice.cs (Ryubing fork, MIT): the output device a DeviceSinkCommand writes PCM16 to.
 - `IHardwareDeviceDriver.h` (30) Port of the output side of Ryujinx.Audio/Integration/IHardwareDeviceDriver.cs (Ryubing fork, MIT).
 - `IWritableEvent.h` (19) Port of Ryujinx.Audio/Integration/IWritableEvent.cs (Ryubing fork, MIT): the system event an audio renderer session signals after each update.
 - `ThreadBoost.h` (111) Scheduling for the audio renderer's two threads (the DSP thread and the thread that paces it).

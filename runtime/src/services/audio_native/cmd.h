@@ -75,6 +75,15 @@ enum class CommandType : uint8_t {
 uint64_t dsp_now_ns();
 void set_dsp_clock_for_tests(uint64_t (*now)());  // null: the steady clock again
 
+// [audio] positional = true (positional.h): what the device sink does with the frame's positional bus. It may replace `inputs` (the final
+// mix channels the sink sends, `count` of them) with its own copies that have the bus added, or hand the bus to the device's spatial output.
+struct PosSink {
+    virtual void out(const float** inputs, uint32_t count, uint32_t samples, ar::IHardwareDevice& dev) = 0;
+
+  protected:
+    ~PosSink() = default;
+};
+
 // One frame's mix buffers and where it goes: BufferCount buffers of SampleCount floats (voice channels after the mixes').
 struct FrameBuffers {
     ar::Span<float> Buffers;
@@ -83,6 +92,7 @@ struct FrameBuffers {
     uint32_t BufferCount = 0;
     ar::IHardwareDevice* OutputDevice = nullptr;
     uint64_t StartTime = 0;  // dsp_now_ns() when the frame began (performance markers count from it)
+    PosSink* Pos = nullptr;  // [audio] positional = true: the device sink hands it the frame (null: off)
     uint64_t GetTimeElapsedSinceDspStartedProcessing() const { return dsp_now_ns() - StartTime; }
 };
 
