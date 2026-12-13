@@ -164,6 +164,17 @@ class Mixer final : public PosSink {
     int64_t next_aux_log_ms_ = 0;
     void log_aux();
 
+    // With positional_aux_bypass the panned voices skip the final mix's aux, which hands the mix back some whole frames later: the bus
+    // waits as many frames, once aux_probe has measured the delay (a return equal to the send that many frames back, within -30 dB).
+    void delay_bus(uint32_t layout, uint32_t samples);
+    std::vector<float> delay_ring_;   // kAuxLags frames of each bus channel
+    uint32_t delay_ = 0, delay_target_ = 0, delay_write_ = 0, delay_layout_ = 0;
+    uint64_t delay_checked_ = 0;      // aux probe frames when the delay was last decided
+
+    // the bus's level on the ear-level and the top speakers (the 10 s line), before the limiter
+    double ear_energy_ = 0, top_energy_ = 0;
+    uint64_t level_samples_ = 0;
+
     // [audio] positional_test = orbit (session 0 only): 1 kHz pulses (0.3 s on, 0.2 s off, -20 dBFS) added to the bus, panned like a
     // voice: 8 directions at ear level, the same 8 at 45 degrees up (2 pulses each), overhead, then a 12 s circle at 30 degrees up; again.
     void test_tone(uint32_t layout, uint32_t samples);

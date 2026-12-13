@@ -525,17 +525,33 @@ void Mixer::end_frame() {
     next_log_ms_ = now + 10000;
     if (panned_ == 0 && stale_ == 0 && old_ == 0 && not_playing_ == 0 && skips_[0].why == nullptr && dropped_out_ == 0) {
         frames_ = high_ = 0;   // nothing 3D in these 10 s (menus, loading): no line
+        ear_energy_ = top_energy_ = 0;
+        level_samples_ = 0;
         max_el_ = -90.0f;
         return;
     }
     const double f = frames_ ? static_cast<double>(frames_) : 1.0;
-    std::string cam = "; camera: none seen";
+    char lv[160];
+    if (out_layout_ == kBusChannels && level_samples_ > 0) {
+        const double n = static_cast<double>(level_samples_) * 32768.0 * 32768.0;
+        auto db = [](double p) { return p > 0 ? 10.0 * std::log10(p) : -999.0; };
+        std::snprintf(lv, sizeof lv, "; bus level (each speaker's mean) ear-level 8 %.1f dBFS, top 4 %.1f dBFS, top share of the bus %.1f%%",
+                      db(ear_energy_ / n / 8), db(top_energy_ / n / 4),
+                      ear_energy_ + top_energy_ > 0 ? 100.0 * top_energy_ / (ear_energy_ + top_energy_) : 0.0);
+    } else {
+        std::snprintf(lv, sizeof lv, "; no top speakers in this layout");
+    }
+    ear_energy_ = top_energy_ = 0;
+    level_samples_ = 0;
+    std::string cam = lv;
+    cam += "; camera: none seen";
     View vw;
     if (view(vw)) {
         char cb[192];
         std::snprintf(cb, sizeof cb, "; camera tilt %.1f, listener tilt %.1f, camera turned %.1f from the listener (degrees, %lld ms ago)%s",
                       vw.cam_pitch, vw.lis_pitch, vw.yaw, static_cast<long long>(vw.age_ms), camera() ? "" : ", not used (positional_camera = false)");
-        cam = cb;
+        cam = lv;
+        cam += cb;
     }
     std::string why;
     char buf[192];
@@ -578,8 +594,14 @@ void Mixer::out(const float** inputs, uint32_t count, uint32_t samples, ar::IHar
     for (uint32_t k = 0; k < layout; k++)   // voices that left the bus without a ramp: their last samples fade out (the game's depop)
         if (depop_[k] != 0.0f) depop_[k] = depop_fade(bus_ + static_cast<size_t>(k) * samples, depop_[k], 0.962189f, static_cast<int32_t>(samples));
     for (uint32_t k = layout; k < kBusChannels; k++) depop_[k] = 0.0f;
+    if (aux_bypass()) delay_bus(layout, samples);
     for (uint32_t k = 0; k < layout; k++)
-        for (uint32_t s = 0; s < samples; s++) bus_peak = std::max(bus_peak, std::fabs(bus[k][s]));
+        for (uint32_t s = 0; s < samples; s++) {
+            const float v = bus[k][s];
+            bus_peak = std::max(bus_peak, std::fabs(v));
+            (bed && k >= 8 ? top_energy_ : ear_energy_) += static_cast<double>(v) * v;
+        }
+    level_samples_ += samples;
     peak_ = std::max(peak_, bus_peak);
     if (bus_peak == 0.0f && limit_gain_ == 1.0f) {   // nothing on the bus: the game's frame as it is
         if (bed && !dev.AppendPositional(bus, layout, samples)) dropped_out_++;
@@ -631,6 +653,54 @@ void Mixer::out(const float** inputs, uint32_t count, uint32_t samples, ar::IHar
         scaled[k] = o;
     }
     if (!dev.AppendPositional(scaled, layout, samples)) dropped_out_++;
+}
+
+void Mixer::delay_bus(uint32_t layout, uint32_t samples) {
+    // decide the delay from what the aux probe gathered so far in this 10 s window (all buffers together), every 200 of its frames
+    uint64_t frames = 0;
+    double send = 0, diff[kAuxLags] = {};
+    for (const AuxStat& a : aux_) {
+        frames = std::max(frames, a.frames);
+        send += a.send;
+        for (uint32_t l = 0; l < kAuxLags; l++) diff[l] += a.diff[l];
+    }
+    if (frames < delay_checked_) delay_checked_ = 0;   // the 10 s log started a new window
+    if (frames >= delay_checked_ + 200 && send > 0) {
+        delay_checked_ = frames;
+        uint32_t best = 0;
+        for (uint32_t l = 1; l < kAuxLags; l++)
+            if (diff[l] < diff[best]) best = l;
+        if (diff[best] <= send * 1e-3 && best != delay_target_) {   // within -30 dB: the aux hands back the send `best` frames later
+            delay_target_ = best;
+            AN_LOG_I("audio", "positional: session %d: the bus waits %u frames (%.0f ms) to line up with the final mix's aux", session_, best,
+                     best * 1000.0 * samples / 48000.0);
+        }
+    }
+    const size_t frame = static_cast<size_t>(samples);
+    if (delay_layout_ != layout || delay_ring_.size() != static_cast<size_t>(kBusChannels) * kAuxLags * frame) {
+        delay_ring_.assign(static_cast<size_t>(kBusChannels) * kAuxLags * frame, 0.0f);   // a new layout starts from silence
+        delay_layout_ = layout;
+        delay_write_ = 0;
+    }
+    const uint32_t w = delay_write_, from = (w + kAuxLags - delay_) % kAuxLags, to = (w + kAuxLags - delay_target_) % kAuxLags;
+    for (uint32_t k = 0; k < layout; k++) {
+        float* b = bus_ + k * frame;
+        float* ring = delay_ring_.data() + static_cast<size_t>(k) * kAuxLags * frame;
+        std::memcpy(ring + w * frame, b, sizeof(float) * frame);   // always kept, so a new delay starts with real history
+        if (delay_ == 0 && delay_target_ == 0) continue;
+        const float* x = ring + from * frame;
+        const float* y = ring + to * frame;
+        if (from == to) {
+            std::memcpy(b, x, sizeof(float) * frame);
+        } else {   // the delay changed: one frame's crossfade from the old to the new
+            for (uint32_t s = 0; s < samples; s++) {
+                const float f = (static_cast<float>(s) + 0.5f) / static_cast<float>(samples);
+                b[s] = x[s] + (y[s] - x[s]) * f;
+            }
+        }
+    }
+    delay_ = delay_target_;
+    delay_write_ = (w + 1) % kAuxLags;
 }
 
 void Mixer::test_tone(uint32_t layout, uint32_t samples) {
