@@ -54,7 +54,7 @@ Mode read_mode() {
 constexpr float kPi = 3.14159265358979f;
 constexpr float kDeg = kPi / 180.0f;
 constexpr float kNear = 1.0f;          // closer than this (listener-space units): spread toward every ear-level speaker
-constexpr int64_t kMaxAgeMs = 250;     // a report older than this isn't used (the sound stopped updating)
+constexpr int64_t kMaxAgeMs = 1000;    // a report older than this isn't used (the sound stopped updating; a load hitch can stall it for a while)
 constexpr float kCeiling = 29205.0f;   // the bus limiter's ceiling for the sum: -1 dBFS in 16-bit scale
 constexpr float kRelease = 0.02f;      // the limiter gain's step back toward 1 per frame (5 ms): about 250 ms
 
@@ -808,7 +808,10 @@ bool positional_bed_wanted() {
 }
 }  // namespace nxrt::audio
 
-extern "C" int nx_audio_pos3d_on(void) { return nxrt::audio_native::positional::enabled() ? 1 : 0; }
+extern "C" int nx_audio_pos3d_on(void) {   // only our renderer uses the reports: no walk under ryujinx or shadow
+    using namespace nxrt::audio_native;
+    return positional::enabled() && renderer_mode() == RendererMode::Native ? 1 : 0;
+}
 
 extern "C" void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float lis_x, float lis_y, float lis_z, int32_t cam_age_ms) {
     using namespace nxrt::audio_native::positional;

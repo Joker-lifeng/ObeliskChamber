@@ -146,7 +146,13 @@ class SpatialSink : public AudioSink {
 
     uint32_t write(const int16_t* pcm, uint32_t frames) override {
         std::vector<float> bus;  // [audio] positional: the bus frames for these frames (12 channels), used once
-        bus.swap(pending_);
+        if (has_pending_.load(std::memory_order_acquire)) {   // only the renderer's thread that left it takes it (audout writes here too)
+            std::lock_guard<std::mutex> pl(pending_mu_);
+            if (pending_owner_ == std::this_thread::get_id()) {
+                bus.swap(pending_);
+                has_pending_.store(false, std::memory_order_relaxed);
+            }
+        }
         check_route();
         if (!spatial_.load()) return fallback_open_.load() ? fallback_->write(pcm, frames) : 0;
         std::lock_guard<std::mutex> lk(mu_);
@@ -168,10 +174,13 @@ class SpatialSink : public AudioSink {
 
     uint32_t positional_channels() override { return spatial_.load() && objects_count_ == 12 ? 12u : 0u; }
 
-    // Kept for the next write() (the renderer's device calls both on its thread, under the device's lock).
+    // Kept for the next write() from the same thread (the renderer's device calls both on its thread, under the device's lock).
     void write_positional(const float* bus, uint32_t frames, uint32_t channels) override {
         if (channels != 12) return;
+        std::lock_guard<std::mutex> pl(pending_mu_);
         pending_.assign(bus, bus + static_cast<size_t>(frames) * channels);
+        pending_owner_ = std::this_thread::get_id();
+        has_pending_.store(true, std::memory_order_release);
     }
 
     uint32_t queued_frames() override {
@@ -486,7 +495,10 @@ class SpatialSink : public AudioSink {
     ISpatialAudioObject* objects_[12] = {};
     uint32_t objects_count_ = 0;     // objects open: the game's channel count, or 12 (the 7.1.4 bed for [audio] positional)
     uint32_t game_object_[6] = {};   // the object each game channel plays on
-    std::vector<float> pending_;     // [audio] positional: the bus frames for the next write() (the writer's thread only)
+    std::vector<float> pending_;     // [audio] positional: the bus frames for the next write() from pending_owner_ (under pending_mu_)
+    std::mutex pending_mu_;
+    std::thread::id pending_owner_;
+    std::atomic<bool> has_pending_{false};
     WAVEFORMATEX format_{};
     HANDLE event_ = nullptr;
     bool com_owned_ = false;
