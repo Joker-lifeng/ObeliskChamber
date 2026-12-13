@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -618,6 +619,18 @@ void res_live_apply(bool force) {
 bool render_size_landed(Res& r);
 void res_frame() {
     Res& r = rs();
+    // [test] dynres_toggle_s: dynamic resolution switched on and off every N seconds through the menu's own path (testing the live switch)
+    static const int64_t toggle_s = config_get_int("test", "dynres_toggle_s", 0);
+    if (toggle_s > 0) {
+        static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(toggle_s);
+        if (std::chrono::steady_clock::now() >= next) {
+            next += std::chrono::seconds(toggle_s);
+            const bool on = !config_get_bool("nvn", "dynres", false);
+            config_set("nvn", "dynres", on ? "1" : "0");
+            NXLOG_I(kTag, "[test] dynres_toggle_s: dynamic resolution %s", on ? "on" : "off");
+            res_dynres_live(on);
+        }
+    }
     if (r.dynres_wait.load(std::memory_order_relaxed) > 0) {   // [nvn] dynres_host turned on from the menu
         std::lock_guard<std::mutex> live(r.live_mu);
         if (const int w = r.dynres_wait.load(std::memory_order_relaxed); w > 0) {   // 0: turned off meanwhile
