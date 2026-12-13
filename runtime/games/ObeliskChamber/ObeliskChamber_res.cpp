@@ -506,6 +506,7 @@ void apply(Res& r) {
         // not scale them; 1/120 under it the game keeps its own output-size targets (3840x2160 -> 3808x2142, inside DLSS's DLAA range).
         // The November version of [nvn] dynres did the same (dc06f124).
         static const bool host_dyn = nxrt::config_get_bool("nvn", "dynres", false) && nxrt::config_get_bool("nvn", "dynres_host", false);
+        if (host_dyn && i == 0) nxrt::gfx::tuning().dynres_host_comp.store(1.0f, std::memory_order_relaxed);   // set again below when nudged
         if (host_dyn && r.out_w > 0 && rw == ow && rh == oh) {   // [nvn] dynres needs [fefw] output
             rw = 2 * static_cast<int32_t>(rw * 119LL / 240), rh = 2 * static_cast<int32_t>(rh * 119LL / 240);
             if (i == 0) nxrt::gfx::tuning().dynres_host_comp.store(static_cast<float>(ow) / static_cast<float>(rw), std::memory_order_relaxed);   // scales under 1 are of the output

@@ -234,7 +234,8 @@ public:
         const bool one_mode = host_scale > 0.0f && gfx::tuning().dynres_host_one_mode.load(std::memory_order_relaxed);
         const bool dlaa_back = !one_mode && last_mode_ != sl::DLSSMode::eDLAA && host_scale >= 1.0f && f.render.width > 0 &&
                                static_cast<double>(f.out.width) / static_cast<double>(f.render.width) <= (dlaa_ ? 1e9 : 1.01);
-        if (!same_out || !in_range(range_, f.render) || effective_preset() != last_preset_ || dlaa_back) {   // also when the model preset changed (F1)
+        if (!same_out || !in_range(range_, f.render) || effective_preset() != last_preset_ || dlaa_back || one_mode != picked_one_) {   // also when the model preset changed (F1)
+            picked_one_ = one_mode;
             sl::DLSSMode m = sl::DLSSMode::eDLAA;
             Range rg{f.out.width, f.out.height, f.out.width, f.out.height};
             // [nvn] dynres_host at the full size renders 1/120 under the output at render ratio 1: still DLAA (as at ratio 1 without it), whose own dynamic range holds that (3802..3840 at 4K),
@@ -249,7 +250,8 @@ public:
                 for (sl::DLSSMode k : {sl::DLSSMode::eUltraQuality, sl::DLSSMode::eMaxQuality, sl::DLSSMode::eBalanced, sl::DLSSMode::eMaxPerformance,
                                        sl::DLSSMode::eUltraPerformance}) {
                     Range kr;
-                    if (range_for(s, k, f.out, &kr) && kr.min_w <= need.min_w && kr.min_h <= need.min_h && kr.max_w >= need.max_w && kr.max_h >= need.max_h) {
+                    if (range_for(s, k, f.out, &kr) && kr.min_w <= need.min_w && kr.min_h <= need.min_h && kr.max_w >= need.max_w && kr.max_h >= need.max_h &&
+                        in_range(kr, f.render)) {   // and the input itself (a render under half the output takes the usual pick)
                         m = k;
                         rg = kr;
                         one_found = true;
@@ -439,6 +441,7 @@ private:
     std::chrono::steady_clock::time_point retry_at_{}, free_at_{}, first_eval_{};
     char failure_[96] = {};
     sl::DLSSMode last_mode_ = sl::DLSSMode::eCount;
+    bool picked_one_ = false;   // [nvn] dynres_host_ahead: the mode was picked as the one mode for every scale
     int last_preset_ = -1;
     VkExtent2D last_out_ = {};
     Range range_;
