@@ -30,8 +30,8 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 |---|---|---|
 | **A slower GPU** (GTX 10 / 16 series, RX 500 / 5000, an integrated GPU, a handheld PC) | The **Low** graphics preset; `[dlss] upscaler` = FSR 3 or DLSS if you have the files; dynamic resolution | Low renders at half size per side, lowers shadows to 1024, uses the handheld quality and turns down reflections, ambient occlusion, crowd and scenery detail |
 | **Little video memory** (6 GB or less) | Keep `[gfx] texture_detail`, `astc_bc` and `residency` at `auto`; lower `[fefw] shadow_size` | The `auto` values already halve the largest textures and store opaque ones at half size on small cards |
-| **A 4-core CPU, or an older one without FMA3** | Leave the CPU keys at `auto`. If loading still stutters, try `[nvn] compile_pace_ms = 12` | `replay_threads`, `gpl_cold` and the compile thread counts already scale down on small CPUs (`wait_spin` stays on: it measured faster on 4 cores). Set up builds the compatible game code for CPUs without FMA3 by itself |
-| **A fast CPU with 8 or more cores** | Nothing: `wait_spin` and `replay_threads = 2` are on for you | `wait_spin` is on from 4 cores |
+| **A 4-core CPU, or an older one without FMA3** | Leave the CPU keys at `auto`. If loading still stutters, try `[nvn] compile_pace_ms = 12` | `replay_threads`, `gpl_cold` and the compile thread counts already scale down on small CPUs (`wait_spin` is now on with 4 cores and SMT: it measured faster there). Set up builds the compatible game code for CPUs without FMA3 by itself |
+| **A fast CPU with 8 or more cores** | Nothing: `wait_spin` and `replay_threads = 2` are on for you | |
 | **An Intel GPU** (Arc or integrated) | Nothing. Don't copy old test lines into your ini | `[gfx] intel_compat = auto` turns off the paths that lost the GPU on Intel. A line you set by hand undoes that |
 | **An AMD GPU** | Nothing. If you see corrupted pictures, report it with your log | The tracked GPU barrier set (`[nvn] dispatch_barriers`, `game_barriers`) has only been tested on NVIDIA |
 | **An RTX 20 or 30 card with DLSS** | Leave `[upscale] dlss_preset_auto` on | It picks DLSS model E, which costs these cards less GPU time than the newer default model |
@@ -199,7 +199,7 @@ the cache, not a setting to keep. A driver update clears this cache by itself, s
 |---|---|---|---|
 | `[nvn] replay_threads` | `auto` | `2`: a worker thread makes the render thread's Vulkan calls. `auto` picks 2 with 6 or more physical cores, 1 below | A 4-core CPU stutters with `2` forced: set `1`. A 4-core CPU with a slow GPU might gain from `2`: try it |
 | `[nvn] replay_batch` | `16` | Calls handed to that worker at a time | Leave it |
-| `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 4 or more physical cores | A laptop on battery: `false` saves a little power |
+| `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 8 or more physical cores, or 4 or more with SMT (8+ threads) | A laptop on battery or a handheld: `false` saves a little power |
 | `[kernel] spin_us`, `lock_spin_us`, `spin_threads`, `lock_spin_threads` | set by `wait_spin` | The spin times and the threads they apply to | Only for testing |
 | `[sched] pool` | `all` | (Experimental tab) `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
 | `[sched] starvation_lean` | `true` | A cheaper guard for starved threads | Leave it |
