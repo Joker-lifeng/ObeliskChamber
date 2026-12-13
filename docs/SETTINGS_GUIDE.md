@@ -299,6 +299,9 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] spatial` | `false` | `true` plays through Windows spatial audio (Windows Sonic / Dolby Atmos for Headphones, turned on in Windows' sound settings); use with `[audio] channels = 6` for surround on headphones | You use headphones with Windows Sonic or Atmos |
 | `[audio] upmix` | `off` | `7.1` fills the side speakers of a 7.1 setup from the game's 5.1 surrounds (needs `[audio] channels = 6`) | You have 7.1 speakers |
+| `[audio] positional` | `false` | `true` (experimental): our renderer places each 3D sound at its own direction on your speakers instead of the game's front / rear pan: the centre speaker for sounds ahead, and with `[audio] spatial = true` on a Dolby Atmos or 7.1.4 setup the height speakers too. For surround set `[audio] channels = 6`; it needs the native renderer. `log` only writes what it would do to the log | You have surround speakers or Atmos and want sounds to come from where they are |
+| `[audio] positional_camera` | `false` | With `positional = true`: sounds also follow the camera's tilt, so one at the top of the screen sounds higher and one in the middle sounds ahead | You use height speakers and want more from them |
+| `[audio] positional_height` | `0.6` | With `positional = true`: how much of a sound's height reaches the top speakers (0 to 1) | Taste; `1.0` for the most height |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 | `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 
