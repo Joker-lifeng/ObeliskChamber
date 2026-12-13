@@ -112,6 +112,8 @@ int32_t dry_effect(MixInfo& m, EffectContext& effects, bool final_mix) {
                 break;
             }
             case ar::EffectType::AuxiliaryBuffer:
+                if (final_mix && aux_bypass()) break;   // [audio] positional_aux_bypass (test): the bus skips the final mix's aux
+                [[fallthrough]];
             case ar::EffectType::CaptureBuffer: {
                 const auto& p = static_cast<AuxiliaryBufferEffectInfo*>(fx)->Parameter;   // both are RingEffect with this parameter
                 reads = any_dry(p.input, std::min<uint32_t>(p.channel_count, 24));
@@ -152,6 +154,15 @@ bool enabled() { return mode() != Mode::Off; }
 float height() {
     static const float h = static_cast<float>(std::clamp(nxrt::config_get_double("audio", "positional_height", 0.6), 0.0, 1.0));
     return h;
+}
+
+bool aux_bypass() {
+    static const bool on = [] {
+        const bool v = nxrt::config_get_bool("audio", "positional_aux_bypass", false);
+        if (v && mode() == Mode::Pan) AN_LOG_I("audio", "[audio] positional_aux_bypass = 1: panned voices skip an aux effect on the final mix (test)");
+        return v;
+    }();
+    return on;
 }
 
 bool get(uint32_t id, Report& out) {
@@ -395,9 +406,63 @@ void Mixer::leave(size_t resource) {
     c.was = false;
 }
 
+void Mixer::aux_probe(uint32_t buffer, const float* send, const float* ret, uint32_t samples) {
+    if (buffer >= kDry || samples != samples_) return;
+    AuxStat& a = aux_[buffer];
+    if (a.history.size() != static_cast<size_t>(kAuxLags) * samples) a.history.assign(static_cast<size_t>(kAuxLags) * samples, 0.0f);
+    std::memmove(a.history.data() + samples, a.history.data(), sizeof(float) * samples * (kAuxLags - 1));   // newest frame first
+    std::memcpy(a.history.data(), send, sizeof(float) * samples);
+    for (uint32_t s = 0; s < samples; s++) {
+        a.send += static_cast<double>(send[s]) * send[s];
+        a.ret += static_cast<double>(ret[s]) * ret[s];
+    }
+    for (uint32_t lag = 0; lag < kAuxLags; lag++) {
+        const float* old = a.history.data() + static_cast<size_t>(lag) * samples;
+        double d = 0;
+        for (uint32_t s = 0; s < samples; s++) {
+            const double e = static_cast<double>(ret[s]) - old[s];
+            d += e * e;
+        }
+        a.diff[lag] += d;
+    }
+    a.frames++;
+}
+
+// Every 10 s: per final-mix buffer the aux reads, send and return RMS (dBFS) and the return minus the send at the delay (in frames)
+// where they differ least, relative to the send (dB): very low = the aux passes the sound through.
+void Mixer::log_aux() {
+    std::string line;
+    char buf[160];
+    for (uint32_t b = 0; b < kDry; b++) {
+        AuxStat& a = aux_[b];
+        if (a.frames == 0) continue;
+        const double n = static_cast<double>(a.frames) * samples_;
+        uint32_t best = 0;
+        for (uint32_t lag = 1; lag < kAuxLags; lag++)
+            if (a.diff[lag] < a.diff[best]) best = lag;
+        auto db = [](double power) { return power > 0 ? 10.0 * std::log10(power) : -999.0; };
+        std::snprintf(buf, sizeof buf, " | buffer %u: send %.1f dBFS, return %.1f dBFS, return-send %.1f dB at %u frames (0 frames: %.1f dB)", b,
+                      db(a.send / n / (32768.0 * 32768.0)), db(a.ret / n / (32768.0 * 32768.0)), a.send > 0 ? db(a.diff[best] / a.send) : -999.0,
+                      best, a.send > 0 ? db(a.diff[0] / a.send) : -999.0);
+        line += buf;
+        a.send = a.ret = 0;
+        for (double& d : a.diff) d = 0;
+        a.frames = 0;
+    }
+    if (!line.empty()) AN_LOG_I("audio", "positional: session %d: the final mix's aux over 10 s%s", session_, line.c_str());
+}
+
 void Mixer::end_frame() {
     for (size_t i = 0; i < chans_.size(); i++)   // voices on the bus last frame that plan didn't see now (stopped, paused, dropped)
         if (chans_[i].was && chans_[i].seen != frame_) leave(i);
+    {
+        const int64_t t = now_ms();
+        if (next_aux_log_ms_ == 0) next_aux_log_ms_ = t + 10000;
+        if (t >= next_aux_log_ms_) {
+            next_aux_log_ms_ = t + 10000;
+            log_aux();
+        }
+    }
     frames_++;
     panned_ += panned_now_;
     panned_max_ = std::max(panned_max_, panned_now_);

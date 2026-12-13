@@ -435,6 +435,7 @@ class Generator {
                         a.info = e.State;
                         a.send_ring = e.State.send_buffer_info_base, a.ret_ring = e.State.return_buffer_info_base;
                         a.size = e.Parameter.buffer_storage_size, a.update = left != 1 ? 0 : next, a.offset = write, a.enabled = e.IsEnabled;
+                        if (pos_ != nullptr && is_final && e.Parameter.input[i] < positional::kDry) a.probe = static_cast<int8_t>(e.Parameter.input[i]);
                         emit(node, CommandType::AuxiliaryBuffer, a);
                         write = next;
                     }

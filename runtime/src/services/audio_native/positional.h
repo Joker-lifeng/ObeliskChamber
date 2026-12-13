@@ -44,6 +44,7 @@ enum class Mode : uint8_t { Off, Log, Pan };
 Mode mode();       // [audio] positional: false, log or true. Read once
 bool enabled();    // mode() != Off: the game reports
 float height();    // [audio] positional_height (0..1): how much of a sound's elevation the panner uses. Read once
+bool aux_bypass(); // [audio] positional_aux_bypass (test): the bus may skip an aux effect on the final mix. Read once
 
 struct Report {
     uint32_t node_id;
@@ -88,6 +89,7 @@ class Mixer final : public PosSink {
     ar::VoiceState* ramp_state(int32_t resource) { return &bus_state_[static_cast<size_t>(resource)]; }
     void end_frame();                                        // depop for voices gone from the bus; the 10 s log line
     void out(const float** inputs, uint32_t count, uint32_t samples, ar::IHardwareDevice& dev) override;
+    void aux_probe(uint32_t buffer, const float* send, const float* ret, uint32_t samples) override;
 
   private:
     struct Chan {             // per voice channel resource
@@ -134,6 +136,19 @@ class Mixer final : public PosSink {
     };
     std::array<Skip, 4> skips_{};
     uint64_t skips_other_ = 0;
+
+    // What the final mix's aux does (aux_probe), per buffer over the 10 s: the send's and the return's energy, and the energy of the
+    // return minus the send delayed by 0..kAuxLags-1 frames (the game processes the ring later), so the best delay shows a pass-through
+    // (about 0), a gain or EQ (some), or something else (about as much as the return).
+    static constexpr uint32_t kAuxLags = 9;
+    struct AuxStat {
+        std::vector<float> history;   // the last kAuxLags frames of send, newest first
+        double send = 0, ret = 0, diff[kAuxLags] = {};
+        uint64_t frames = 0;
+    };
+    std::array<AuxStat, kDry> aux_{};
+    int64_t next_aux_log_ms_ = 0;
+    void log_aux();
 };
 
 }  // namespace nxrt::audio_native::positional
