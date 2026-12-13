@@ -177,6 +177,26 @@ bool test_orbit() {
     return on;
 }
 
+bool camera() {
+    static const bool on = nxrt::config_get_bool("audio", "positional_camera", false);
+    return on;
+}
+
+namespace {
+std::atomic<float> g_cam_pitch{0.0f}, g_lis_pitch{0.0f}, g_yaw{0.0f};
+std::atomic<int64_t> g_view_ms{0};   // 0: no camera seen
+}  // namespace
+
+bool view(View& out) {
+    const int64_t t = g_view_ms.load(std::memory_order_acquire);
+    if (t == 0) return false;
+    out.cam_pitch = g_cam_pitch.load(std::memory_order_relaxed);
+    out.lis_pitch = g_lis_pitch.load(std::memory_order_relaxed);
+    out.yaw = g_yaw.load(std::memory_order_relaxed);
+    out.age_ms = now_ms() - t;
+    return true;
+}
+
 bool get(uint32_t id, Report& out) {
     if (id >= kMaxVoices) return false;
     const Slot& s = g_slots[id];
@@ -387,6 +407,14 @@ void Mixer::plan(const VoiceInfo& v, int32_t resource, const VoiceChannelResourc
                 float level = 0.0f;
                 for (uint32_t i = 0; i < kDry; i++) level += res.Mix[i] * res.Mix[i];
                 level = std::sqrt(level) * rt.gain;
+                View vw;
+                if (camera() && view(vw) && vw.age_ms <= 1000 && std::fabs(vw.yaw) <= 45.0f) {   // turned further: about x is wrong
+                    // the camera looks `down` degrees further down than the listener: turn the sound about the listener's x axis by
+                    // as much, so a sound in the middle of the screen is ahead at ear level and one at the top of the screen is up
+                    const float down = (vw.lis_pitch - vw.cam_pitch) * kDeg, cs = std::cos(down), sn = std::sin(down);
+                    const float y = r.y * cs - r.z * sn, z = r.y * sn + r.z * cs;
+                    r.y = y, r.z = z;
+                }
                 const float el = std::atan2(r.y, std::sqrt(r.x * r.x + r.z * r.z)) / kDeg;
                 if (el > 20.0f) high_++;
                 max_el_ = std::max(max_el_, el);
@@ -428,6 +456,8 @@ void Mixer::leave(size_t resource) {
 void Mixer::aux_probe(uint32_t buffer, const float* send, const float* ret, uint32_t samples) {
     if (buffer >= kDry || samples != samples_) return;
     AuxStat& a = aux_[buffer];
+    if (a.last_frame == frame_) return;
+    a.last_frame = frame_;
     if (a.history.size() != static_cast<size_t>(kAuxLags) * samples) a.history.assign(static_cast<size_t>(kAuxLags) * samples, 0.0f);
     std::memmove(a.history.data() + samples, a.history.data(), sizeof(float) * samples * (kAuxLags - 1));   // newest frame first
     std::memcpy(a.history.data(), send, sizeof(float) * samples);
@@ -499,6 +529,14 @@ void Mixer::end_frame() {
         return;
     }
     const double f = frames_ ? static_cast<double>(frames_) : 1.0;
+    std::string cam = "; camera: none seen";
+    View vw;
+    if (view(vw)) {
+        char cb[192];
+        std::snprintf(cb, sizeof cb, "; camera tilt %.1f, listener tilt %.1f, camera turned %.1f from the listener (degrees, %lld ms ago)%s",
+                      vw.cam_pitch, vw.lis_pitch, vw.yaw, static_cast<long long>(vw.age_ms), camera() ? "" : ", not used (positional_camera = false)");
+        cam = cb;
+    }
     std::string why;
     char buf[192];
     for (const Skip& s : skips_) {
@@ -514,11 +552,12 @@ void Mixer::end_frame() {
     AN_LOG_I("audio",
              "positional: session %d, %llu frames: voice channels panned per frame %.1f (most %u); bus peak %.1f dBFS, limiter lowest gain %.2f; "
              "not panned, per frame: stale report %.1f, report older than %lld ms %.1f, not playing %.1f%s; bus frames the output dropped %llu; "
-             "panned more than 20 degrees up, per frame %.2f, highest %.0f degrees",
+             "panned more than 20 degrees up, per frame %.2f, highest %.0f degrees%s",
              session_, static_cast<unsigned long long>(frames_), static_cast<double>(panned_) / f, panned_max_,
              peak_ > 0.0f ? 20.0 * std::log10(peak_ / 32768.0) : -999.0, limit_min_, static_cast<double>(stale_) / f,
              static_cast<long long>(kMaxAgeMs), static_cast<double>(old_) / f, static_cast<double>(not_playing_) / f, why.c_str(),
-             static_cast<unsigned long long>(dropped_out_), static_cast<double>(high_) / f, panned_ ? static_cast<double>(max_el_) : 0.0);
+             static_cast<unsigned long long>(dropped_out_), static_cast<double>(high_) / f, panned_ ? static_cast<double>(max_el_) : 0.0,
+             cam.c_str());
     frames_ = panned_ = stale_ = old_ = not_playing_ = dropped_out_ = skips_other_ = high_ = 0;
     max_el_ = -90.0f;
     panned_max_ = 0;
@@ -644,6 +683,21 @@ bool positional_bed_wanted() {
 }  // namespace nxrt::audio
 
 extern "C" int nx_audio_pos3d_on(void) { return nxrt::audio_native::positional::enabled() ? 1 : 0; }
+
+extern "C" void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float lis_x, float lis_y, float lis_z, int32_t cam_age_ms) {
+    using namespace nxrt::audio_native::positional;
+    if (cam_age_ms < 0) return;
+    const float cl = std::sqrt(cam_x * cam_x + cam_y * cam_y + cam_z * cam_z), ll = std::sqrt(lis_x * lis_x + lis_y * lis_y + lis_z * lis_z);
+    if (!(cl > 1e-6f) || !(ll > 1e-6f) || !std::isfinite(cl) || !std::isfinite(ll)) return;   // no camera yet, or a broken matrix
+    const float cp = std::asin(std::clamp(cam_y / cl, -1.0f, 1.0f)) / kDeg, lp = std::asin(std::clamp(lis_y / ll, -1.0f, 1.0f)) / kDeg;
+    float yaw = (std::atan2(cam_x, -cam_z) - std::atan2(lis_x, -lis_z)) / kDeg;   // world -z as heading 0 for both: only the difference counts
+    if (yaw > 180.0f) yaw -= 360.0f;
+    if (yaw < -180.0f) yaw += 360.0f;
+    g_cam_pitch.store(cp, std::memory_order_relaxed);
+    g_lis_pitch.store(lp, std::memory_order_relaxed);
+    g_yaw.store(yaw, std::memory_order_relaxed);
+    g_view_ms.store(now_ms() - cam_age_ms, std::memory_order_release);   // when the camera was last seen
+}
 
 extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z) {
     using namespace nxrt::audio_native::positional;

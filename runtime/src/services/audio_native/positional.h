@@ -32,6 +32,9 @@
 extern "C" {
 int nx_audio_pos3d_on(void);                                                        // [audio] positional log or true, read once
 void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z);  // a voice's latest position (ids >= kMaxVoices dropped)
+// the main camera's view direction and the listener's ahead, both in world space (camera 0, 0, 0: none seen yet), and how long ago the
+// camera was last seen (ms, -1: never), with each report
+void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float lis_x, float lis_y, float lis_z, int32_t cam_age_ms);
 }
 
 namespace nxrt::audio_native::positional {
@@ -46,6 +49,14 @@ bool enabled();    // mode() != Off: the game reports
 float height();    // [audio] positional_height (0..1): how much of a sound's elevation the panner uses. Read once
 bool aux_bypass(); // [audio] positional_aux_bypass (test): the bus may skip an aux effect on the final mix. Read once
 bool test_orbit(); // [audio] positional_test = orbit: a test tone tours the speakers on the bus (Mixer::test_tone). Read once
+bool camera();     // [audio] positional_camera: sounds are turned by the camera's tilt against the listener's. Read once
+
+// The camera against the listener (nx_audio_pos3d_view), in degrees: tilt up of each, and the camera's turn right of the listener.
+struct View {
+    float cam_pitch, lis_pitch, yaw;
+    int64_t age_ms;
+};
+bool view(View& out);   // false: no camera seen yet
 
 struct Report {
     uint32_t node_id;
@@ -147,6 +158,7 @@ class Mixer final : public PosSink {
         std::vector<float> history;   // the last kAuxLags frames of send, newest first
         double send = 0, ret = 0, diff[kAuxLags] = {};
         uint64_t frames = 0;
+        uint64_t last_frame = ~0ull;   // a second aux on the same buffer in one frame isn't measured
     };
     std::array<AuxStat, kDry> aux_{};
     int64_t next_aux_log_ms_ = 0;
