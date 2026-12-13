@@ -1268,7 +1268,7 @@ void dynres::apply(float to) {
 // maps, LUTs). Everything else, and every texture first used another way, keeps the NVN size.
 bool scalable_shape(const Texture& t);
 // [nvn] dynres_host: the texture scale of a scene target at host scale `host`. With [nvn] dynres_host_ahead, under 1 it is of the output size: the game renders
-// 1/120 under it at render ratio 1 (ObeliskChamber_res.cpp), and DLSS's ranges end at half the output.
+// 8 pixels under it at render ratio 1 (ObeliskChamber_res.cpp), and DLSS's ranges end at half the output.
 float dynhost_tex_scale(const Texture& t, float host) {
     float sc = render_scale_now();
     const float comp = dynres_host_ahead_on() ? gfx::tuning().dynres_host_comp.load(std::memory_order_relaxed) : 1.0f;   // [nvn] dynres_host_ahead
