@@ -542,8 +542,8 @@ bool direct_input(int input, Texture* t, const TextureViewInfo& v, bool has_view
     bool fmt_ok = false;
     switch (input) {
         case 0: fmt_ok = fmt == VK_FORMAT_R16G16B16A16_SFLOAT || fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32; break;   // the pass stores rgba16f
-        case 1: fmt_ok = fmt == VK_FORMAT_D32_SFLOAT || fmt == VK_FORMAT_D32_SFLOAT_S8_UINT || fmt == VK_FORMAT_D24_UNORM_S8_UINT ||
-                         fmt == VK_FORMAT_X8_D24_UNORM_PACK32 || fmt == VK_FORMAT_R32_SFLOAT; break;   // the pass stores r32f: exact for these
+        case 1: fmt_ok = fmt == VK_FORMAT_D32_SFLOAT || fmt == VK_FORMAT_R32_SFLOAT; break;   // the pass stores r32f: exact for these. Not the
+                // combined depth-stencil formats: a depth-only layout change on them needs separateDepthStencilLayouts (Streamline untested)
         default: fmt_ok = fmt == VK_FORMAT_R16G16_SFLOAT || fmt == VK_FORMAT_R32G32_SFLOAT; break;
     }
     if (!fmt_ok) return direct_input_no(input, 3, "a format whose values the pass changes, or DLSS may not take");

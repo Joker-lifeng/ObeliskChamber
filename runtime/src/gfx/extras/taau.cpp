@@ -2,10 +2,13 @@
 // The built-in temporal upscaler of the NVN2 DLSS API (taau.h).
 #include "extras/taau.h"
 
+#include <cctype>
 #include <mutex>
+#include <string>
 
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
+#include "nxrt/config.h"
 
 namespace nxrt::extras {
 namespace {
@@ -123,8 +126,11 @@ bool Taau::init() {
     if (!make_pipe(set_layout_, sizeof(TaauPush), kTaauComp, sizeof(kTaauComp), &layout_, &pipe_) ||
         !make_pipe(prep_set_layout_, sizeof(PrepPush), kTaauPrepComp, sizeof(kTaauPrepComp), &prep_layout_, &prep_pipe_))
         return false;
-    // [dlss] sdk_direct_inputs only: without it that switch keeps the full prep pass
-    if (!make_pipe(prep_set_layout_, sizeof(PrepPush), kTaauPrepColorComp, sizeof(kTaauPrepColorComp), &prep_color_layout_, &prep_color_pipe_)) {
+    // [dlss] sdk_direct_inputs = on only (built only then; without it that switch keeps the full prep pass)
+    std::string direct = nxrt::config_get_str("dlss", "sdk_direct_inputs", "off");
+    for (char& ch : direct) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool want_color = direct == "1" || direct == "on" || direct == "true" || direct == "yes";
+    if (want_color && !make_pipe(prep_set_layout_, sizeof(PrepPush), kTaauPrepColorComp, sizeof(kTaauPrepColorComp), &prep_color_layout_, &prep_color_pipe_)) {
         if (prep_color_pipe_) vkDestroyPipeline(d, prep_color_pipe_, nullptr);
         if (prep_color_layout_) vkDestroyPipelineLayout(d, prep_color_layout_, nullptr);
         prep_color_pipe_ = VK_NULL_HANDLE;
