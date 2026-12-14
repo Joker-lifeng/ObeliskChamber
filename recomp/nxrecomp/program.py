@@ -556,6 +556,8 @@ def mod_code_refs(env):
         slot a mod wrote (a mod that points a virtual function or a callback somewhere edits the pointer in data): then any target in text;
       - an ADR, or an ADRP and an ADD of the same register a few instructions later, in bytes a mod patched, whose target is
         mod-patched bytes where code can start;
+      - an LDR (literal, 64-bit) in mod-patched bytes whose 8-byte literal is the address of, or the offset in main of, mod-patched
+        bytes where code can start (a pointer the mod loads and calls through BR / BLR);
       - a B or BL in mod-patched bytes to mod-patched bytes: discovery would find it anyway, but listed here its jump tables get resolved.
     funcs.analyse can't see these for an NSO whose MOD0 record is far from the start (Fortune's Weave's main: in rodata), since
     it counts everything up to the MOD0 record as header and drops heuristic starts there; lift discovery only follows branches.
@@ -604,6 +606,14 @@ def mod_code_refs(env):
             if w & 0x7C000000 == 0x14000000:                  # B / BL into mod code: listed now so its jump tables get resolved
                 imm = w & 0x3FFFFFF
                 take_code(a + 4 * (imm - (1 << 26) if imm & (1 << 25) else imm))
+            elif w & 0xFF000000 == 0x58000000:                # LDR Xt, =literal: a pointer in a literal pool (`ldr x16, =f; br x16`)
+                imm = (w >> 5) & 0x7FFFF
+                lit = a + 4 * (imm - (1 << 19) if imm & (1 << 18) else imm)
+                if env.text_lo <= lit and lit + 8 <= env.text_hi:
+                    v = env.word(lit) | env.word(lit + 4) << 32
+                    take_code(v)                                # an address as main has it here (it is not relocated)
+                    if v < env.text_hi - env.text_lo:
+                        take_code(env.base + v)                 # or an offset in main the code adds the base to
             elif w & 0x1F000000 == 0x10000000:                # ADR / ADRP
                 imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)
                 if imm & (1 << 20):

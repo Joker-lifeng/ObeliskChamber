@@ -104,6 +104,15 @@ def main():
     e6 = FakeEnv({}, [(0x20000, RELATIVE, mid_game)], [(0x20000, 0x20008)], ends)
     e6.img.dt = {7: 0x30000, 8: 24}
     assert program.mod_code_refs(e6) == [], 'a write over a RELA slot does nothing'
+    # LDR x16, =literal; BR x16: the literal holds the address (or the module offset) of mod code
+    pool, ldr_at, tgt = 0x1170, 0x2000, 0x1160
+    imm = ((pool - ldr_at) >> 2) & 0x7FFFF
+    words7 = {BASE + ldr_at: 0x58000000 | (imm << 5) | 16, BASE + ldr_at + 4: 0xD61F0200,
+              BASE + pool: (BASE + tgt) & 0xFFFFFFFF, BASE + pool + 4: (BASE + tgt) >> 32, BASE + tgt: NOP}
+    got7 = program.mod_code_refs(FakeEnv(words7, [], plain, {}))
+    assert got7 == [BASE + tgt], [hex(a) for a in got7]
+    words7[BASE + pool], words7[BASE + pool + 4] = tgt, 0        # a module offset
+    assert program.mod_code_refs(FakeEnv(words7, [], plain, {})) == [BASE + tgt]
     print('mod_code_refs_test: ok')
 
 

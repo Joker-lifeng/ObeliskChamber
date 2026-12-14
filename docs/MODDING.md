@@ -115,8 +115,9 @@ Patches go in `exefs/`, as for an emulator.
   the segment so the new code is compiled in. Two mods can't use the same padding.
 - **Finding your code:** new code in main's code segment (a cave after it, or the zero padding between the game's functions) is
   compiled when your patch leads to it: a `B` or `BL`; a pointer in main pointing at it (for example a virtual function or callback
-  pointer you edited); or an `ADR`, or an `ADRP` followed within 8 instructions by an `ADD` of the same register, that makes its
-  address, where the address starts your code or follows a `ret`, `br` or `b`. Code reached only another way (an `ADRP` + `LDR`, an
+  pointer you edited); an `ADR`, or an `ADRP` followed within 8 instructions by an `ADD` of the same register, that makes its
+  address; or an `LDR` of an 8-byte literal holding its address or its offset in main (`ldr x16, =target` then `br x16`). For the
+  last two the address must start your code or follow a `ret`, `br` or `b`. Code reached only another way (an `ADRP` + `LDR`, an
   address computed at run time) is not compiled, and calling it stops the game with "indirect call to an address that is not a known
   function". The padding after read-only data is for data only: code there is never compiled.
 
