@@ -125,10 +125,9 @@ Patches go in `exefs/`, as for an emulator.
   joined, lines before a block applied, `offset_shift` always hex, the build ID of an `.ips` name ending at its last dot, and a
   record outside main leaves the mod out):
   ```ini
-  patch_rules = lenient
+  patch_rules = recomp
   ```
-  `emblemweave` and `fefw-recomp` mean the same; `eden` reads the mod as Eden even when the player set `[mods] patch_rules =
-  lenient` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
+  `eden` reads the mod as Eden even when the player set `[mods] patch_rules = recomp` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
   it. When Set up reads a mod the Eden way and finds lines Eden reads differently, its note suggests this line. Ship it in your
   mod's folder; emulators ignore `mod.ini`. Patches are built into the game by Set up, so after adding or changing the line run
   **Set up** again (the launcher asks for it, as for any changed patch).
@@ -397,7 +396,7 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[fs] mod_name_case` | `ignore` | Being tested. `exact` matches file names exactly, as Eden does (a wrongly cased folder then becomes a separate folder the game never opens) |
 | `[fs] dll_mods` | `true` | Load code mods |
 | `[fs] mod_status` | `true` | Write `ObeliskChamber_mods.json` for the launcher's Mods page |
-| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `lenient`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
+| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `recomp`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
 | `[mods] exefs_order` | `lower` | Being tested. Order of code patches: by name ignoring case. `eden`: by name bytes, as Eden. Read by Set up |
 | `[fefw] mod_menu` | `true` | The title screen's **DLC / Mods** menu |
 | `[gfx] mods_key` | `F8` | Key for the Mods window. Until a mod adds a panel, the key goes to the game and to mods that poll it |

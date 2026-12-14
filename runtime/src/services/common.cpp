@@ -482,7 +482,7 @@ std::vector<ModInfo> mods_list() {
     return out;
 }
 
-// Lines other than romfs and exefs (a mod's own "patch_rules = lenient", which Set up reads) are kept below the two, as they were;
+// Lines other than romfs and exefs (a mod's own "patch_rules = recomp", which Set up reads) are kept below the two, as they were;
 // the launcher's Mods page writes the file the same way (launcher/src-tauri/src/mods.rs mod_ini_with_parts).
 bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string* err) {
     const std::filesystem::path file = std::filesystem::u8path(dir) / "mod.ini";

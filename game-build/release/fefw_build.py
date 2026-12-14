@@ -537,14 +537,15 @@ def patch_rules(game):
     octal, else decimal), a spaced value writes only its last group of hex digits, lines before the first @enabled / @disabled are
     passed over, '...' strings and Eden's escapes, a lone / starts a comment, the last @nsobid counts, and a record below 0x100 or past
     the end of main's image (data + bss, to the page) is dropped (an IPS file with an offset past the end is dropped whole) instead of
-    leaving the mod out. `lenient`: the rules before (EmblemWeave's reading: every hex group joined, lines before a block applied,
+    leaving the mod out. `recomp`: the rules before (EmblemWeave's reading: every hex group joined, lines before a block applied,
     offset_shift always hex, any such record leaves the mod out)."""
     v = game_setting(game, 'mods', 'patch_rules', 'eden').lower()
-    return 'lenient' if v == 'lenient' else 'eden'
+    return 'recomp' if v == 'recomp' else 'eden'
 
 
-# The values a mod's mod.ini may give patch_rules: eden, or a name for the lenient reading (the readers it comes from)
-MOD_RULES = {'eden': 'eden', 'lenient': 'lenient', 'emblemweave': 'lenient', 'fefw-recomp': 'lenient', 'fefw_recomp': 'lenient'}
+# The values a mod's mod.ini may give patch_rules: eden, or recomp (as the other recomps of this game read patches: EmblemWeave and
+# fefw-recomp)
+MOD_RULES = {'eden': 'eden', 'recomp': 'recomp'}
 
 
 def mod_ini_value(d, key):
@@ -566,8 +567,8 @@ def mod_ini_value(d, key):
 
 
 def mod_patch_rules(d, default):
-    """The patch rules of one mod: the line "patch_rules = eden | lenient" in its mod.ini (a mod made for EmblemWeave or fefw-recomp
-    says lenient; emblemweave and fefw-recomp are read as lenient too), else `default` ([mods] patch_rules). -> (rules, from mod.ini,
+    """The patch rules of one mod: the line "patch_rules = eden | recomp" in its mod.ini (a mod made for another recomp of this game,
+    EmblemWeave or fefw-recomp, says recomp), else `default` ([mods] patch_rules). -> (rules, from mod.ini,
     the value when it is not one of these)."""
     v = mod_ini_value(d, 'patch_rules')
     if v is None or v == '':
@@ -706,13 +707,13 @@ def c_strtoll(text):
     return sign * n
 
 
-def parse_pchtxt(text, where, build_id, rules='lenient', notes=None):
+def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
     """IPSwitch .pchtxt: @nsobid-<id>, @flag offset_shift <n>, @enabled / @disabled blocks, @stop, @little-endian / @big-endian,
     `ADDR HEXBYTES` and `ADDR "string"` lines, comments. -> [(file offset, bytes)], or None when it is for another build. Notes
     about lines read differently from other readers go to `notes` (a list) when given.
 
     rules = 'eden' ([mods] patch_rules, the default for Set up): read as Eden's IPSwitchCompiler reads it (patch_rules says how), so
-    a mod tested there writes the same bytes. rules = 'lenient': read as EmblemWeave reads it (apps/emblemweave/src/patches.rs):
+    a mod tested there writes the same bytes. rules = 'recomp': read as EmblemWeave reads it (apps/emblemweave/src/patches.rs):
     lines before the first @enabled / @disabled apply, every hex group of a value is joined, ADDR may have any number of digits and
     a 0x, and the offset shift is hexadecimal with or without 0x. Either way a block's title line that is not an address and bytes
     ("Add 60 FPS") is passed over, and ; lines are comments."""
@@ -838,9 +839,9 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
     its first dot) is main's build ID; pchtxt files when their @nsobid is. A mod with a patch file that cannot be read is left out
     whole (the others still apply): half of a mod's patches could leave the game in a state its author never tried. With
     [mods] patch_rules = eden (default), a record below offset 0x100 loses its bytes there, as on Eden (PatchNSO copies the header
-    back over them), with a note; with lenient it leaves the mod out. A mod's mod.ini line "patch_rules = eden | lenient" sets the
+    back over them), with a note; with recomp it leaves the mod out. A mod's mod.ini line "patch_rules = eden | recomp" sets the
     rules for that mod alone (mod_patch_rules). Notes go to `notes` (a list) when given; each mod's rules go to `rules_by_mod` (a dict
-    of mod name -> eden / lenient) when given."""
+    of mod name -> eden / recomp) when given."""
     default = patch_rules(game)
     found, left_out, unused = [], {}, []
     for name, d in find_mod_dirs(os.path.join(game, 'mods')):
@@ -853,7 +854,7 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
         mine, any_file = [], False
         mod_notes, read_notes = [], 0     # read_notes: notes about pchtxt lines Eden reads differently from EmblemWeave
         if bad_value is not None:
-            mod_notes.append('%s/mod.ini: patch_rules = %s is not eden or lenient, %s is used' % (name, bad_value, rules))
+            mod_notes.append('%s/mod.ini: patch_rules = %s is not eden or recomp, %s is used' % (name, bad_value, rules))
         try:
             for rel, p in exefs_files(ex):
                 f = os.path.basename(rel)
@@ -899,7 +900,7 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
             # a mod read the Eden way whose lines Eden reads differently was most likely made for EmblemWeave or fefw-recomp: say how
             # to read it their way (only when its mod.ini does not choose already)
             if rules == 'eden' and not from_ini and read_notes:
-                mod_notes.append('%s: if this mod was made for EmblemWeave or fefw-recomp, add the line "patch_rules = lenient" to '
+                mod_notes.append('%s: if this mod was made for another recomp (EmblemWeave, fefw-recomp), add the line "patch_rules = recomp" to '
                                  '%s/mod.ini and run Set up again' % (name, name))
             if notes is not None:
                 notes.extend(mod_notes)
@@ -919,7 +920,7 @@ def exefs_patch_stamp(patches, left_out=None, rules=None):
     h = hashlib.sha256()
     if isinstance(rules, dict):          # what apply_exefs_patches drops or cuts depends on each mod's rules
         for name in sorted({n for n, _, _ in patches} | set(left_out or {})):
-            h.update(('patch_rules %s\0%s\0' % (name, rules.get(name, 'lenient'))).encode())
+            h.update(('patch_rules %s\0%s\0' % (name, rules.get(name, 'recomp'))).encode())
     elif rules:
         h.update(('patch_rules %s\0' % rules).encode())
     for name, where, mem in patches:
@@ -1017,13 +1018,13 @@ def eden_clip(files, img_end):
     return out, notes
 
 
-def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient', notes=None):
+def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
-    the cave's code. `rules`: eden / lenient for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
-    is read lenient). -> ([mod names applied], {mod name: why it was left out})."""
+    the cave's code. `rules`: eden / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
+    is read recomp). -> ([mod names applied], {mod name: why it was left out})."""
     if not patches:
         return [], {}
     with open(main_path, 'rb') as f:
@@ -1047,7 +1048,7 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient', notes
     applied, left_out, records = [], {}, 0
     img_end = nso_image_end(data, segs)
     for name, files in by_mod:
-        mod_rules = rules.get(name, 'lenient') if isinstance(rules, dict) else rules
+        mod_rules = rules.get(name, 'recomp') if isinstance(rules, dict) else rules
         if mod_rules == 'eden':          # [mods] patch_rules: records past main's image are dropped or cut, not a reason to leave the mod out
             files, clip_notes = eden_clip(files, img_end)
             for n in clip_notes:

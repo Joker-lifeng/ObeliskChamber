@@ -300,7 +300,7 @@ fn ini_lines(text: &[u8]) -> Vec<&[u8]> {
 }
 
 /// mod.ini `text` with its romfs and exefs lines set to these values: the two lines and the "# Written by" line of the game's Mods
-/// menu or this page are written first, every other line (such as a mod's own `patch_rules = lenient`, which Set up reads) is kept
+/// menu or this page are written first, every other line (such as a mod's own `patch_rules = recomp`, which Set up reads) is kept
 /// below them byte for byte (a file in another encoding keeps its other lines too, as the game's menu keeps them).
 pub(crate) fn mod_ini_with_parts(text: &[u8], romfs: bool, exefs: bool) -> Vec<u8> {
     let mut out = format!(
@@ -717,12 +717,12 @@ mod tests {
     #[test]
     fn writing_the_parts_keeps_a_mods_own_lines() {
         let g = tmp();
-        fs::write(g.join("mod.ini"), "\u{feff}exefs = off\r\npatch_rules = lenient ; made for EmblemWeave\r\nROMFS = off\n# Written by the game's mod menu.\n").unwrap();
+        fs::write(g.join("mod.ini"), "\u{feff}exefs = off\r\npatch_rules = recomp ; made for EmblemWeave\r\nROMFS = off\n# Written by the game's mod menu.\n").unwrap();
         assert_eq!(read_state(&g), (false, false));
         write_state(&g, true, false).unwrap();
         let text = fs::read_to_string(g.join("mod.ini")).unwrap();
         assert!(text.contains("romfs = on\nexefs = off\n"), "{text}");
-        assert!(text.contains("patch_rules = lenient ; made for EmblemWeave"), "{text}");
+        assert!(text.contains("patch_rules = recomp ; made for EmblemWeave"), "{text}");
         assert_eq!(text.matches("# Written by").count(), 1, "{text}");
         assert!(!text.contains("ROMFS"), "{text}");
         assert_eq!(read_state(&g), (true, false));
@@ -731,11 +731,11 @@ mod tests {
     #[test]
     fn writing_the_parts_keeps_lines_in_another_encoding() {
         let g = tmp();
-        fs::write(g.join("mod.ini"), b"; \x83\x82\x83h\nromfs = off\npatch_rules = lenient\n").unwrap();   // Shift-JIS comment
+        fs::write(g.join("mod.ini"), b"; \x83\x82\x83h\nromfs = off\npatch_rules = recomp\n").unwrap();   // Shift-JIS comment
         write_state(&g, false, true).unwrap();
         let bytes = fs::read(g.join("mod.ini")).unwrap();
         assert!(bytes.windows(6).any(|w| w == b"; \x83\x82\x83h"));
-        assert!(bytes.windows(21).any(|w| w == b"patch_rules = lenient"));
+        assert!(bytes.windows(20).any(|w| w == b"patch_rules = recomp"));
         assert_eq!(read_state(&g), (false, true));
     }
 

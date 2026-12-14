@@ -1153,13 +1153,13 @@ mod tests {
         assert_eq!(fs::read_to_string(mods.join("Mm/settings.ini")).unwrap(), "shipped");
         assert!(!mods.join("Mm/runtime.dat").exists() && !mods.join("Mm/old.txt").exists());
         // a new version that ships its own mod.ini: its patch_rules line comes in, the player's romfs = off stays
-        go("dl3", &[("M/romfs/a.bin", b"3"), ("M/mod.ini", b"romfs = on\npatch_rules = lenient\n")]);
+        go("dl3", &[("M/romfs/a.bin", b"3"), ("M/mod.ini", b"romfs = on\npatch_rules = recomp\n")]);
         let ini = fs::read_to_string(mods.join("Mm/mod.ini")).unwrap();
-        assert!(ini.contains("romfs = off") && !ini.contains("romfs = on") && ini.contains("patch_rules = lenient"), "{ini}");
+        assert!(ini.contains("romfs = off") && !ini.contains("romfs = on") && ini.contains("patch_rules = recomp"), "{ini}");
         // the next version's mod.ini has no patch_rules: the line the mod had stays
         go("dl4", &[("M/romfs/a.bin", b"4"), ("M/mod.ini", b"; settings\n")]);
         let ini = fs::read_to_string(mods.join("Mm/mod.ini")).unwrap();
-        assert!(ini.contains("romfs = off") && ini.contains("patch_rules = lenient") && ini.contains("; settings"), "{ini}");
+        assert!(ini.contains("romfs = off") && ini.contains("patch_rules = recomp") && ini.contains("; settings"), "{ini}");
         let _ = fs::remove_dir_all(&g);
     }
 
