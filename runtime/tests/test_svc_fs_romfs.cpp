@@ -913,3 +913,64 @@ NXTEST(romfs_overlay_file_replaces_folder) {
     REQUIRE(img.build(utf8(base.root), &err, {utf8(mod.root)}));
     check_tree(img, {{"/a", false, pattern(5, 3)}, {"/c.bin", false, pattern(10, 2)}});
 }
+
+// romfs_ext .ips, as Eden's PatchIPS: plain and RLE records, IPS32; an offset past the end, a plain record past the end, a cut-off
+// record or no end marker reject the patch and leave the data as it was; an RLE record is cut at the end; nothing grows the file.
+NXTEST(romfs_ext_ips_follows_eden) {
+    using nxrt::services::fs::apply_ips_eden;
+    auto bytes = [](std::initializer_list<int> v) {
+        std::vector<uint8_t> o;
+        for (int b : v) o.push_back(static_cast<uint8_t>(b));
+        return o;
+    };
+    auto ips = [&](const char* magic, std::vector<uint8_t> body, const char* end) {
+        std::vector<uint8_t> o(magic, magic + std::strlen(magic));
+        o.insert(o.end(), body.begin(), body.end());
+        o.insert(o.end(), end, end + std::strlen(end));
+        return o;
+    };
+    std::string why;
+    std::vector<uint8_t> d(8, 0);
+    // plain record at 1 (2 bytes), RLE at 6 count 5 byte 0xEE (cut to 2)
+    REQUIRE(apply_ips_eden(ips("PATCH", bytes({0, 0, 1, 0, 2, 0xAA, 0xBB, 0, 0, 6, 0, 0, 0, 5, 0xEE}), "EOF"), d, &why));
+    CHECK(d == bytes({0, 0xAA, 0xBB, 0, 0, 0, 0xEE, 0xEE}));
+    // IPS32
+    REQUIRE(apply_ips_eden(ips("IPS32", bytes({0, 0, 0, 7, 0, 1, 0x11}), "EEOF"), d, &why));
+    CHECK_EQ(d[7], 0x11);
+    const std::vector<uint8_t> before = d;
+    CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 9, 0, 1, 0x22}), "EOF"), d, &why));       // offset past the end
+    CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 7, 0, 2, 0x22, 0x33}), "EOF"), d, &why)); // plain record past the end
+    CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 1, 0, 1, 0x22}), ""), d, &why));          // no end marker
+    CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 1, 0, 4, 0x22}), ""), d, &why));          // cut-off record
+    CHECK(!apply_ips_eden(bytes({'N', 'O', 'P', 'E', '!'}), d, &why));
+    CHECK(d == before);
+    std::vector<uint8_t> empty;
+    CHECK(!apply_ips_eden(ips("PATCH", {}, "EOF"), empty, &why));                            // Eden rejects an empty file
+}
+
+// romfs_ext stubs take a game file, a mod's file or a whole folder out (names ignoring case by default), and an .ips patches the file
+// as the RomFS mods left it; a stub of a file that is not there changes nothing.
+NXTEST(romfs_ext_stubs_and_ips_on_the_merged_tree) {
+    TempTree base, mod, ext;
+    write_host(base.root, {{"/Data/A.bin", false, pattern(16, 1)}, {"/Data/B.bin", false, pattern(16, 2)}, {"/Gone/x.bin", false, pattern(4, 3)},
+                           {"/keep.bin", false, pattern(8, 4)}});
+    write_host(mod.root, {{"/Data/B.bin", false, pattern(16, 5)}, {"/Data/New.bin", false, pattern(6, 6)}});
+    const std::vector<uint8_t> patch = {'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 0x7F, 'E', 'O', 'F'};
+    write_host(ext.root, {{"/data/a.bin.stub", false, {}}, {"/Gone.stub", false, {}}, {"/Data/new.bin.STUB", false, {}},
+                          {"/Data/B.bin.ips", false, patch}, {"/nothere.bin.stub", false, {}}});
+    nxrt::services::fs::RomfsExt rx(false);
+    const auto n = rx.add(utf8(ext.root), "ExtMod");
+    CHECK_EQ(n.first, size_t{4});
+    CHECK_EQ(n.second, size_t{1});
+    RomfsEdits edits;
+    edits.removed = [&](const std::string& p, bool d) { return rx.removed(p, d); };
+    edits.wants = [&](const std::string& p) { return rx.has_ips(p); };
+    edits.edit = [&](const std::string& p, std::vector<uint8_t>& data) { return rx.patch(p, data); };
+    RomfsImage img;
+    std::string err;
+    REQUIRE(img.build(utf8(base.root), &err, {utf8(mod.root)}, &edits));
+    std::vector<uint8_t> b = pattern(16, 5);
+    b[0] = 0x7F;
+    check_tree(img, {{"/Data", true, {}}, {"/Data/B.bin", false, b}, {"/keep.bin", false, pattern(8, 4)}});
+    CHECK_EQ(img.stats().edited_files, 1u);
+}

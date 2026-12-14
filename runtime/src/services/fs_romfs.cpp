@@ -18,6 +18,8 @@
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -541,6 +543,22 @@ bool merge(Node& base, Node& add, uint32_t& taken, std::string& msg) {
     return true;
 }
 
+// Takes out of n's subtree every entry `removed` names (RomfsEdits::removed, romfs_ext stubs). Returns how many it took out.
+uint32_t prune(Node& n, const std::function<bool(const std::string&, bool)>& removed) {
+    uint32_t gone = 0;
+    for (auto it = n.kids.begin(); it != n.kids.end();) {
+        if (removed(it->path, it->is_dir)) {
+            NXLOG_I("mods", "romfs: %s%s removed by a mod's romfs_ext stub", it->path.c_str(), it->is_dir ? "/" : "");
+            it = n.kids.erase(it);
+            gone++;
+            continue;
+        }
+        if (it->is_dir) gone += prune(*it, removed);
+        ++it;
+    }
+    return gone;
+}
+
 void flatten(Node& n, std::vector<Node*>& dirs, std::vector<Node*>& files) {
     for (Node& k : n.kids) {
         if (k.is_dir) {
@@ -659,11 +677,11 @@ bool make_layout(const std::string& host_dir, const std::vector<std::string>& ov
         root = std::move(merged);
         taken += n;
         NXLOG_I("fs", "romfs overlay '%s': %u files", o.c_str(), n);
-        {   // the mod's name: "mods/<name>/romfs" gives <name>, any other folder its own name
+        {   // the mod's name: "mods/<name>/romfs" (or romfslite) gives <name>, any other folder its own name
             std::filesystem::path q = oabs;
             if (!q.has_filename()) q = q.parent_path();
             std::string leaf;
-            const bool is_romfs = to_utf8(q.filename().wstring(), leaf) && same_name_nocase(leaf, "romfs");
+            const bool is_romfs = to_utf8(q.filename().wstring(), leaf) && (same_name_nocase(leaf, "romfs") || same_name_nocase(leaf, "romfslite"));
             const std::filesystem::path named = is_romfs && q.has_parent_path() ? q.parent_path().filename() : q.filename();
             std::string name;
             if (!to_utf8(named.wstring(), name) || name.empty()) name = o;
@@ -671,6 +689,7 @@ bool make_layout(const std::string& host_dir, const std::vector<std::string>& ov
             overlay_hosts.push_back(ov.host);
         }
     }
+    if (edits && edits->removed) prune(root, edits->removed);   // romfs_ext stubs: on the merged tree, so they also remove a mod's file
     if (!overlays.empty()) sort_tree(root);
     drop_unasked_prescans();   // [fs] prescan: the trees this build did not ask for, read or still being read
 
@@ -700,7 +719,7 @@ bool make_layout(const std::string& host_dir, const std::vector<std::string>& ov
             f->size = data.size();
             f->mem = std::make_shared<const std::vector<uint8_t>>(std::move(data));
             edited++;
-            NXLOG_I("fs", "romfs: %s edited by a code mod: %llu -> %llu bytes", f->path.c_str(), static_cast<unsigned long long>(before),
+            NXLOG_I("fs", "romfs: %s edited by a mod: %llu -> %llu bytes", f->path.c_str(), static_cast<unsigned long long>(before),
                     static_cast<unsigned long long>(f->size));
         }
     }
@@ -874,9 +893,9 @@ struct RomfsImage::Impl {
         NXLOG_D("fs", "romfs: first read of %s", fr.path.c_str());
         // the crash and device-lost reports list these: a file from a mod, or changed by a code mod, says so (#121)
         if (fr.overlay >= 0 && static_cast<size_t>(fr.overlay) < l.overlay_names.size())
-            diag_note_file("rom", (fr.path + "  [mod: " + l.overlay_names[static_cast<size_t>(fr.overlay)] + (fr.mem ? ", edited by a code mod]" : "]")).c_str());
+            diag_note_file("rom", (fr.path + "  [mod: " + l.overlay_names[static_cast<size_t>(fr.overlay)] + (fr.mem ? ", edited by a mod]" : "]")).c_str());
         else if (fr.mem)
-            diag_note_file("rom", (fr.path + "  [edited by a code mod]").c_str());
+            diag_note_file("rom", (fr.path + "  [edited by a mod]").c_str());
         else
             diag_note_file("rom", fr.path.c_str());
     }
@@ -1066,6 +1085,107 @@ bool RomfsImage::file_extent(const std::string& path, uint64_t* offset, uint64_t
     const FileRec& f = L.files[it->second];
     if (offset) *offset = f.image_off;
     if (size) *size = f.size;
+    return true;
+}
+
+bool apply_ips_eden(const std::vector<uint8_t>& ips, std::vector<uint8_t>& data, std::string* why) {
+    auto fail = [&](const char* w) {
+        if (why) *why = w;
+        return false;
+    };
+    const bool ips32 = ips.size() >= 5 && std::memcmp(ips.data(), "IPS32", 5) == 0;
+    if (!ips32 && !(ips.size() >= 5 && std::memcmp(ips.data(), "PATCH", 5) == 0)) return fail("not an IPS or IPS32 file");
+    if (data.empty()) return fail("the file it patches is empty");
+    std::vector<uint8_t> out = data;
+    const size_t osz = ips32 ? 4 : 3;
+    size_t at = 5;
+    bool ended = false;
+    while (at + osz <= ips.size()) {
+        const uint8_t* t = ips.data() + at;
+        at += osz;
+        if (ips32 ? std::memcmp(t, "EEOF", 4) == 0 : std::memcmp(t, "EOF", 3) == 0) {
+            ended = true;
+            break;
+        }
+        uint64_t off = 0;
+        for (size_t i = 0; i < osz; i++) off = off << 8 | t[i];
+        if (off > out.size()) return fail("a record starts past the end of the file");
+        if (at + 2 > ips.size()) return fail("the file ends inside a record");
+        const size_t n = static_cast<size_t>(ips[at]) << 8 | ips[at + 1];
+        at += 2;
+        if (n == 0) {   // RLE: count, byte; cut at the end of the file
+            if (at + 3 > ips.size()) return fail("the file ends inside a record");
+            size_t count = static_cast<size_t>(ips[at]) << 8 | ips[at + 1];
+            const uint8_t b = ips[at + 2];
+            at += 3;
+            if (off + count > out.size()) count = out.size() - static_cast<size_t>(off);
+            std::memset(out.data() + off, b, count);
+        } else {
+            if (off + n > out.size()) return fail("a record reaches past the end of the file");
+            if (at + n > ips.size()) return fail("the file ends inside a record");
+            std::memcpy(out.data() + off, ips.data() + at, n);
+            at += n;
+        }
+    }
+    if (!ended) return fail("no end marker (EOF / EEOF)");
+    data.swap(out);
+    return true;
+}
+
+std::string RomfsExt::key(const std::string& path) const {
+    if (exact_) return path;
+    std::string k = path;
+    for (char& c : k) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return k;
+}
+
+std::pair<size_t, size_t> RomfsExt::add(const std::string& host_dir, const std::string& mod) {
+    namespace stdfs = std::filesystem;
+    size_t stubs = 0, patches = 0;
+    std::error_code ec;
+    const stdfs::path root = stdfs::u8path(host_dir);
+    stdfs::recursive_directory_iterator it(root, stdfs::directory_options::skip_permission_denied, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (!it->is_regular_file(fec)) continue;
+        std::string rel;
+        if (!to_utf8(it->path().lexically_relative(root).generic_wstring(), rel) || rel.empty()) continue;
+        const std::string path = "/" + rel;
+        auto ends = [&](const char* sfx) {
+            const size_t n = std::strlen(sfx);
+            if (path.size() <= n + 1) return false;
+            const std::string tail = path.substr(path.size() - n);
+            return exact_ ? tail == sfx : key(tail) == sfx;
+        };
+        std::string host;
+        if (ends(".stub")) {
+            stubs_.insert(key(path.substr(0, path.size() - 5)));
+            stubs++;
+        } else if (ends(".ips") && to_utf8(it->path().wstring(), host)) {
+            ips_[key(path.substr(0, path.size() - 4))] = {host, mod};
+            patches++;
+        }
+    }
+    if (ec) NXLOG_W("mods", "%s: romfs_ext folder %s could not be read in full: %s", mod.c_str(), host_dir.c_str(), ec.message().c_str());
+    return {stubs, patches};
+}
+
+bool RomfsExt::removed(const std::string& path, bool) const { return !stubs_.empty() && stubs_.count(key(path)) != 0; }
+
+bool RomfsExt::has_ips(const std::string& path) const { return !ips_.empty() && ips_.count(key(path)) != 0; }
+
+bool RomfsExt::patch(const std::string& path, std::vector<uint8_t>& data) const {
+    const auto it = ips_.find(key(path));
+    if (it == ips_.end()) return false;
+    std::ifstream f(std::filesystem::u8path(it->second.host), std::ios::binary);
+    const std::vector<uint8_t> ips((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string why = "cannot be read";
+    if (f.bad() || ips.empty() || !apply_ips_eden(ips, data, &why)) {
+        NXLOG_W("mods", "%s: romfs_ext%s.ips not applied (%s): %s served as it is, as on Eden", it->second.mod.c_str(), path.c_str(),
+                why.c_str(), path.c_str());
+        return false;
+    }
+    NXLOG_I("mods", "%s: %s patched by romfs_ext%s.ips", it->second.mod.c_str(), path.c_str(), path.c_str());
     return true;
 }
 

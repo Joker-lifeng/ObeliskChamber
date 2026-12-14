@@ -448,14 +448,14 @@ NSO_HEADER = 0x100              # IPS offsets (and pchtxt addresses with @flag o
 
 
 def find_mod_dirs(root, include_off=False):
-    """The mods as the runtime finds them (runtime/src/services/common.cpp find_mods): a folder below mods/ that has romfs/ or
-    exefs/ is a mod; names starting with -, _ or . are off (with include_off, those starting with - or _ are found too); a
+    """The mods as the runtime finds them (runtime/src/services/common.cpp find_mods): a folder below mods/ that has romfs/,
+    romfslite/, romfs_ext/ or exefs/ is a mod; names starting with -, _ or . are off (with include_off, those starting with - or _ are found too); a
     16-digit hex folder that is another title's program ID is skipped. Returns [(name, path)] sorted by name, so the mod whose
     name sorts last wins where two patch the same bytes."""
     out = []
 
     def walk(d, name, depth):
-        if depth > 0 and (os.path.isdir(os.path.join(d, 'romfs')) or os.path.isdir(os.path.join(d, 'exefs'))):
+        if depth > 0 and any(os.path.isdir(os.path.join(d, k)) for k in ('romfs', 'romfslite', 'romfs_ext', 'exefs')):
             out.append((name, d))
             return
         if depth >= 4:

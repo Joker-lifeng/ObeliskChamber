@@ -439,7 +439,7 @@ struct Found {
 fn discover(root: &Path) -> Vec<Found> {
     let mut out = Vec::new();
     fn rec(dir: &Path, name: &str, depth: usize, off: bool, out: &mut Vec<Found>) {
-        if depth > 0 && (dir.join("romfs").is_dir() || dir.join("exefs").is_dir()) {
+        if depth > 0 && ["romfs", "romfslite", "romfs_ext", "exefs"].iter().any(|p| dir.join(p).is_dir()) {
             out.push(Found { folder: name.to_string(), dir: dir.to_path_buf(), off_by_name: off });
             return;
         }
@@ -505,13 +505,18 @@ pub fn list(game_dir: &Path) -> Snapshot {
     for f in discover(&root) {
         let manifest: Manifest = fs::read(f.dir.join("mod.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let (romfs_on, exefs_on) = read_state(&f.dir);
-        let has_romfs = f.dir.join("romfs").is_dir();
+        // romfslite/ and romfs_ext/ are data parts too (common.cpp find_mods), switched with romfs in mod.ini
+        let has_romfs = ["romfs", "romfslite", "romfs_ext"].iter().any(|p| f.dir.join(p).is_dir());
         let has_exefs = f.dir.join("exefs").is_dir();
         let (patches, dlls, sites) = if has_exefs { exefs_counts(&f.dir.join("exefs")) } else { (0, 0, 0) };
         let (mut files, mut bytes) = (0u64, 0u64);
         let mut paths = Vec::new();
         if has_romfs {
             walk(&f.dir.join("romfs"), "", &mut files, &mut bytes, Some(&mut paths));
+            walk(&f.dir.join("romfslite"), "", &mut files, &mut bytes, Some(&mut paths));
+            walk(&f.dir.join("romfs_ext"), "", &mut files, &mut bytes, None);
+            paths.sort();
+            paths.dedup(); // a path in both romfs/ and romfslite/ is one file of this mod
         }
         let romfs_files = files;
         if has_exefs {
@@ -561,6 +566,7 @@ pub fn list(game_dir: &Path) -> Snapshot {
         for p in &romfs_of[i] {
             let key = if exact_case { p.clone() } else { p.to_ascii_lowercase() };
             match owner.get(&key) {
+                Some((w, _)) if *w == i => {} // the same file in this mod's romfs/ and romfslite/
                 Some((w, shown)) => {
                     let e = pairs.entry((*w, i)).or_default();
                     e.0 += 1;
@@ -595,7 +601,7 @@ fn resolve(game_dir: &Path, folder: &str) -> Result<PathBuf, String> {
     if !cp.starts_with(&cr) || cp == cr {
         return Err("That is not a mod folder.".into());
     }
-    if !(p.join("romfs").is_dir() || p.join("exefs").is_dir()) {
+    if !["romfs", "romfslite", "romfs_ext", "exefs"].iter().any(|k| p.join(k).is_dir()) {
         return Err("That folder is not a mod (no romfs or exefs folder in it).".into());
     }
     Ok(p)
@@ -712,6 +718,19 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn romfslite_and_romfs_ext_make_a_mod_and_one_mods_two_layers_do_not_clash() {
+        let g = tmp();
+        mk(&g, "Ext", &["romfs_ext/Data/a.bin.stub", "romfs_ext/Data/b.bin.ips"]);
+        mk(&g, "Lite", &["romfs/Data/a.bin", "romfslite/Data/A.bin", "romfslite/Data/c.bin"]);
+        let s = list(&g);
+        let names: Vec<&str> = s.mods.iter().map(|m| m.folder.as_str()).collect();
+        assert_eq!(names, vec!["Ext", "Lite"]);
+        assert!(s.mods.iter().all(|m| m.has_romfs));
+        assert!(s.clashes.is_empty());
+        assert!(dir_of(&g, "Ext").is_ok());
     }
 
     #[test]
