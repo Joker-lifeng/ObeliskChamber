@@ -166,17 +166,39 @@ class Env:
         # cross-shard inlining (GameConfig.inline_edges): caller -> [callees] that get a static copy in the caller's shard
         self.inline_edges = {}
         if self.cfg.inline_edges and getattr(self.cfg, 'dir', None):
-            with open(os.path.join(self.cfg.dir, self.cfg.inline_edges), encoding='utf-8') as f:
-                for line in f:
-                    t = line.split('#', 1)[0].split()
-                    if len(t) == 2:
-                        self.inline_edges.setdefault(int(t[0], 16), []).append(int(t[1], 16))
+            path = os.path.join(self.cfg.dir, self.cfg.inline_edges)
+            for n, line in enumerate(self._lines(path), 1):
+                t = line.split('#', 1)[0].split()
+                if len(t) == 2:
+                    self.inline_edges.setdefault(self._hexaddr(t[0], path, n, line), []).append(self._hexaddr(t[1], path, n, line))
         if self.cfg.hot_order and getattr(self.cfg, 'dir', None):
-            with open(os.path.join(self.cfg.dir, self.cfg.hot_order), encoding='utf-8') as f:
-                for line in f:
-                    t = line.split('#', 1)[0].split()
-                    if t:
-                        self.hot_rank.setdefault(int(t[0], 16), len(self.hot_rank))
+            path = os.path.join(self.cfg.dir, self.cfg.hot_order)
+            for n, line in enumerate(self._lines(path), 1):
+                t = line.split('#', 1)[0].split()
+                if t:
+                    self.hot_rank.setdefault(self._hexaddr(t[0], path, n, line), len(self.hot_rank))
+
+    @staticmethod
+    def _damaged(path, where):
+        raise SystemExit('%s (in recomp/games/fefw) %s: the file was changed or damaged. Extract the ObeliskChamber zip again '
+                         'into a new folder and run Set up again.' % (os.path.basename(path), where))
+
+    @staticmethod
+    def _lines(path):
+        """The lines of hot.txt / inline.txt; bytes that are not UTF-8 stop the lift with a message that names the file."""
+        try:
+            with open(path, encoding='utf-8') as f:
+                return f.readlines()
+        except UnicodeDecodeError:
+            Env._damaged(path, 'has bytes that are not text')
+
+    @staticmethod
+    def _hexaddr(tok, path, n, line):
+        """A guest address from a hot.txt / inline.txt line; a damaged file (a bad download or extraction) stops the lift with a message that names it."""
+        try:
+            return int(tok, 16)
+        except ValueError:
+            Env._damaged(path, 'line %d (%r)' % (n, line.rstrip()))
 
     def section_attr(self, entry):
         """The section attribute of a function in the hot list (GameConfig.hot_order), else ''."""
