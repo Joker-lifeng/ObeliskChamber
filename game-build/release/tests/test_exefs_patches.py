@@ -835,6 +835,44 @@ class LayeredExeFS(unittest.TestCase):
         with open(main, 'rb') as f:
             self.assertEqual(read_nso(f.read())[0][1][0x140], 0xAA)
 
+    def test_patches_go_on_top_of_a_whole_files_cave(self):
+        main = os.path.join(self.game, 'plain_main')
+        shutil.copyfile(os.path.join(self.dump, 'main'), main)
+        cave = TEXT[1]
+        lay = [('b', 'b/exefs/main', [(cave, b'\x1F\x20\x03\xD5')])]
+        ips = [('a', 'a/exefs/x.ips', [(cave, b'\xAA')]), ('b', 'b/exefs/y.ips', [(cave + 1, b'\xBB')])]
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {}
+        fb.say = lambda *a: None
+        try:
+            applied, left = fb.apply_exefs_patches(main, lay + ips, (), {'a': 'eden', 'b': 'eden'})
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual((sorted(applied), left), (['a', 'b'], {}))
+
+    def test_module_switch_changes_the_stamp_of_a_whole_sdk(self):
+        self.put('a', 'sdk', self.changed_main())
+        picks = fb.layered_picks(self.game, {'a': 'eden'})
+        self.assertNotEqual(fb.layered_stamp(picks, True), fb.layered_stamp(picks, False))
+
+    def test_refusal_in_one_group_takes_the_whole_file_out_again(self):
+        plain, build = os.path.join(self.game, 'plain'), os.path.join(self.game, 'build')
+        os.makedirs(build)
+        lay = [('b', 'b/exefs/main', [(0x140, b'\xBB')])]
+        ips = [('a', 'a/exefs/x.ips', [(0x150, b'\xAA')]), ('b', 'b/exefs/y.ips', [(0x160, b'\xCC')])]
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {0x160: 'patch'}
+        fb.say = lambda *a: None
+        try:
+            applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, lay + ips, {}, {'a': 'eden', 'b': 'eden'}, {}, (), [],
+                                                    False)
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual((applied, list(left)), (['a'], ['b']))
+        with open(os.path.join(plain, 'main'), 'rb') as f:
+            text = read_nso(f.read())[0][1]
+        self.assertEqual((text[0x140], text[0x150]), (0x11, 0xAA))
+
     def test_runs_split_at_an_unchanged_word(self):
         nso = bytearray(make_nso())
         nso[0x100 + 0x10] = 0x01

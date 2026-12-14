@@ -351,7 +351,7 @@ def check(game, variant):
                 left_out = dict(left_out, **{'%s (%s)' % (n, mname): why for n, why in mleft.items()})
                 rules_by_mod.update(mrules)
         if layered_exefs(game):          # as main(): the whole files themselves are stamped
-            found = found + layered_stamp(layered_picks(game, rules_by_mod))
+            found = found + layered_stamp(layered_picks(game, rules_by_mod), module_patches(game))
         patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod, bss_patches(game))
         sites_stamp = mod_sites_stamp(collect_mod_sites(game, bid))
     except Fail as e:
@@ -1161,7 +1161,9 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
                     break
                 seg_end = segs[seg][1] + segs[seg][2]
                 if seg < 2:                  # .bss writes are ordinary bytes (the later mod wins), as on Eden; caves are not shared
-                    other = next((cave_owner[a] for a in range(max(off, seg_end), end) if cave_owner.get(a, where) != where), None)
+                    # a whole file's longer segment is that file's own bytes, as on Eden: patches (its mod's or others') go on top
+                    other = next((cave_owner[a] for a in range(max(off, seg_end), end)
+                                  if cave_owner.get(a, where) != where and not is_whole_file(cave_owner[a])), None)
                     if other:
                         problem = '%s and %s both write the padding after %s\'s %s at 0x%x' % (other, where, mname, ('text', 'rodata')[seg], max(off, seg_end))
                         break
@@ -1562,6 +1564,11 @@ class Runner:
 LAYERED_FILES = EXEFS_FILES + ['subsdk%d' % i for i in range(3, 10)]
 
 
+def is_whole_file(where):
+    """Whether a patch's file ('mod/exefs/<name>') is a whole exefs file (collect_layered), not an IPS / pchtxt."""
+    return os.path.basename(where).lower() in {n.lower() for n in LAYERED_FILES}
+
+
 def layered_exefs(game):
     """[mods] layered_exefs (off switch, default on): whole exefs files in the mods are used as described above. Off: they are ignored,
     as before."""
@@ -1592,10 +1599,12 @@ def layered_picks(game, rules_by_mod):
     return picks
 
 
-def layered_stamp(picks):
+def layered_stamp(picks, modules_on=True):
     """Stamp entries for the picked files (patch-shaped, for exefs_patch_stamp): their mod, name and sha256, so a changed or
-    removed file builds again. check() has no dump to compare against, so the file itself is stamped, not the bytes it changes."""
-    return [(mod, '%s/exefs/%s (whole file)' % (mod, n), [(0, bytes.fromhex(sha256(path)))]) for n, (mod, path) in sorted(picks.items())
+    removed file builds again. check() has no dump to compare against, so the file itself is stamped, not the bytes it changes.
+    `modules_on` ([mods] module_patches) is in each entry for a module other than main: off, such a file leaves its mod out."""
+    return [(mod, '%s/exefs/%s (whole file%s)' % (mod, n, '' if modules_on or n == 'main' else ', module_patches off'),
+             [(0, bytes.fromhex(sha256(path)))]) for n, (mod, path) in sorted(picks.items())
             if n != 'main.npdm']        # never read: changing it needs no build
 
 
@@ -1690,7 +1699,7 @@ def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True)
                 notes.append('%s replaces %s (same build): its %d changed range(s) are applied as patches' % (where, n, len(recs)))
         elif notes is not None:
             notes.append('%s is the same as the game\'s %s' % (where, n))
-    return out, left, layered_stamp(picks)
+    return out, left, layered_stamp(picks, modules_on)
 
 
 def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modules, mod_sites, notes, bss):

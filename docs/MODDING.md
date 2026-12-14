@@ -135,8 +135,10 @@ Patches go in `exefs/`, as for an emulator.
   mods ship the same file, the first mod by name wins (as Eden sorts them), and IPS / pchtxt patches apply on top. Obelisk Chamber is built for
   the game's own code, so a whole file is used only when it is the same build as the game's (same build ID): Set up applies the
   bytes it changes as patches of that mod, checked like any patch. A file of another build, or a code file the game doesn't have
-  (`subsdk3`..`subsdk9`, as exlaunch plugins use), leaves the mod out with a note. `main.npdm` is not read. Mods read with
-  `patch_rules = recomp` don't use whole files. `[mods] layered_exefs = false` ignores them.
+  (`subsdk3`..`subsdk9`, as exlaunch plugins use), leaves the mod out with a note; so does a file that can't be read or whose
+  data and `.bss` end past the game's. A longer segment counts as the file's own bytes, and other patches may write over it.
+  `main.npdm` is not read. Mods read with `patch_rules = recomp` don't use whole files. With `[mods] module_patches = false`
+  a mod that ships a whole `sdk`, `subsdk*` or `rtld` is left out. `[mods] layered_exefs = false` ignores whole files.
 - **Offsets:** IPS offsets count from the start of the NSO file, so the code starts at `0x100`. pchtxt addresses are read the
   same way: a pchtxt written in memory offsets needs `@flag offset_shift 0x100`.
 - **pchtxt syntax** (IPSwitch), read as Eden reads it: `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks,
