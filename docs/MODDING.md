@@ -132,7 +132,7 @@ Patches go in `exefs/`, as for an emulator.
   DLSS, some locks), so a patch there is built in but has no effect. `[mods] module_patches = false` uses `main`'s patches only,
   as before.
 - **Whole files** (`exefs/main`, `exefs/sdk`, `exefs/subsdk0`..`subsdk2`, `exefs/rtld`, as on Eden's LayeredExeFS): when two
-  mods ship the same file, the first mod in patch order wins, and IPS / pchtxt patches apply on top. Obelisk Chamber is built for
+  mods ship the same file, the first mod by name wins (as Eden sorts them), and IPS / pchtxt patches apply on top. Obelisk Chamber is built for
   the game's own code, so a whole file is used only when it is the same build as the game's (same build ID): Set up applies the
   bytes it changes as patches of that mod, checked like any patch. A file of another build, or a code file the game doesn't have
   (`subsdk3`..`subsdk9`, as exlaunch plugins use), leaves the mod out with a note. `main.npdm` is not read. Mods read with

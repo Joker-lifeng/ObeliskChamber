@@ -810,7 +810,7 @@ class LayeredExeFS(unittest.TestCase):
         self.assertIn('subsdk9', left['b'])
         self.assertNotIn('c', left)
         self.assertTrue(any('main.npdm' in n for n in notes))
-        self.assertEqual(sorted(m for m, _, _ in stamp), ['a', 'b', 'c'])
+        self.assertEqual(sorted(m for m, _, _ in stamp), ['a', 'b'])                 # main.npdm is never read: not stamped
 
     def test_recomp_rules_and_switched_off_mods_skip_whole_files(self):
         self.put('a', 'main', self.changed_main(), 'patch_rules = recomp\n')
@@ -818,10 +818,59 @@ class LayeredExeFS(unittest.TestCase):
         out, left, stamp, _ = self.collect()
         self.assertEqual((out, left, stamp), ({}, {}, []))
 
-    def test_whole_file_records_go_before_the_mods_own_patches(self):
-        lay = [('b', 'b/exefs/main', [(0x10, b'\x01')])]
-        ips = [('a', 'a/exefs/x.ips', [(0x20, b'\x02')]), ('b', 'b/exefs/y.ips', [(0x30, b'\x03')])]
-        self.assertEqual([w for _, w, _ in fb.merge_layered(lay, ips, ['a', 'b'])], ['a/exefs/x.ips', 'b/exefs/main', 'b/exefs/y.ips'])
+    def test_whole_file_is_the_base_and_earlier_mods_patches_go_on_top(self):
+        self.put('b', 'main', self.changed_main(0x140, 0xBB))
+        out, _, _, _ = self.collect()
+        main = os.path.join(self.game, 'plain_main')
+        shutil.copyfile(os.path.join(self.dump, 'main'), main)
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {}
+        fb.say = lambda *a: None
+        try:
+            applied, left = fb.apply_exefs_patches(main, out['main'] + [('a', 'a/exefs/x.ips', [(0x140, b'\xAA')])],
+                                                   (), {'a': 'eden', 'b': 'eden'})
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual((sorted(applied), left), (['a', 'b'], {}))
+        with open(main, 'rb') as f:
+            self.assertEqual(read_nso(f.read())[0][1][0x140], 0xAA)
+
+    def test_runs_split_at_an_unchanged_word(self):
+        nso = bytearray(make_nso())
+        nso[0x100 + 0x10] = 0x01
+        nso[0x100 + 0x18] = 0x02                                     # word 0x14 unchanged between: two runs
+        recs, _ = fb.layered_records(make_nso(), bytes(nso))
+        self.assertEqual(recs, [(0x10, b'\x01'), (0x18, b'\x02')])
+
+    def test_bigger_image_and_module_switch_off_leave_the_mod_out(self):
+        big = bytearray(make_nso())
+        big[0x3C:0x40] = (0x40 + 0x2000).to_bytes(4, 'little')
+        recs, why = fb.layered_records(make_nso(), bytes(big))
+        self.assertIsNone(recs)
+        self.assertIn('past the end', why)
+        sdk = os.path.join(self.dump, 'sdk')
+        shutil.copyfile(os.path.join(self.dump, 'main'), sdk)
+        self.put('a', 'sdk', self.changed_main())
+        rules = {}
+        fb.collect_exefs_patches(self.game, BID, None, rules)
+        out, left, _ = fb.collect_layered(self.game, self.dump, rules, [], modules_on=False)
+        self.assertEqual(out, {})
+        self.assertIn('module_patches', left['a'])
+        self.put('c', 'main.npdm', b'META')
+        self.assertNotIn('c', [m for m, _, _ in fb.layered_stamp(fb.layered_picks(self.game, {'c': 'eden', 'a': 'eden'}))])
+
+    def test_broken_compressed_file_leaves_the_mod_out(self):
+        bad = bytearray(make_nso())
+        bad[12:16] = (1).to_bytes(4, 'little')                       # text "compressed", but it isn't lz4
+        self.put('a', 'main', bytes(bad))
+        old = list(sys.path)
+        sys.path.insert(0, os.path.join(ROOT, 'tools', 'nso'))
+        try:
+            out, left, _, _ = self.collect()
+        finally:
+            sys.path[:] = old
+        self.assertEqual(out, {})
+        self.assertIn('cannot be read', left['a'])
 
 
 if __name__ == '__main__':
