@@ -126,10 +126,10 @@ bool Taau::init() {
     if (!make_pipe(set_layout_, sizeof(TaauPush), kTaauComp, sizeof(kTaauComp), &layout_, &pipe_) ||
         !make_pipe(prep_set_layout_, sizeof(PrepPush), kTaauPrepComp, sizeof(kTaauPrepComp), &prep_layout_, &prep_pipe_))
         return false;
-    // [dlss] sdk_direct_inputs = on only (built only then; without it that switch keeps the full prep pass)
+    // [dlss] sdk_direct_inputs = on or all (built only then; `all` uses it when the colour cannot be tagged directly; without it that switch keeps the full prep pass)
     std::string direct = nxrt::config_get_str("dlss", "sdk_direct_inputs", "off");
     for (char& ch : direct) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    const bool want_color = direct == "1" || direct == "on" || direct == "true" || direct == "yes";
+    const bool want_color = direct == "1" || direct == "on" || direct == "true" || direct == "yes" || direct == "all";
     if (want_color && !make_pipe(prep_set_layout_, sizeof(PrepPush), kTaauPrepColorComp, sizeof(kTaauPrepColorComp), &prep_color_layout_, &prep_color_pipe_)) {
         if (prep_color_pipe_) vkDestroyPipeline(d, prep_color_pipe_, nullptr);
         if (prep_color_layout_) vkDestroyPipelineLayout(d, prep_color_layout_, nullptr);
