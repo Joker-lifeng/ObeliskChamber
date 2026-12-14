@@ -113,6 +113,24 @@ int main() {
         nxi::run(&c, B + 0x300, g_host);
         check("b to the entry x30 runs that code", c.x[0], 1);
     }
+    {   // 11: entered mid-function, epilogue ends in an indirect tail call (`ldp x29, x30, [sp], #16; br x16` to a lifted function)
+        put(0x340, {addi(4), 0xa8c17bfd, 0xd61f0200 /* br x16 */});
+        c = Ctx{}; c.x[31] = B + 0xf00; c.x[30] = B + 0x2c0; c.x[16] = g_known; g_known_calls = 0;
+        const uint64_t frame[2] = {0, 0xcafe0000};
+        std::memcpy(g_mem + 0xf00, frame, 16);
+        nxi::run(&c, B + 0x340, g_host);
+        check("entered mid-function: epilogue tail call runs", c.x[0], 1004);
+        check("  lifted function called once", g_known_calls, 1);
+    }
+    {   // 12: same epilogue, then b to an unlifted leaf without a frame that switches through br x16: not a return
+        put(0x380, {addi(4), 0xa8c17bfd, b_(B + 0x388, B + 0x3c0, false)});
+        put(0x3c0, {adr(16, 8), 0xd61f0200 /* br x16 */, addi(46), RETI});
+        c = Ctx{}; c.x[31] = B + 0xf00; c.x[30] = B + 0x2c0;
+        const uint64_t frame[2] = {0, 0xcafe0000};
+        std::memcpy(g_mem + 0xf00, frame, 16);
+        nxi::run(&c, B + 0x380, g_host);
+        check("entered mid-function: unlifted leaf after the epilogue runs", c.x[0], 50);
+    }
     {   // 10: br x30 handed over as a jump: nothing runs
         c = Ctx{}; c.x[30] = B + 0x2c0;
         nxi::run(&c, B + 0x2c0, g_host);

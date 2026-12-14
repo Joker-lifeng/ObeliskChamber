@@ -117,6 +117,7 @@ void run(Ctx* c, uint64_t addr, const Host& h) {
             continue;
         }
         if (s.flow == Flow::Call) {           // x30 = pc + 4 is set; the callee returns here (a host call)
+            t_pc = 0;                         // a crash in a lifted callee is not at this pc
             h.call(c, s.target);
             pc += 4;
             continue;
@@ -124,11 +125,15 @@ void run(Ctx* c, uint64_t addr, const Host& h) {
         uint64_t t = s.target;                // Jump / Ret
         bool indirect = s.indirect;
         for (;;) {
-            if (indirect && (t == ret_to || c->x[31] > entry_sp)) return;   // back to whoever called this code
+            // back to whoever called this code: to its x30, or a return (to x30) out of the frame this code was entered in
+            if (indirect && (t == ret_to || (t == c->x[30] && c->x[31] > entry_sp))) return;
             if (!h.known(t)) break;           // more guest code that is not lifted
-            const uint64_t lr = c->x[30];
+            const uint64_t lr = c->x[30], sp = c->x[31];
+            t_pc = 0;
             h.call(c, t);                     // lifted code: it returns (a host return) to lr
-            if (lr == ret_to) return;         // a tail call
+            // a tail call (x30 is still the caller's, or the frame was popped first: `ldp x29, x30, [sp], #16; br x16`), or a
+            // return into lifted code (x30 is the target itself): that code returned for this one
+            if (lr == ret_to || lr == t || sp > entry_sp) return;
             t = lr;                           // a call made by hand: go on where it returned, as a RET to lr
             indirect = true;
         }

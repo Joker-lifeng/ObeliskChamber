@@ -61,9 +61,10 @@ bool exec_simd_b(Ctx* c, uint32_t w, uint64_t pc, Step& s);       // interp_simd
 bool step(Ctx* c, uint32_t w, uint64_t pc, Step& s);
 
 // Runs guest code from `addr` as a function called with the current x30 (ret_to). Returns when the code
-//   - returns: BR / RET to ret_to, or BR / RET with SP above its value at entry (the code was entered inside a function, through a
-//     lifted function's computed jump, and has now left that function's frame: the host frames below return for it);
-//   - tail-calls a lifted function: B / BR to a known address while x30 is still ret_to (the callee returns there itself).
+//   - returns: BR / RET to ret_to, or BR / RET to x30 with SP above its value at entry (the code was entered inside a function,
+//     through a lifted function's computed jump, and has now left that function's frame: the host frames below return for it);
+//   - tail-calls a lifted function: B / BR to a known address while x30 is still ret_to, or after popping the entry frame (the
+//     callee returns there itself); or jumps into lifted code at the address in x30 (a return into a lifted return point).
 // A jump to a known address with another x30 is a call made by hand (`adr x30, back; b f`): f runs as a host call, then the
 // interpreter goes on at that x30. A call (BL / BLR) is a host call through h.call, so a callee that is not lifted comes back
 // here, one host frame per guest frame. `addr` equal to x30 is a return handed over as a jump (`br x30`): nothing runs.
