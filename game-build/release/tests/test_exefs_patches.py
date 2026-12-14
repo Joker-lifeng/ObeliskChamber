@@ -14,6 +14,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 spec = importlib.util.spec_from_file_location('fefw_build', os.path.join(HERE, '..', 'fefw_build.py'))
 fb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fb)
@@ -607,14 +608,96 @@ class ModulePatches(unittest.TestCase):
         main_found, _, _ = fb.collect_exefs_patches(self.game, BID)
         self.assertEqual(main_found, [('a', 'a/exefs/%s.ips' % BID, [(0x20, b'\xBB')])])
 
-    def test_compressed_module_is_unpacked_before_patching(self):
+    def test_plain_module_is_left_as_it_is(self):
         path = os.path.join(self.exefs, 'sdk')
-        fb.unpack_nso(path)                                  # plain already: left as it is
         with open(path, 'rb') as f:
             before = f.read()
         fb.unpack_nso(path)
         with open(path, 'rb') as f:
             self.assertEqual(f.read(), before)
+
+    @unittest.skipUnless(importlib.util.find_spec('lz4'), 'needs the lz4 package (bundled with the release)')
+    def test_compressed_module_is_unpacked_before_patching(self):
+        import lz4.block
+        path = os.path.join(self.exefs, 'sdk')
+        with open(path, 'rb') as f:
+            plain = f.read()
+        hdr, body, fo = bytearray(plain[:0x100]), b'', 0x100
+        for i in range(3):
+            sfo, _, sz = (int.from_bytes(plain[0x10 + 0x10 * i + k:0x14 + 0x10 * i + k], 'little') for k in (0, 4, 8))
+            z = lz4.block.compress(plain[sfo:sfo + sz], store_size=False)
+            hdr[0x10 + 0x10 * i:0x14 + 0x10 * i] = fo.to_bytes(4, 'little')
+            hdr[0x60 + 4 * i:0x64 + 4 * i] = len(z).to_bytes(4, 'little')
+            body += z
+            fo += len(z)
+        hdr[12:16] = (7 | 0x38).to_bytes(4, 'little')      # text, rodata and data compressed, hashes present
+        with open(path, 'wb') as f:
+            f.write(bytes(hdr) + body)
+        old_path = list(sys.path)
+        sys.path.insert(0, os.path.join(ROOT, 'tools', 'nso'))
+        try:
+            fb.unpack_nso(path)
+        finally:
+            sys.path[:] = old_path
+        with open(path, 'rb') as f:
+            data = f.read()
+        self.assertEqual(int.from_bytes(data[12:16], 'little') & 7, 0)
+        self.assertEqual([seg for _, seg in read_nso(data)], [seg for _, seg in read_nso(plain)])
+
+    def test_recomp_rules_keep_patches_to_main(self):
+        self.mod('a', self.sdk_bid + '.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        with open(os.path.join(self.game, 'mods', 'a', 'mod.ini'), 'w') as f:
+            f.write('patch_rules = recomp\n')
+        self.assertEqual(fb.collect_module_patches(self.game, self.exefs), {})
+
+    def test_mod_left_out_of_main_is_left_out_of_sdk(self):
+        dump = os.path.join(self.game, 'dump')
+        os.makedirs(dump)
+        shutil.copyfile(os.path.join(self.exefs, 'sdk'), os.path.join(dump, 'sdk'))
+        with open(os.path.join(dump, 'main'), 'wb') as f:
+            f.write(make_nso())
+        plain, build = os.path.join(self.game, 'plain'), os.path.join(self.game, 'build')
+        os.makedirs(build)
+        sdk_patch = [('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])]
+        main_patch = [('a', 'a/exefs/m.ips', [(0x140, b'\xBB')])]
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {0x140: 'patch'} if module == 0 else {}
+        fb.say = lambda *a: None
+        try:
+            notes = []
+            applied, left, ranges = fb.apply_mod_patches(dump, plain, build, main_patch, {}, {'a': 'eden'},
+                                                         {'sdk': (sdk_patch, {}, {'a': 'eden'})}, (), notes, False)
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual(applied, [])
+        self.assertIn('a', left)
+        with open(os.path.join(plain, 'sdk'), 'rb') as f, open(os.path.join(dump, 'sdk'), 'rb') as g:
+            self.assertEqual(f.read(), g.read())             # written again without the mod
+        self.assertEqual(ranges.get('sdk'), None)
+
+    def test_mod_with_main_and_sdk_patches_applies_both(self):
+        dump = os.path.join(self.game, 'dump')
+        os.makedirs(dump)
+        shutil.copyfile(os.path.join(self.exefs, 'sdk'), os.path.join(dump, 'sdk'))
+        with open(os.path.join(dump, 'main'), 'wb') as f:
+            f.write(make_nso())
+        plain, build = os.path.join(self.game, 'plain'), os.path.join(self.game, 'build')
+        os.makedirs(build)
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {}
+        fb.say = lambda *a: None
+        try:
+            applied, left, ranges = fb.apply_mod_patches(
+                dump, plain, build, [('a', 'a/exefs/m.ips', [(0x140, b'\xBB')])], {}, {'a': 'eden'},
+                {'sdk': ([('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])], {}, {'a': 'eden'})}, (), [], False)
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual((applied, left), (['a'], {}))
+        with open(os.path.join(plain, 'sdk'), 'rb') as f:
+            self.assertEqual(read_nso(f.read())[0][1][0x110], 0xAA)
+        with open(os.path.join(plain, 'main'), 'rb') as f:
+            self.assertEqual(read_nso(f.read())[0][1][0x140], 0xBB)
+        self.assertTrue(ranges['sdk'].endswith('mod_patched_sdk.txt'))
 
     def test_sites_are_per_module(self):
         lines = 'patch 7100000010\ninline 7500000020\nnoinline 7500000030\n'
