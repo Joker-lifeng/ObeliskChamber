@@ -817,6 +817,29 @@ def branch_target(word, pc):
     return None
 
 
+def address_target(text, ts, pc):
+    """The address an ADR at pc makes, or an ADRP at pc with an ADD (64-bit, immediate, unshifted) of the same register within the next
+    8 instructions (as recomp/nxrecomp/program.py mod_code_refs reads them); text is the text segment's bytes from memory offset ts.
+    None for anything else."""
+    w = int.from_bytes(text[pc - ts:pc - ts + 4], 'little')
+    if w & 0x1F000000 != 0x10000000:
+        return None
+    imm = sext(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2), 21)
+    if not w & 0x80000000:
+        return pc + imm
+    rd, page = w & 31, (pc & ~0xFFF) + (imm << 12)
+    for k in range(1, 9):
+        q = pc + 4 * k - ts
+        if q + 4 > len(text):
+            return None
+        x = int.from_bytes(text[q:q + 4], 'little')
+        if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
+            return page + ((x >> 10) & 0xFFF)
+        if x & 0x9F000000 == 0x90000000 and x & 31 == rd:
+            return None
+    return None
+
+
 def apply_exefs_patches(main_path, patches, mod_sites=()):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
@@ -909,9 +932,11 @@ def apply_exefs_patches(main_path, patches, mod_sites=()):
         if len(body[i]) > segs[i][2]:
             progress('verify', 0, 1, "Main's %s grows by %d bytes for a code cave (0x%x..0x%x)"
                      % (name, len(body[i]) - segs[i][2], segs[i][1] + segs[i][2], segs[i][1] + len(body[i])))
-    # the lifter finds code by the B / BL that reach it (recomp/nxrecomp/funcs.py); a cave entered another way (a pointer in data, a
-    # conditional branch) may not run as the mod meant. Only the mods' own bytes can branch into a cave, so only those are read.
+    # the lifter finds code by the B / BL that reach it (recomp/nxrecomp/funcs.py, lift discovery) and by the pointers and ADR / ADRP + ADD
+    # in mod-patched bytes that point at it (recomp/nxrecomp/program.py mod_code_refs); a cave entered another way (an address computed
+    # at run time, only a conditional branch) may not run as the mod meant. Only the mods' own bytes can reach a cave, so only those are read.
     ts = segs[0][1]
+    ds = segs[2][1]
     for name, (lo, hi) in caves.items():
         kinds = set()
         for _, where, mem in patches:
@@ -921,15 +946,22 @@ def apply_exefs_patches(main_path, patches, mod_sites=()):
                 for a in range((off + 3) & ~3, off + len(b) - 3, 4):
                     if lo <= a < hi or not ts <= a < ts + len(body[0]):
                         continue
-                    k = branch_target(int.from_bytes(body[0][a - ts:a - ts + 4], 'little'), a)
+                    w = int.from_bytes(body[0][a - ts:a - ts + 4], 'little')
+                    k = branch_target(w, a)
                     if k and lo <= k[1] < hi:
                         kinds.add(k[0])
-        if not kinds & {'b', 'bl'}:
-            progress('verify', 0, 1, 'Note: %s has code after main\'s code (0x%x..0x%x) that no B or BL of its patches reaches: if the '
-                     'game gets there another way, that path may crash. Tell the mod\'s author.' % (name, lo, hi))
+                    t = address_target(body[0], ts, a)
+                    if t is not None and lo <= t < hi:
+                        kinds.add('addr')
+                for a in range(max(off & ~7, ds), min(off + len(b), ds + len(body[2])), 8):     # a pointer the mod wrote in data
+                    if a + 8 <= ds + len(body[2]) and lo <= int.from_bytes(body[2][a - ds:a - ds + 8], 'little') < hi:
+                        kinds.add('ptr')
+        if not kinds & {'b', 'bl', 'addr', 'ptr'}:
+            progress('verify', 0, 1, 'Note: %s has code after main\'s code (0x%x..0x%x) that no B or BL, pointer or ADR / ADRP of its patches '
+                     'reaches: if the game gets there another way, that path may crash. Tell the mod\'s author.' % (name, lo, hi))
         elif 'cond' in kinds:
-            progress('verify', 0, 1, 'Note: %s branches into its code after main\'s code with a conditional branch as well; only B and BL '
-                     'are sure to be lifted as entries.' % name)
+            progress('verify', 0, 1, 'Note: %s branches into its code after main\'s code with a conditional branch as well; only B and BL, '
+                     'pointers and ADR / ADRP are sure to be lifted as entries.' % name)
     tmp = main_path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(out)

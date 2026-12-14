@@ -569,6 +569,17 @@ def mod_code_refs(env):
     def take(t):
         if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known and env.holds_plain(t, t + 4):
             out.add(t)
+
+    def take_code(t):
+        # an ADR / ADRP + ADD in mod code also makes the addresses of the mod's data (strings, tables) put in padding: take only an
+        # address where code can start, at the start of mod-patched bytes or after an instruction that never falls through
+        # (ret / br / b / brk / udf), and not a zero word; lifting data as a function would make discovery follow whatever its words decode to
+        if not (env.text_lo <= t < env.text_hi) or t % 4 or env.word(t) == 0:
+            return
+        p = env.word(t - 4) if t - 4 >= env.text_lo else 0
+        if not env.holds_plain(t - 4, t) or (p & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000) or p & 0xFC000000 == 0x14000000 \
+                or p & 0xFFE0001F == 0xD4200000 or p & 0xFFFF0000 == 0:
+            take(t)
     for off, info, addend in env.img.relocs():
         if (info & 0xffffffff) == 0x403:
             take(env.base + addend)
@@ -582,7 +593,7 @@ def mod_code_refs(env):
                     imm -= 1 << 21
                 rd = w & 31
                 if not w & 0x80000000:                          # ADR
-                    take(a + imm)
+                    take_code(a + imm)
                 else:                                           # ADRP: find the ADD (64-bit, immediate, unshifted) of rd
                     page = (a & ~0xFFF) + (imm << 12)
                     for k in range(1, ADRP_ADD_WINDOW + 1):
@@ -591,12 +602,12 @@ def mod_code_refs(env):
                             break
                         x = env.word(b)
                         if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
-                            take(page + ((x >> 10) & 0xFFF))
+                            take_code(page + ((x >> 10) & 0xFFF))
                             break
                         if x & 0x9F000000 == 0x90000000 and x & 31 == rd:
                             break                               # another ADRP of rd: that one starts its own pair
-                        # other instructions are not checked for writing rd: a wrong pairing can only add an entry inside mod
-                        # code, which discovery splits like any other found entry (the code is lifted either way)
+                        # other instructions are not checked for writing rd: a wrong pairing can only add an entry in mod-patched
+                        # bytes where code can start (take_code), which discovery splits like any other found entry
             a += 4
     return sorted(out)
 

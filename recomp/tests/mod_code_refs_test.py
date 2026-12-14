@@ -10,6 +10,7 @@ from nxrecomp import program  # noqa: E402
 BASE = 0x7100000000
 TEXT = 0x10000                        # module offsets: text [0, TEXT)
 RELATIVE = 0x403
+NOP, RET, MOVZ = 0xD503201F, 0xD65F03C0, 0xD2800020
 
 
 def adr(pc, t, rd=0):
@@ -57,7 +58,8 @@ def main():
     words = {BASE + stub: adr(BASE + stub, BASE + adr_code, 1),
              BASE + stub + 4: adrp(BASE + stub + 4, BASE + adrp_code, 2),
              BASE + stub + 8: 0xD503201F,             # nop between the pair
-             BASE + stub + 12: add_imm(2, 2, adrp_code & 0xFFF)}
+             BASE + stub + 12: add_imm(2, 2, adrp_code & 0xFFF),
+             BASE + adr_code: NOP, BASE + adrp_code: NOP}      # code at both targets (a zero word is not taken)
     relocs = [(0x20000, RELATIVE, ptr_code),          # an edited pointer in data -> mod code
               (0x20008, RELATIVE, game_fn),           # a pointer to a function that is already an entry
               (0x20010, RELATIVE, 0x3000),            # a pointer into game code no mod touched
@@ -80,6 +82,12 @@ def main():
               BASE + stub + 8: add_imm(3, 3, adrp_code & 0xFFF)}
     got2 = program.mod_code_refs(FakeEnv(words2, [], plain, ends))
     assert BASE + adrp_code not in got2, [hex(a) for a in got2]
+    # an ADR into the middle of mod data (the word before is patched and falls through) is not code; after a RET it is
+    table = 0x1100
+    words3 = {BASE + stub: adr(BASE + stub, BASE + table + 8, 4), BASE + stub + 4: adr(BASE + stub + 4, BASE + table + 16, 5),
+              BASE + table + 4: MOVZ, BASE + table + 8: 0x3F800000, BASE + table + 12: RET, BASE + table + 16: NOP}
+    got3 = program.mod_code_refs(FakeEnv(words3, [], plain, {}))
+    assert got3 == [BASE + table + 16], [hex(a) for a in got3]
     print('mod_code_refs_test: ok')
 
 
