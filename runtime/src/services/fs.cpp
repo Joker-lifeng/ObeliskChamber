@@ -524,6 +524,39 @@ void log_exefs_patches(const RomfsMod& m, const std::map<std::string, std::pair<
         NXLOG_I("mods", "%s: exefs patches are for another version of the game (none for this main)", m.name.c_str());
 }
 
+// The overlays and romfs_ext of `mods`, given in the order they are laid (the winner of a clash last). Within one mod, romfs/ wins over
+// romfslite/ (Eden lays romfs, then romfslite, first layer wins: file_sys/patch_manager.cpp ApplyLayeredFS); the later overlay
+// replaces, so romfslite goes first. romfs_ext/ is added in the same order, so of two .ips for one file the one of the mod whose files
+// win is used, as Eden's layered romfs_ext folder does.
+std::shared_ptr<fs::RomfsExt> lay_mods(const std::vector<RomfsMod>& mods, std::vector<std::string>& overlays) {
+    std::string case_mode = config_get_str("fs", "mod_name_case", "ignore");
+    for (char& c : case_mode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto ext = std::make_shared<fs::RomfsExt>(case_mode == "exact");
+    for (const RomfsMod& m : mods) {
+        if (!m.romfslite.empty()) overlays.push_back(m.romfslite);
+        if (!m.romfs.empty()) overlays.push_back(m.romfs);
+        if (!m.romfs_ext.empty()) {
+            const auto n = ext->add(m.romfs_ext, m.name);
+            NXLOG_I("mods", "%s: romfs_ext from %s: %zu stub(s) removing files or folders, %zu .ips patch(es) of files", m.name.c_str(),
+                    m.romfs_ext.c_str(), n.first, n.second);
+        }
+    }
+    return ext;
+}
+
+// The name a mod has inside its title folder: "contents/<id>/X" and "<id>/X" give "X", others their own name. Eden sorts a title's
+// mod folders by that name, the DLC's and its parent's together (GetModificationLoadRoot layers the two folders into one).
+std::string mod_name_in_title(const std::string& name) {
+    size_t from = 0;
+    for (size_t at = 0; at <= name.size();) {
+        const size_t slash = std::min(name.find('/', at), name.size());
+        const std::string seg = name.substr(at, slash - at);
+        if (seg.size() == 16 && std::all_of(seg.begin(), seg.end(), [](unsigned char c) { return std::isxdigit(c) != 0; })) from = slash + 1;
+        at = slash + 1;
+    }
+    return from >= name.size() ? name : name.substr(from);
+}
+
 std::shared_ptr<fs::RomfsImage> rom_image() {
     std::lock_guard<std::mutex> lk(st().mu);
     if (st().rom) return st().rom;
@@ -553,21 +586,7 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
         NXLOG_I("mods", "RomFS mods: where two have the same file, the %s ([fs] mod_priority = %s)",
                 prio == "last" ? "one sorted last (ignoring case) wins" : "one sorted first (by name bytes) wins, as on Eden",
                 prio == "last" ? "last" : "first");
-    // Within one mod, romfs/ wins over romfslite/ (Eden lays romfs, then romfslite, first layer wins: file_sys/patch_manager.cpp
-    // ApplyLayeredFS); the later overlay replaces, so romfslite goes first. romfs_ext/ is added in the same order, so of two .ips for
-    // one file the one of the mod whose files win is used, as Eden's layered romfs_ext folder does.
-    std::string case_mode = config_get_str("fs", "mod_name_case", "ignore");
-    for (char& c : case_mode) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    auto ext = std::make_shared<fs::RomfsExt>(case_mode == "exact");
-    for (const RomfsMod& m : romfs_mods) {
-        if (!m.romfslite.empty()) overlays.push_back(m.romfslite);
-        if (!m.romfs.empty()) overlays.push_back(m.romfs);
-        if (!m.romfs_ext.empty()) {
-            const auto n = ext->add(m.romfs_ext, m.name);
-            NXLOG_I("mods", "%s: romfs_ext from %s: %zu stub(s) removing files or folders, %zu .ips patch(es) of files", m.name.c_str(),
-                    m.romfs_ext.c_str(), n.first, n.second);
-        }
-    }
+    auto ext = lay_mods(romfs_mods, overlays);
     // romfs_ext stubs and .ips patches (Eden's ExtLayeredFS), then code mods' file edits (nxrt/mod_api.h edit_file), applied to the
     // tree with the RomFS mods laid over it; a code mod's edit sees the file as the .ips left it
     fs::RomfsEdits edits;
@@ -625,7 +644,35 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
         if (a.data_id != id) continue;
         auto img = std::make_shared<fs::RomfsImage>();
         std::string err;
-        if (!img->build(a.romfs, &err)) {
+        // [fs] dlc_mods (off switch, default on): the DLC's RomFS gets the RomFS mods Eden gives it (mods_list(aoc_id): the game's mods
+        // and those under a folder named by this data id), with romfslite/ and romfs_ext/, in [fs] mod_priority order. Code mods'
+        // edit_file is not run on DLC files (as before; Eden has no code mods).
+        std::vector<std::string> overlays;
+        fs::RomfsEdits edits;
+        if (config_get_bool("fs", "dlc_mods", true)) {
+            std::vector<RomfsMod> mods;
+            for (const RomfsMod& m : installed_mods(id))
+                if (!m.romfs.empty() || !m.romfslite.empty() || !m.romfs_ext.empty()) mods.push_back(m);
+            // lay order (winner last): first = Eden's order reversed (by the name inside the title folder, bytes, the DLC's own mod
+            // before the parent's of the same name); last = by that name ignoring case
+            const std::string prio = config_get_str("fs", "mod_priority", "first");
+            std::stable_sort(mods.begin(), mods.end(), [&](const RomfsMod& x, const RomfsMod& y) {
+                const std::string a = mod_name_in_title(x.name), b = mod_name_in_title(y.name);
+                if (prio == "last") return _stricmp(a.c_str(), b.c_str()) < 0;
+                if (a != b) return a > b;
+                return (x.title == id) < (y.title == id);   // the DLC's own folder wins a tie: laid last
+            });
+            for (const RomfsMod& m : mods)
+                NXLOG_I("mods", "Add-on content %016llX: %s laid over it%s", static_cast<unsigned long long>(id), m.name.c_str(),
+                        m.title == id ? " (its own mod folder)" : "");
+            auto ext = lay_mods(mods, overlays);
+            if (!ext->empty()) {
+                edits.removed = [ext](const std::string& path, bool is_dir) { return ext->removed(path, is_dir); };
+                edits.wants = [ext](const std::string& path) { return ext->has_ips(path); };
+                edits.edit = [ext](const std::string& path, std::vector<uint8_t>& data) { return ext->patch(path, data); };
+            }
+        }
+        if (!img->build(a.romfs, &err, overlays, overlays.empty() && !edits.removed ? nullptr : &edits)) {
             NXLOG_E("fs", "Add-on content %016llX: folder '%s' cannot be served: %s", static_cast<unsigned long long>(id), a.romfs.c_str(),
                     err.c_str());
             return nullptr;
@@ -633,6 +680,9 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
         const fs::RomfsImage::Stats s = img->stats();
         NXLOG_I("fs", "Add-on content %016llX (index %u) from %s: %u files, image size %llu", static_cast<unsigned long long>(id), a.index,
                 a.romfs.c_str(), s.files, static_cast<unsigned long long>(img->size()));
+        if (!overlays.empty() || s.edited_files || s.removed_files)
+            NXLOG_I("mods", "Add-on content %016llX: %u file(s) from mods, %u patched, %u removed", static_cast<unsigned long long>(id),
+                    s.overlay_files, s.edited_files, s.removed_files);
         st().aoc_rom[id] = img;
         return img;
     }

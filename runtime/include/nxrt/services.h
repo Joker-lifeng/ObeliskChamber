@@ -147,8 +147,12 @@ struct ModInfo {
     bool has_romfslite = false, has_romfs_ext = false;
     bool romfs_on = true, exefs_on = true;
     bool exefs_patches = false;   // exefs/ or a folder in it holds .ips / .ips32 / .pchtxt patches (applied by Set up, not at start)
+    uint64_t title = 0;   // the 16-hex-digit title folder the mod sits under (mods/<id>/..., mods/contents/<id>/...), 0 when none
 };
-std::vector<ModInfo> mods_list();
+// The game's mods. With an add-on content (DLC) data id: the mods its RomFS gets, as on Eden (file_sys/patch_manager.cpp
+// GetModificationLoadRoot layers the DLC's own mod folder over its parent application's): the game's mods plus those under a folder
+// named by that data id (mods/<data id>/<name>/, mods/contents/<data id>/<name>/).
+std::vector<ModInfo> mods_list(uint64_t aoc_id = 0);
 // Whether an exefs/ folder (UTF-8) holds patch files Set up applies: .ips, .ips32 or .pchtxt, in it or in a folder below it (not one
 // whose name starts with '.'), as fefw_build.py exefs_files and EmblemWeave's patches.rs find them.
 bool exefs_patch_files(const std::string& exefs_dir);

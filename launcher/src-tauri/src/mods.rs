@@ -462,7 +462,8 @@ fn discover(root: &Path) -> Vec<Found> {
             if sub.is_empty() || sub.starts_with('.') {
                 continue;
             }
-            if is_hex_id(&sub) && u64::from_str_radix(&sub, 16).ok() != Some(crate::setup::PROGRAM_ID) {
+            // the game's own title folder, and a DLC's (its mods change that DLC's files, so they are listed too)
+            if is_hex_id(&sub) && !u64::from_str_radix(&sub, 16).is_ok_and(|id| id == crate::setup::PROGRAM_ID || crate::setup::is_dlc_id(id)) {
                 continue;
             }
             let child = if name.is_empty() { sub.clone() } else { format!("{name}/{sub}") };
@@ -512,6 +513,8 @@ pub fn list(game_dir: &Path) -> Snapshot {
     for f in discover(&root) {
         let manifest: Manifest = fs::read(f.dir.join("mod.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let (romfs_on, exefs_on) = read_state(&f.dir);
+        // a DLC's mods change that DLC's files, not the game's: they never clash with the game's mods here
+        let for_dlc = f.folder.split('/').any(|s| is_hex_id(s) && u64::from_str_radix(s, 16).is_ok_and(crate::setup::is_dlc_id));
         // romfslite/ and romfs_ext/ are data parts too (common.cpp find_mods), switched with romfs in mod.ini
         let has_romfs = ["romfs", "romfslite", "romfs_ext"].iter().any(|p| f.dir.join(p).is_dir());
         let has_exefs = f.dir.join("exefs").is_dir();
@@ -557,7 +560,7 @@ pub fn list(game_dir: &Path) -> Snapshot {
             source_file_id: source.get("file_id").and_then(|v| v.as_str()).map(String::from),
             folder: f.folder,
         });
-        romfs_of.push(if has_romfs && romfs_on && !f.off_by_name { paths } else { Vec::new() });
+        romfs_of.push(if has_romfs && romfs_on && !f.off_by_name && !for_dlc { paths } else { Vec::new() });
     }
     // The game's order: by name bytes (first wins) or ignoring case (last wins), src/services/fs.cpp.
     let mut order: Vec<usize> = (0..mods.len()).collect();
@@ -738,6 +741,19 @@ mod tests {
         assert!(s.mods.iter().all(|m| m.has_romfs));
         assert!(s.clashes.is_empty());
         assert!(dir_of(&g, "Ext").is_ok());
+    }
+
+    #[test]
+    fn a_dlcs_mods_are_listed_and_never_clash_with_the_games() {
+        let g = tmp();
+        mk(&g, "04007EF01F8AF001/Dlc", &["romfs/Data/a.bin"]);
+        mk(&g, "0100000000000000/Other", &["romfs/Data/a.bin"]);
+        mk(&g, "Game", &["romfs/Data/a.bin"]);
+        let s = list(&g);
+        let names: Vec<&str> = s.mods.iter().map(|m| m.folder.as_str()).collect();
+        assert_eq!(names, vec!["04007EF01F8AF001/Dlc", "Game"]);
+        assert!(s.clashes.is_empty());
+        assert!(crate::setup::is_dlc_id(0x04007EF01F8AF001) && !crate::setup::is_dlc_id(0x04007EF01F8AF000));
     }
 
     #[test]

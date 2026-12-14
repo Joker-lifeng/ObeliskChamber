@@ -62,7 +62,8 @@ mods/
 - Any folder up to four levels below `mods/` that holds `romfs/`, `romfslite/`, `romfs_ext/` or `exefs/` is a mod. So `mods/<name>/`,
   `mods/contents/<title id>/<name>/` and pack folders such as `mods/My Pack/<name>/` all work. A mod's own subfolders are not
   searched for more mods.
-- A folder named after another game's 16-digit title ID is skipped.
+- A folder named after another game's 16-digit title ID is skipped. A folder named after one of this game's DLC data IDs holds mods
+  for that DLC (see [3](#3-data-mods-romfs)).
 - Code patches may sit in subfolders of `exefs/`. `.sites` and `.dll` files must be directly in `exefs/`.
 - One mod can have all the kinds at once, for example an emulator patch and an Obelisk Chamber DLL side by side.
 
@@ -111,6 +112,9 @@ When a change takes effect:
   A stub from any mod counts; where two mods have an `.ips` for the same file, the mod that would win a clash (see
   [Load order](#load-order)) is used. A code mod's `edit_file` sees the file after the `.ips`. Files over 256 MiB are not
   patched. `[fs] romfs_ext = false` leaves both folders out.
+- **DLC files:** as on Eden, the game's data mods are also laid over each DLC's files, and mods in a folder named after a DLC's
+  data ID (`mods/<data id>/<name>/romfs`, or under `mods/contents/<data id>/`) are laid over that DLC only. On the same mod name the
+  DLC's own folder wins. Code mods' `edit_file` does not see DLC files. `[fs] dlc_mods = false` serves DLC files as dumped.
 - Reads of low memory that nothing is mapped at return 0 and writes there are dropped, as on the emulators. Some emulator mods
   rely on this without knowing it (for example a table that keeps a stale offset).
 
@@ -406,6 +410,7 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[fs] mod_priority` | `first` | Which data mod wins a clash: the one sorting first by name bytes, as on Eden. `last`: the one sorting last ignoring case |
 | `[fs] mod_name_case` | `ignore` | Being tested. `exact` matches file names exactly, as Eden does (a wrongly cased folder then becomes a separate folder the game never opens) |
 | `[fs] dll_mods` | `true` | Load code mods |
+| `[fs] dlc_mods` | `true` | Lay data mods over DLC files as Eden does (see [3](#3-data-mods-romfs)). `false`: DLC files as dumped |
 | `[fs] romfs_ext` | `true` | Read mods' `romfslite/` and `romfs_ext/` folders as Eden does (see [3](#3-data-mods-romfs)). `false`: leave them out |
 | `[fs] mod_status` | `true` | Write `ObeliskChamber_mods.json` for the launcher's Mods page |
 | `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `recomp`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
