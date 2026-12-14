@@ -572,13 +572,17 @@ def parse_ips(data, where):
             if p + 3 > len(data):
                 raise Fail('%s: an RLE record is cut short' % where)
             count = int.from_bytes(data[p:p + 2], 'big')
-            out.append((off, bytes([data[p + 2]]) * count))
+            out.append((off, RleBytes(bytes([data[p + 2]]) * count)))
             p += 3
         else:
             if p + size > len(data):
                 raise Fail('%s: a record at 0x%x is cut short' % (where, off))
             out.append((off, bytes(data[p:p + size])))
             p += size
+
+
+class RleBytes(bytes):
+    """The bytes of an IPS RLE record: Eden cuts one that runs past the end of the image, where a plain record drops the file."""
 
 
 PCHTXT_LINE = re.compile(r'^(?:0[xX])?([0-9A-Fa-f]+)\s+(.+)$')
@@ -684,10 +688,11 @@ def parse_pchtxt(text, where, build_id, rules='lenient', notes=None):
     little = False
     bid = None
     skipped_pre = joined = 0
+    pending = []                         # eden: notes and the first malformed line, kept until the last @nsobid is known
+    bad = None
 
     def note(msg):
-        if notes is not None:
-            notes.append('%s: %s' % (where, msg))
+        pending.append('%s: %s' % (where, msg))
     for ln, raw in enumerate(text.splitlines(), 1):
         line = pchtxt_strip_comment(raw, eden)
         if not line or line[0] in ';#':
@@ -742,7 +747,11 @@ def parse_pchtxt(text, where, build_id, rules='lenient', notes=None):
         b = pchtxt_bytes(val, little, eden)
         if b is None:
             if len(m.group(1)) == 8 and not line[:2].lower() == '0x' and enabled:
-                raise Fail('%s:%d: %s is not hex bytes or a closed "string"' % (where, ln, val))
+                msg = '%s:%d: %s is not hex bytes or a closed "string"' % (where, ln, val)
+                if not eden:
+                    raise Fail(msg)
+                bad = bad or msg             # raised only if the file turns out to be for this main
+                continue
             continue                     # a title that starts with a hex-looking word ("Add 60 FPS", "Fade in")
         if enabled is None:
             skipped_pre += 1
@@ -755,12 +764,16 @@ def parse_pchtxt(text, where, build_id, rules='lenient', notes=None):
     if bid is None:
         raise Fail('%s has no @nsobid line, so it cannot be matched to the game version' % where)
     if eden and not bid_matches(bid, build_id):
-        return None
+        return None                      # another version: its notes and malformed lines do not matter here
+    if bad:
+        raise Fail(bad)
     if skipped_pre:
         note('%d patch line(s) before the first @enabled or @disabled are not applied, as on Eden' % skipped_pre)
     if joined:
         note('%d value(s) written in spaced groups: only the last group of each is written, as on Eden (write the bytes '
              'without spaces to patch them all)' % joined)
+    if notes is not None:
+        notes.extend(pending)
     return out
 
 
@@ -811,7 +824,10 @@ def collect_exefs_patches(game, build_id, notes=None):
         try:
             for rel, p in exefs_files(ex):
                 f = os.path.basename(rel)
-                stem, ext = f.split('.', 1)[0], os.path.splitext(f)[1].lower()   # the build ID ends at the first dot, as on Eden
+                stem, ext = os.path.splitext(f)
+                ext = ext.lower()
+                if rules == 'eden':
+                    stem = f.split('.', 1)[0]   # the build ID ends at the first dot, as on Eden
                 where = '%s/exefs/%s' % (name, rel)
                 if ext in ('.ips', '.ips32'):
                     any_file = True
@@ -858,8 +874,8 @@ def exefs_patch_stamp(patches, left_out=None, rules=None):
     if not patches and not left_out:
         return None
     h = hashlib.sha256()
-    if rules and rules != 'eden':
-        h.update(('patch_rules %s\0' % rules).encode())   # the default adds nothing, so builds made before the key stay current
+    if rules:
+        h.update(('patch_rules %s\0' % rules).encode())   # what apply_exefs_patches drops or cuts depends on the rules
     for name, where, mem in patches:
         h.update(('%s\0' % where).encode())
         for off, b in mem:
@@ -924,14 +940,20 @@ def nso_image_end(data, segs):
 
 
 def eden_clip(files, img_end):
-    """[(file, records)] with records past the end of the image handled as Eden does (file_sys/ips_layer.cpp): an IPS record that
-    starts past the end drops that whole IPS file, a pchtxt record there is skipped, and a record running over the end is cut at it.
+    """[(file, records)] with records past the end of the image handled as Eden does (file_sys/ips_layer.cpp): in an IPS file a
+    record that starts past the end, or a plain record that reaches past it, drops that whole file (PatchIPS returns nothing), an RLE
+    record is cut at the end; a pchtxt record that starts at or past the end is skipped and one running over it is cut.
     -> (files, [notes])."""
     out, notes = [], []
     for where, mem in files:
         ips = where.lower().endswith(('.ips', '.ips32'))
         keep = []
         for off, b in mem:
+            if ips and not isinstance(b, RleBytes) and off + len(b) > img_end:
+                notes.append('%s writes 0x%x..0x%x, past the end of main (0x%x), so the whole file is not applied, as on Eden'
+                             % (where, off, off + len(b), img_end))
+                keep = None
+                break
             if off >= img_end:
                 if ips and off > img_end:
                     notes.append('%s writes at 0x%x, past the end of main (0x%x), so the whole file is not applied, as on Eden'
@@ -949,7 +971,7 @@ def eden_clip(files, img_end):
     return out, notes
 
 
-def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient'):
+def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient', notes=None):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
@@ -982,6 +1004,11 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient'):
             files, clip_notes = eden_clip(files, img_end)
             for n in clip_notes:
                 progress('verify', 0, 1, 'Note: %s' % n)
+            if notes is not None:
+                notes.extend(clip_notes)
+            if not files:
+                left_out[name] = 'none of its patch records is inside main (%s)' % '; '.join(clip_notes)
+                continue
         plan, problem, mine = [], None, {}
         for where, mem in files:
             for off, b in mem:
@@ -1078,11 +1105,15 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient'):
 EXEFS_RECORD = 'exefs_mods.txt'
 
 
-def write_exefs_record(exefs, applied, left_out, unused):
+def write_exefs_record(exefs, applied, left_out, unused, notes=()):
     """<game>/exefs/exefs_mods.txt: what the last Set up did with each mod's exefs patches, for the runtime's start-up log
-    (runtime/src/services/fs.cpp). Lines: applied<TAB>mod, left out<TAB>mod<TAB>why, not used<TAB>mod (none for this main)."""
+    (runtime/src/services/fs.cpp). Lines: applied<TAB>mod[<TAB>notes], left out<TAB>mod<TAB>why, not used<TAB>mod (none for this
+    main). The notes of an applied mod are Set up's notes about lines read as Eden reads them ([mods] patch_rules), joined by "; "."""
     dst = os.path.join(exefs, EXEFS_RECORD)
-    rows = [('applied', n, '') for n in applied] + [('left out', n, left_out[n]) for n in sorted(left_out)] + \
+    by_mod = {}
+    for n in notes or ():
+        by_mod.setdefault(n.split('/exefs/', 1)[0], []).append(n)
+    rows = [('applied', n, '; '.join(by_mod.get(n, []))) for n in applied] + [('left out', n, left_out[n]) for n in sorted(left_out)] + \
            [('not used', n, '') for n in unused]
     if not rows:
         if os.path.isfile(dst):
@@ -1753,7 +1784,7 @@ def main():
         for name in sorted(left_out):
             progress('verify', 0, 1, 'Note: %s left out: %s' % (name, left_out[name]))
         mod_sites = collect_mod_sites(game, want['main_build_id'])
-        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites, patch_rules(game))
+        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites, patch_rules(game), patch_notes)
         left_out_all = dict(left_out, **refused)
         plain_ranges = write_plain_ranges(os.path.join(build, 'mod_patched.txt'), patches, applied)
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
@@ -1788,7 +1819,7 @@ def main():
         for n in EXEFS_FILES:
             if os.path.isfile(os.path.join(plain, n)):
                 replace_retry(os.path.join(plain, n), os.path.join(live, n))
-        write_exefs_record(live, applied, left_out_all, unused)
+        write_exefs_record(live, applied, left_out_all, unused, patch_notes)
         write_lifted_sites(game, sites, want['main_build_id'])
         times['link'] = round(time.time() - t, 1)
         if not a.keep:

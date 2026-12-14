@@ -401,6 +401,21 @@ class EdenRules(Base):
         self.assertEqual(segs[0][1][0x14], 0x66)          # the pchtxt record before it still applies
         self.assertTrue(any('whole file is not applied' in x for x in self.notes))
 
+
+    def test_other_version_is_never_refused(self):
+        n = []
+        self.assertIsNone(self.parse('@nsobid-%s\n@flag offset_shift 100\n@enabled\n00001000 1F2003ZZ\n' % ('cd' * 20), n))
+        self.assertEqual(n, [])
+        with self.assertRaises(fb.Fail):
+            self.parse('@nsobid-%s\n@enabled\n00001000 1F2003ZZ\n' % BID)
+
+    def test_plain_ips_record_over_the_end_drops_the_file_rle_is_cut(self):
+        _, _, segs = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x3FFF, b'\x00\x00')])], rules='eden')
+        self.assertEqual(segs[0][1][0x10], 0x11)
+        files, notes = fb.eden_clip([('n/exefs/y.ips', [(0x14, b'\x66'), (0x3FFF, fb.RleBytes(b'\x00\x00'))])], 0x4000)
+        self.assertEqual(files, [('n/exefs/y.ips', [(0x14, b'\x66'), (0x3FFF, b'\x00')])])
+        self.assertEqual(len(notes), 1)
+
     def test_lenient_still_leaves_the_mod_out(self):
         applied, left, _ = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')])], rules='lenient')
         self.assertEqual((applied, list(left)), ([], ['m']))
@@ -449,6 +464,17 @@ class EdenCollect(unittest.TestCase):
         self.assertEqual(found, [('b', 'b/exefs/p.pchtxt', [(0x1000 - 0x100, b'\x01')])])
         self.assertNotEqual(fb.exefs_patch_stamp(found, left, 'lenient'), fb.exefs_patch_stamp(found, left, 'eden'))
 
+    def test_lenient_name_ends_at_the_last_dot(self):
+        os.environ['NXRT_MODS_PATCH_RULES'] = 'lenient'
+        self.mod('a', BID + '.v2.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        found, left, unused = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual((found, left, unused), ([], {}, ['a']))
+
+    def test_notes_reach_the_record(self):
+        fb.write_exefs_record(self.game, ['a', 'b'], {}, [], ['a/exefs/p.pchtxt: note one', 'a/exefs/q.pchtxt: note two'])
+        with open(os.path.join(self.game, fb.EXEFS_RECORD), encoding='utf-8') as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith('#')]
+        self.assertEqual(lines, ['applied\ta\ta/exefs/p.pchtxt: note one; a/exefs/q.pchtxt: note two', 'applied\tb'])
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

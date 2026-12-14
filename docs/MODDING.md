@@ -117,15 +117,17 @@ Patches go in `exefs/`, as for an emulator.
   - A lone `/` or a `#` starts a comment; in strings `\n`, `\t` and the like are control codes and any other escaped character is
     itself.
 
-  Set up prints a note wherever one of these rules changes what a line does. `[mods] patch_rules = lenient` restores the
-  rules of fefw-recomp and EmblemWeave (groups joined, lines before a block applied, `offset_shift` always hex).
+  Set up prints a note wherever one of these rules changes what a line does, and the game's log repeats it at each start.
+  `[mods] patch_rules = lenient` restores the rules of fefw-recomp and EmblemWeave (groups joined, lines before a block applied,
+  `offset_shift` always hex, the build ID of an `.ips` name ending at its last dot).
 - **Code caves:** a patch may write into the padding after main's code or read-only data, up to the next 4 KiB page. Set up grows
   the segment so the new code is compiled in. Reach the cave with a `B` or `BL` from your patch: the translator finds code by the
   branches that lead to it. Two mods can't use the same padding.
 
-Bytes a patch writes below offset `0x100` are not written, a pchtxt record past the end of main (its data and zeroed memory,
-to the page) is skipped, a record running over that end is cut, and an `.ips` file with a record past the end is not applied,
-all as on Eden and with a note.
+As on Eden, bytes a patch writes below offset `0x100` are not written; past the end of main (its data and zeroed memory, to
+the page) a pchtxt record is skipped or cut, and an `.ips` file with a record that reaches past it is not applied. Set up and
+the game's log note each case. Malformed lines (a title line in a block, odd-length hex) are passed over or refused rather than
+written as Eden would.
 
 A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
 - touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/main.sites`, or one another mod adds),
