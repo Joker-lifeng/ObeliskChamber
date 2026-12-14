@@ -531,6 +531,44 @@ class EdenCollect(unittest.TestCase):
             lines = [l for l in f.read().splitlines() if not l.startswith('#')]
         self.assertEqual(lines, ['applied\tPack\tPack/mod.ini: bad', 'applied\tPack/A\tPack/A: hint; Pack/A/exefs/p.pchtxt: n'])
 
+
+class BssPatches(Base):
+    """[mods] bss_patches: under the eden rules a record in .bss (0x3080..0x30C0 here, image end 0x4000) gives it an initial value."""
+    def run_apply(self, patches, rules='eden', bss=True):
+        applied, left = fb.apply_exefs_patches(self.main, patches, (), rules, None, bss)
+        with open(self.main, 'rb') as f:
+            data = f.read()
+        return applied, left, read_nso(data), int.from_bytes(data[0x3C:0x40], 'little')
+
+    def test_bss_write_grows_data_and_shrinks_bss(self):
+        applied, left, segs, bss = self.run_apply([('m', 'm/exefs/p.pchtxt', [(0x30A0, b'\x01\x02')])])
+        self.assertEqual((applied, left), (['m'], {}))
+        mo, raw = segs[2]
+        self.assertEqual((mo, len(raw)), (0x3000, 0xA2))
+        self.assertEqual(raw[0x80:0xA0], bytes(0x20))         # the .bss bytes before the record stay zero
+        self.assertEqual(raw[0xA0:], b'\x01\x02')
+        self.assertEqual(bss, 0x30C0 - 0x30A2)                # same end of data + bss
+        self.assertTrue(any('grows by' in n and '.bss' in n for n in self.notes))
+
+    def test_past_bss_up_to_the_page_and_later_mod_wins(self):
+        applied, left, segs, bss = self.run_apply([('a', 'a/exefs/p.pchtxt', [(0x3100, b'\xAA')]),
+                                                   ('b', 'b/exefs/p.pchtxt', [(0x3100, b'\xBB')])])
+        self.assertEqual((applied, left), (['a', 'b'], {}))
+        self.assertEqual(segs[2][1][0x100], 0xBB)
+        self.assertEqual(bss, 0)
+
+    def test_off_or_recomp_rules_leave_the_mod_out(self):
+        for rules, bss in (('eden', False), ('recomp', True)):
+            self.setUp()
+            applied, left, segs, size = self.run_apply([('m', 'm/exefs/p.pchtxt', [(0x30A0, b'\x01')])], rules, bss)
+            self.assertEqual(list(left), ['m'], (rules, bss))
+            self.assertEqual((len(segs[2][1]), size), (0x80, 0x40))
+
+    def test_stamp_names_the_switch_only_when_off(self):
+        p = [('m', 'm/exefs/p.pchtxt', [(0x30A0, b'\x01')])]
+        self.assertEqual(fb.exefs_patch_stamp(p, {}, 'eden'), fb.exefs_patch_stamp(p, {}, 'eden', True))
+        self.assertNotEqual(fb.exefs_patch_stamp(p, {}, 'eden'), fb.exefs_patch_stamp(p, {}, 'eden', False))
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)
 
