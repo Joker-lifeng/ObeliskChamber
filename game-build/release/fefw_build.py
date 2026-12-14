@@ -1060,6 +1060,7 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
             by_mod.append((name, []))
         by_mod[-1][1].append((where, mem))
     applied, left_out, records = [], {}, 0
+    bss_writers = {}                     # file -> bytes it writes in .bss (for the notes)
     img_end = nso_image_end(data, segs)
     for name, files in by_mod:
         mod_rules = rules.get(name, 'recomp') if isinstance(rules, dict) else rules
@@ -1112,6 +1113,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
             if off + len(b) - mo > len(body[seg]):
                 body[seg].extend(bytes(off + len(b) - mo - len(body[seg])))
             body[seg][off - mo:off - mo + len(b)] = b
+            if seg == 2 and off + len(b) > segs[2][1] + segs[2][2]:
+                bss_writers[where] = bss_writers.get(where, 0) + off + len(b) - max(off, segs[2][1] + segs[2][2])
             if seg == 0 and off + len(b) > segs[0][1] + segs[0][2]:
                 lo, hi = caves.get(name, (off + len(b), 0))
                 caves[name] = (min(lo, max(off, segs[0][1] + segs[0][2])), max(hi, off + len(b)))
@@ -1140,6 +1143,11 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
         out[0x3C:0x40] = new_bss.to_bytes(4, 'little')
         progress('verify', 0, 1, "Main's data grows by %d bytes over .bss for patches that give .bss initial values (0x%x..0x%x)"
                  % (len(body[2]) - segs[2][2], segs[2][1] + segs[2][2], segs[2][1] + len(body[2])))
+        for where in sorted(bss_writers):   # also in the game log (exefs_mods.txt notes), as Eden would have it
+            n = '%s writes %d byte(s) of .bss: they start with its values, as on Eden' % (where, bss_writers[where])
+            progress('verify', 0, 1, 'Note: %s' % n)
+            if notes is not None:
+                notes.append(n)
     for i, name in ((0, 'text'), (1, 'rodata')):
         if len(body[i]) > segs[i][2]:
             progress('verify', 0, 1, "Main's %s grows by %d bytes for a code cave (0x%x..0x%x)"

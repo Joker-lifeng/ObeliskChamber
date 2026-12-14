@@ -549,6 +549,10 @@ class BssPatches(Base):
         self.assertEqual(raw[0xA0:], b'\x01\x02')
         self.assertEqual(bss, 0x30C0 - 0x30A2)                # same end of data + bss
         self.assertTrue(any('grows by' in n and '.bss' in n for n in self.notes))
+        notes = []
+        self.setUp()
+        fb.apply_exefs_patches(self.main, [('m', 'm/exefs/p.pchtxt', [(0x307E, b'\x01\x02\x03\x04')])], (), 'eden', notes, True)
+        self.assertEqual(notes, ['m/exefs/p.pchtxt writes 2 byte(s) of .bss: they start with its values, as on Eden'])
 
     def test_past_bss_up_to_the_page_and_later_mod_wins(self):
         applied, left, segs, bss = self.run_apply([('a', 'a/exefs/p.pchtxt', [(0x3100, b'\xAA')]),
