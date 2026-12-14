@@ -953,8 +953,9 @@ def apply_exefs_patches(main_path, patches, mod_sites=()):
                     t = address_target(body[0], ts, a)
                     if t is not None and lo <= t < hi:
                         kinds.add('addr')
-                for a in range(max(off & ~7, ds), min(off + len(b), ds + len(body[2])), 8):     # a pointer the mod wrote in data
-                    if a + 8 <= ds + len(body[2]) and lo <= int.from_bytes(body[2][a - ds:a - ds + 8], 'little') < hi:
+                de = ds + segs[2][2]           # the dump's data only: a value written in .bss is no relocated pointer
+                for a in range(max(off & ~7, ds), min(off + len(b), de), 8):     # a pointer the mod wrote in data
+                    if a + 8 <= de and lo <= int.from_bytes(body[2][a - ds:a - ds + 8], 'little') < hi:
                         kinds.add('ptr')
         if not kinds & {'b', 'bl', 'addr', 'ptr'}:
             progress('verify', 0, 1, 'Note: %s has code after main\'s code (0x%x..0x%x) that no B or BL, pointer or ADR / ADRP of its patches '
