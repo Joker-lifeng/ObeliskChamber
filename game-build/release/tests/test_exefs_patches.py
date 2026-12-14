@@ -493,7 +493,6 @@ class EdenCollect(unittest.TestCase):
         hint = [n for n in notes if 'patch_rules = lenient' in n]
         self.assertEqual(len(hint), 1)
         self.assertTrue(hint[0].startswith('b:'))
-        self.assertTrue(any(n.startswith('a/exefs: read with the lenient rules') for n in notes))
         # changing the line in mod.ini builds again (the build record's stamp changes)
         stamp = fb.exefs_patch_stamp(found, left, rules)
         self.ini('a', 'patch_rules = eden\n')
@@ -507,12 +506,24 @@ class EdenCollect(unittest.TestCase):
         self.mod('b', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
         self.ini('a', 'patch_rules = eden\n')
         self.ini('b', 'patch_rules = yuzu\n')
+        self.ini('a', 'patch_rules = "eden"\n')
         notes, rules = [], {}
         found, left, _ = fb.collect_exefs_patches(self.game, BID, notes, rules)
         self.assertEqual(rules, {'a': 'eden', 'b': 'lenient'})
         self.assertEqual(list(left), ['b'])
         self.assertEqual(found, [('a', 'a/exefs/%s.ips' % BID, [(0x0, b'\x03\x04')])])
         self.assertTrue(any(n.startswith('b/mod.ini: patch_rules = yuzu') for n in notes))
+
+    def test_a_pchtxt_with_no_block_is_unused_and_its_hint_reaches_the_record(self):
+        self.mod('a', 'p.pchtxt', ('@nsobid-%s\n1000 01\n' % BID).encode())
+        notes = []
+        found, left, unused = fb.collect_exefs_patches(self.game, BID, notes)
+        self.assertEqual((found, left, unused), ([], {}, ['a']))
+        fb.write_exefs_record(self.game, [], left, unused, notes)
+        with open(os.path.join(self.game, fb.EXEFS_RECORD), encoding='utf-8') as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith('#')]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('not used\ta\t') and 'patch_rules = lenient' in lines[0], lines)
 
     def test_notes_of_nested_mods_reach_their_own_line(self):
         fb.write_exefs_record(self.game, ['Pack', 'Pack/A'], {}, [], ['Pack/A: hint', 'Pack/mod.ini: bad', 'Pack/A/exefs/p.pchtxt: n'])

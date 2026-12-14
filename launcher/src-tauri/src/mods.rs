@@ -264,8 +264,9 @@ pub fn game_setting(game_dir: &Path, section: &str, key: &str) -> Option<String>
 /// mod.ini as the runtime reads it (common.cpp read_mod_state): a missing file or line means on.
 pub(crate) fn read_state(dir: &Path) -> (bool, bool) {
     let (mut romfs, mut exefs) = (true, true);
-    if let Ok(text) = fs::read_to_string(dir.join("mod.ini")) {
-        for line in text.lines() {
+    if let Ok(bytes) = fs::read(dir.join("mod.ini")) {
+        let text = String::from_utf8_lossy(&bytes); // a comment in another encoding must not hide the switches
+        for line in text.trim_start_matches('\u{feff}').lines() {
             let line = line.split(['#', ';']).next().unwrap_or("");
             let Some((k, v)) = line.split_once('=') else { continue };
             let k: String = k.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
@@ -281,25 +282,56 @@ pub(crate) fn read_state(dir: &Path) -> (bool, bool) {
     (romfs, exefs)
 }
 
+/// The lower-case key of a mod.ini line (the text before `=`, with no comment before it), or None.
+fn ini_key(line: &[u8]) -> Option<String> {
+    let line = line.split(|&c| c == b'#' || c == b';').next().unwrap_or(&[]);
+    let eq = line.iter().position(|&c| c == b'=')?;
+    Some(String::from_utf8_lossy(&line[..eq]).trim().to_ascii_lowercase())
+}
+
+/// The lines of mod.ini bytes, without a UTF-8 BOM and without line ends.
+fn ini_lines(text: &[u8]) -> Vec<&[u8]> {
+    let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
+    let mut v: Vec<&[u8]> = text.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).collect();
+    if v.last().is_some_and(|l| l.is_empty()) {
+        v.pop();
+    }
+    v
+}
+
 /// mod.ini `text` with its romfs and exefs lines set to these values: the two lines and the "# Written by" line of the game's Mods
 /// menu or this page are written first, every other line (such as a mod's own `patch_rules = lenient`, which Set up reads) is kept
-/// below them as it was.
-pub(crate) fn mod_ini_with_parts(text: &str, romfs: bool, exefs: bool) -> String {
+/// below them byte for byte (a file in another encoding keeps its other lines too, as the game's menu keeps them).
+pub(crate) fn mod_ini_with_parts(text: &[u8], romfs: bool, exefs: bool) -> Vec<u8> {
     let mut out = format!(
         "# Written by the launcher's Mods page. on = this part of the mod is used, off = it is left out.\nromfs = {}\nexefs = {}\n",
         if romfs { "on" } else { "off" },
         if exefs { "on" } else { "off" }
-    );
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        if line.trim_start().starts_with("# Written by the") {
+    )
+    .into_bytes();
+    for line in ini_lines(text) {
+        let lead = line.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(line.len());
+        if line[lead..].starts_with(b"# Written by the") || matches!(ini_key(line).as_deref(), Some("romfs" | "exefs")) {
             continue;
         }
-        let key = line.split(['#', ';']).next().unwrap_or("").split_once('=').map(|(k, _)| k.trim().to_ascii_lowercase());
-        if matches!(key.as_deref(), Some("romfs" | "exefs")) {
-            continue;
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    }
+    out
+}
+
+/// The mod.ini of a reinstalled mod: the new version's file with the player's romfs / exefs switches from the old one, and the old
+/// file's patch_rules line when the new file has none (a player who added it because Set up suggested it keeps it).
+pub(crate) fn merged_mod_ini(new: &[u8], old_dir: &Path) -> Vec<u8> {
+    let (romfs, exefs) = read_state(old_dir);
+    let mut out = mod_ini_with_parts(new, romfs, exefs);
+    let has = |t: &[u8]| ini_lines(t).iter().any(|l| ini_key(l).as_deref() == Some("patch_rules"));
+    if !has(new) {
+        let old = fs::read(old_dir.join("mod.ini")).unwrap_or_default();
+        for line in ini_lines(&old).into_iter().filter(|l| ini_key(l).as_deref() == Some("patch_rules")) {
+            out.extend_from_slice(line);
+            out.push(b'\n');
         }
-        out.push_str(line);
-        out.push('\n');
     }
     out
 }
@@ -307,7 +339,7 @@ pub(crate) fn mod_ini_with_parts(text: &str, romfs: bool, exefs: bool) -> String
 /// Writes mod.ini as the game's Mods menu does (common.cpp mods_set), through a temporary file so a crash leaves the old one. Lines
 /// other than romfs and exefs are kept.
 fn write_state(dir: &Path, romfs: bool, exefs: bool) -> Result<(), String> {
-    let text = mod_ini_with_parts(&fs::read_to_string(dir.join("mod.ini")).unwrap_or_default(), romfs, exefs);
+    let text = mod_ini_with_parts(&fs::read(dir.join("mod.ini")).unwrap_or_default(), romfs, exefs);
     let tmp = dir.join("mod.ini.tmp");
     fs::write(&tmp, text).map_err(|e| format!("Could not write mod.ini: {e}"))?;
     fs::rename(&tmp, dir.join("mod.ini")).map_err(|e| format!("Could not write mod.ini: {e}"))
@@ -685,7 +717,8 @@ mod tests {
     #[test]
     fn writing_the_parts_keeps_a_mods_own_lines() {
         let g = tmp();
-        fs::write(g.join("mod.ini"), "\u{feff}patch_rules = lenient ; made for EmblemWeave\nROMFS = off\n# Written by the game's mod menu.\n").unwrap();
+        fs::write(g.join("mod.ini"), "\u{feff}exefs = off\r\npatch_rules = lenient ; made for EmblemWeave\r\nROMFS = off\n# Written by the game's mod menu.\n").unwrap();
+        assert_eq!(read_state(&g), (false, false));
         write_state(&g, true, false).unwrap();
         let text = fs::read_to_string(g.join("mod.ini")).unwrap();
         assert!(text.contains("romfs = on\nexefs = off\n"), "{text}");
@@ -693,6 +726,17 @@ mod tests {
         assert_eq!(text.matches("# Written by").count(), 1, "{text}");
         assert!(!text.contains("ROMFS"), "{text}");
         assert_eq!(read_state(&g), (true, false));
+    }
+
+    #[test]
+    fn writing_the_parts_keeps_lines_in_another_encoding() {
+        let g = tmp();
+        fs::write(g.join("mod.ini"), b"; \x83\x82\x83h\nromfs = off\npatch_rules = lenient\n").unwrap();   // Shift-JIS comment
+        write_state(&g, false, true).unwrap();
+        let bytes = fs::read(g.join("mod.ini")).unwrap();
+        assert!(bytes.windows(6).any(|w| w == b"; \x83\x82\x83h"));
+        assert!(bytes.windows(21).any(|w| w == b"patch_rules = lenient"));
+        assert_eq!(read_state(&g), (false, true));
     }
 
     #[test]

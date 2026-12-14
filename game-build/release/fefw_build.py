@@ -559,7 +559,7 @@ def mod_ini_value(d, key):
                     continue
                 k, v = (x.strip().lower() for x in line.split('=', 1))
                 if k == key:
-                    out = v
+                    out = v[1:-1].strip() if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'' else v
     except OSError:
         pass
     return out
@@ -854,8 +854,6 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
         mod_notes, read_notes = [], 0     # read_notes: notes about pchtxt lines Eden reads differently from EmblemWeave
         if bad_value is not None:
             mod_notes.append('%s/mod.ini: patch_rules = %s is not eden or lenient, %s is used' % (name, bad_value, rules))
-        elif from_ini and rules != default:
-            mod_notes.append('%s/exefs: read with the %s rules (patch_rules in its mod.ini)' % (name, rules))
         try:
             for rel, p in exefs_files(ex):
                 f = os.path.basename(rel)
@@ -1158,7 +1156,7 @@ EXEFS_RECORD = 'exefs_mods.txt'
 def write_exefs_record(exefs, applied, left_out, unused, notes=()):
     """<game>/exefs/exefs_mods.txt: what the last Set up did with each mod's exefs patches, for the runtime's start-up log
     (runtime/src/services/fs.cpp). Lines: applied<TAB>mod[<TAB>notes], left out<TAB>mod<TAB>why, not used<TAB>mod (none for this
-    main). The notes of an applied mod are Set up's notes about lines read as Eden reads them ([mods] patch_rules), joined by "; "."""
+    main), each with the mod's notes after a tab ("; " after the why). The notes are Set up's notes about lines read as Eden reads them ([mods] patch_rules), joined by "; "."""
     dst = os.path.join(exefs, EXEFS_RECORD)
     by_mod = {}
     names = sorted(set(applied) | set(left_out) | set(unused), key=len, reverse=True)
@@ -1166,8 +1164,11 @@ def write_exefs_record(exefs, applied, left_out, unused, notes=()):
         mod = next((m for m in names if n.startswith(m) and n[len(m):len(m) + 1] in ('/', ':')), None)
         if mod is not None:
             by_mod.setdefault(mod, []).append(n)
-    rows = [('applied', n, '; '.join(by_mod.get(n, []))) for n in applied] + [('left out', n, left_out[n]) for n in sorted(left_out)] + \
-           [('not used', n, '') for n in unused]
+    # every row carries its mod's notes: a pchtxt read the Eden way with no @enabled line applies nothing ("not used"), and its note
+    # (lines before the first block, made for EmblemWeave?) is the one the player needs
+    rows = [('applied', n, '; '.join(by_mod.get(n, []))) for n in applied] + \
+           [('left out', n, '; '.join([left_out[n]] + by_mod.get(n, []))) for n in sorted(left_out)] + \
+           [('not used', n, '; '.join(by_mod.get(n, []))) for n in unused]
     if not rows:
         if os.path.isfile(dst):
             os.remove(dst)

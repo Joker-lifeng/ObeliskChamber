@@ -74,7 +74,8 @@ mods/
   `on`/`off`, `1`/`0`, `true`/`false` and `yes`/`no` all work. A missing file or line means on. The title screen's
   **DLC / Mods** menu and the launcher's **Mods** page write this file; they change only these two lines and keep the rest (such as
   `patch_rules`, [4](#4-code-patches-ips-and-pchtxt)). When the launcher installs a new version of a mod, the player's two
-  switches stay and the new version's other lines replace the old ones.
+  switches stay and the new version's other lines replace the old ones (a `patch_rules` line stays when the new version's
+  `mod.ini` has none).
 
 When a change takes effect:
 

@@ -906,12 +906,9 @@ fn install_one(mods_dir: &Path, plan: &Plan, name: &str, meta: Option<&Meta>) ->
         if target.exists() {
             if target.join("mod.ini").is_file() {
                 // the player's romfs / exefs switches stay; the new version's own lines (patch_rules) replace the old ones when it
-                // ships a mod.ini, else the old file is kept whole
-                match fs::read_to_string(tmp.join("mod.ini")) {
-                    Ok(new) => {
-                        let (romfs, exefs) = crate::mods::read_state(&target);
-                        fs::write(tmp.join("mod.ini"), crate::mods::mod_ini_with_parts(&new, romfs, exefs))
-                    }
+                // ships a mod.ini (the player's patch_rules stays when it has none), else the old file is kept whole
+                match fs::read(tmp.join("mod.ini")) {
+                    Ok(new) => fs::write(tmp.join("mod.ini"), crate::mods::merged_mod_ini(&new, &target)),
                     Err(_) => fs::copy(target.join("mod.ini"), tmp.join("mod.ini")).map(|_| ()),
                 }
                 .map_err(|e| format!("Could not keep mod.ini: {e}"))?;
@@ -1159,6 +1156,10 @@ mod tests {
         go("dl3", &[("M/romfs/a.bin", b"3"), ("M/mod.ini", b"romfs = on\npatch_rules = lenient\n")]);
         let ini = fs::read_to_string(mods.join("Mm/mod.ini")).unwrap();
         assert!(ini.contains("romfs = off") && !ini.contains("romfs = on") && ini.contains("patch_rules = lenient"), "{ini}");
+        // the next version's mod.ini has no patch_rules: the line the mod had stays
+        go("dl4", &[("M/romfs/a.bin", b"4"), ("M/mod.ini", b"; settings\n")]);
+        let ini = fs::read_to_string(mods.join("Mm/mod.ini")).unwrap();
+        assert!(ini.contains("romfs = off") && ini.contains("patch_rules = lenient") && ini.contains("; settings"), "{ini}");
         let _ = fs::remove_dir_all(&g);
     }
 

@@ -517,6 +517,8 @@ void log_exefs_patches(const RomfsMod& m, const std::map<std::string, std::pair<
         NXLOG_I("mods", "%s: exefs patches applied by Set up", m.name.c_str());
     else if (it->second.first == "left out")
         NXLOG_W("mods", "%s: exefs patches left out by the last Set up: %s", m.name.c_str(), it->second.second.c_str());
+    else if (!it->second.second.empty())   // "not used" with notes: e.g. a pchtxt with no @enabled line, read as Eden reads it
+        NXLOG_W("mods", "%s: no exefs patch line applies to this main: %s", m.name.c_str(), it->second.second.c_str());
     else
         NXLOG_I("mods", "%s: exefs patches are for another version of the game (none for this main)", m.name.c_str());
 }

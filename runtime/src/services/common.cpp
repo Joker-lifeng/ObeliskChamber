@@ -402,7 +402,10 @@ void read_mod_state(const std::filesystem::path& dir, bool* romfs_on, bool* exef
     *romfs_on = *exefs_on = true;
     std::ifstream f(dir / "mod.ini");
     std::string line;
+    bool first = true;
     while (f && std::getline(f, line)) {
+        if (first && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);   // a UTF-8 BOM (Notepad), as Set up reads it
+        first = false;
         std::string k, v;
         bool value = false;
         for (char ch : line) {
@@ -501,13 +504,26 @@ bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string*
             keep.push_back(line);
         }
     }
-    std::ofstream f(file, std::ios::trunc);
-    f << "# Written by the game's mod menu. on = this part of the mod is used, off = it is left out.\n"
-      << "romfs = " << (romfs_on ? "on" : "off") << "\n"
-      << "exefs = " << (exefs_on ? "on" : "off") << "\n";
-    for (const std::string& l : keep) f << l << "\n";
-    f.flush();
-    if (!f) {
+    // through mod.ini.tmp (the launcher's name for it, never copied by an install), so a failed write leaves the old file whole
+    const std::filesystem::path tmp = std::filesystem::u8path(dir) / "mod.ini.tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc | std::ios::binary);
+        f << "# Written by the game's mod menu. on = this part of the mod is used, off = it is left out.\n"
+          << "romfs = " << (romfs_on ? "on" : "off") << "\n"
+          << "exefs = " << (exefs_on ? "on" : "off") << "\n";
+        for (const std::string& l : keep) f << l << "\n";
+        f.flush();
+        if (!f) {
+            f.close();
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            if (err) *err = "cannot write " + u8str(tmp);
+            return false;
+        }
+    }
+    if (!MoveFileExW(tmp.wstring().c_str(), file.wstring().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
         if (err) *err = "cannot write " + u8str(file);
         return false;
     }
