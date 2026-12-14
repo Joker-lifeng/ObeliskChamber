@@ -1568,28 +1568,30 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
         notes_now = list(notes)
         keep = [p for p in patches if p[0] not in drop]
         applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), keep, mod_sites, rules_by_mod, notes_now, bss)
-        new_drop = dict(refused)
+        now = dict(refused)                  # this pass's refusals (a mod refused only because of another may pass next time)
         plain_ranges = {'main': write_plain_ranges(os.path.join(build, 'mod_patched.txt'), keep, applied)}
         mod_applied = set()
         for mname, (mp, _, mrules) in modules.items():
             k = next(i for i, m in enumerate(MODULES) if m[0] == mname)
             mpath = os.path.join(plain, MODULES[k][1])
-            mkeep = [p for p in mp if p[0] not in drop]
+            mkeep = [p for p in mp if p[0] not in drop and p[0] not in now]
             mapplied = []
             if mkeep:
                 unpack_nso(mpath)
                 mapplied, mrefused = apply_exefs_patches(mpath, mkeep, (), mrules, notes_now, bss, k)
                 for n, why in mrefused.items():
-                    new_drop.setdefault(n, 'its %s patches: %s' % (mname, why))
+                    now.setdefault(n, 'its %s patches: %s' % (mname, why))
             mod_applied.update(mapplied)
             plain_ranges[mname] = write_plain_ranges(os.path.join(build, 'mod_patched_%s.txt' % mname), mkeep, mapplied, mname)
-        # a refusal only needs another pass when that mod's bytes went in somewhere
-        again = {n: why for n, why in new_drop.items() if n in applied or n in mod_applied}
-        drop.update(new_drop)
+        # another pass only when a refused mod's bytes went in somewhere; only those mods stay out for it
+        again = {n: why for n, why in now.items() if n in applied or n in mod_applied}
         if not again:
+            drop.update(now)
             break
+        drop.update(again)
         for n in sorted(again):
-            progress('verify', 0, 1, 'Note: %s is left out of every module: %s' % (n, again[n]))
+            progress('verify', 0, 1, 'Note: %s is left out of every module: %s. Set up writes the patches again without it; '
+                     'the notes above about it no longer apply' % (n, again[n]))
     notes[:] = notes_now
     applied = [n for n in applied if n not in drop] + sorted(n for n in mod_applied if n not in drop and n not in applied)
     return applied, drop, plain_ranges

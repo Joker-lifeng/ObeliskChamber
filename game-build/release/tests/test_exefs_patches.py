@@ -675,6 +675,29 @@ class ModulePatches(unittest.TestCase):
             self.assertEqual(f.read(), g.read())             # written again without the mod
         self.assertEqual(ranges.get('sdk'), None)
 
+    def test_mod_refused_in_sdk_is_taken_out_of_main_again(self):
+        dump = os.path.join(self.game, 'dump')
+        os.makedirs(dump)
+        shutil.copyfile(os.path.join(self.exefs, 'sdk'), os.path.join(dump, 'sdk'))
+        with open(os.path.join(dump, 'main'), 'wb') as f:
+            f.write(make_nso())
+        plain, build = os.path.join(self.game, 'plain'), os.path.join(self.game, 'build')
+        os.makedirs(build)
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {0x110: 'patch'} if module == 1 else {}
+        fb.say = lambda *a: None
+        try:
+            applied, left, ranges = fb.apply_mod_patches(
+                dump, plain, build, [('a', 'a/exefs/m.ips', [(0x140, b'\xBB')]), ('b', 'b/exefs/m.ips', [(0x150, b'\xCC')])],
+                {}, {'a': 'eden', 'b': 'eden'}, {'sdk': ([('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])], {}, {'a': 'eden'})},
+                (), [], False)
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual((applied, list(left)), (['b'], ['a']))
+        with open(os.path.join(plain, 'main'), 'rb') as f:
+            text = read_nso(f.read())[0][1]
+        self.assertEqual((text[0x140], text[0x150]), (0x11, 0xCC))   # a's main byte written again from the dump, b kept
+
     def test_mod_with_main_and_sdk_patches_applies_both(self):
         dump = os.path.join(self.game, 'dump')
         os.makedirs(dump)
