@@ -905,7 +905,16 @@ fn install_one(mods_dir: &Path, plan: &Plan, name: &str, meta: Option<&Meta>) ->
         }
         if target.exists() {
             if target.join("mod.ini").is_file() {
-                fs::copy(target.join("mod.ini"), tmp.join("mod.ini")).map_err(|e| format!("Could not keep mod.ini: {e}"))?;
+                // the player's romfs / exefs switches stay; the new version's own lines (patch_rules) replace the old ones when it
+                // ships a mod.ini, else the old file is kept whole
+                match fs::read_to_string(tmp.join("mod.ini")) {
+                    Ok(new) => {
+                        let (romfs, exefs) = crate::mods::read_state(&target);
+                        fs::write(tmp.join("mod.ini"), crate::mods::mod_ini_with_parts(&new, romfs, exefs))
+                    }
+                    Err(_) => fs::copy(target.join("mod.ini"), tmp.join("mod.ini")).map(|_| ()),
+                }
+                .map_err(|e| format!("Could not keep mod.ini: {e}"))?;
             }
             let old = mods_dir.join(format!("{STAGE_PREFIX}old-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::rename(&target, &old).map_err(|e| format!("Could not replace {name} (is a file of it open?): {e}"))?;
@@ -1146,6 +1155,10 @@ mod tests {
         assert!(fs::read_to_string(mods.join("Mm/mod.ini")).unwrap().contains("romfs = off"));
         assert_eq!(fs::read_to_string(mods.join("Mm/settings.ini")).unwrap(), "shipped");
         assert!(!mods.join("Mm/runtime.dat").exists() && !mods.join("Mm/old.txt").exists());
+        // a new version that ships its own mod.ini: its patch_rules line comes in, the player's romfs = off stays
+        go("dl3", &[("M/romfs/a.bin", b"3"), ("M/mod.ini", b"romfs = on\npatch_rules = lenient\n")]);
+        let ini = fs::read_to_string(mods.join("Mm/mod.ini")).unwrap();
+        assert!(ini.contains("romfs = off") && !ini.contains("romfs = on") && ini.contains("patch_rules = lenient"), "{ini}");
         let _ = fs::remove_dir_all(&g);
     }
 

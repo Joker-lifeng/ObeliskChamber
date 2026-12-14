@@ -262,7 +262,7 @@ pub fn game_setting(game_dir: &Path, section: &str, key: &str) -> Option<String>
 }
 
 /// mod.ini as the runtime reads it (common.cpp read_mod_state): a missing file or line means on.
-fn read_state(dir: &Path) -> (bool, bool) {
+pub(crate) fn read_state(dir: &Path) -> (bool, bool) {
     let (mut romfs, mut exefs) = (true, true);
     if let Ok(text) = fs::read_to_string(dir.join("mod.ini")) {
         for line in text.lines() {
@@ -281,13 +281,33 @@ fn read_state(dir: &Path) -> (bool, bool) {
     (romfs, exefs)
 }
 
-/// Writes mod.ini as the game's Mods menu does (common.cpp mods_set), through a temporary file so a crash leaves the old one.
-fn write_state(dir: &Path, romfs: bool, exefs: bool) -> Result<(), String> {
-    let text = format!(
+/// mod.ini `text` with its romfs and exefs lines set to these values: the two lines and the "# Written by" line of the game's Mods
+/// menu or this page are written first, every other line (such as a mod's own `patch_rules = lenient`, which Set up reads) is kept
+/// below them as it was.
+pub(crate) fn mod_ini_with_parts(text: &str, romfs: bool, exefs: bool) -> String {
+    let mut out = format!(
         "# Written by the launcher's Mods page. on = this part of the mod is used, off = it is left out.\nromfs = {}\nexefs = {}\n",
         if romfs { "on" } else { "off" },
         if exefs { "on" } else { "off" }
     );
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        if line.trim_start().starts_with("# Written by the") {
+            continue;
+        }
+        let key = line.split(['#', ';']).next().unwrap_or("").split_once('=').map(|(k, _)| k.trim().to_ascii_lowercase());
+        if matches!(key.as_deref(), Some("romfs" | "exefs")) {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Writes mod.ini as the game's Mods menu does (common.cpp mods_set), through a temporary file so a crash leaves the old one. Lines
+/// other than romfs and exefs are kept.
+fn write_state(dir: &Path, romfs: bool, exefs: bool) -> Result<(), String> {
+    let text = mod_ini_with_parts(&fs::read_to_string(dir.join("mod.ini")).unwrap_or_default(), romfs, exefs);
     let tmp = dir.join("mod.ini.tmp");
     fs::write(&tmp, text).map_err(|e| format!("Could not write mod.ini: {e}"))?;
     fs::rename(&tmp, dir.join("mod.ini")).map_err(|e| format!("Could not write mod.ini: {e}"))
@@ -660,6 +680,19 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn writing_the_parts_keeps_a_mods_own_lines() {
+        let g = tmp();
+        fs::write(g.join("mod.ini"), "\u{feff}patch_rules = lenient ; made for EmblemWeave\nROMFS = off\n# Written by the game's mod menu.\n").unwrap();
+        write_state(&g, true, false).unwrap();
+        let text = fs::read_to_string(g.join("mod.ini")).unwrap();
+        assert!(text.contains("romfs = on\nexefs = off\n"), "{text}");
+        assert!(text.contains("patch_rules = lenient ; made for EmblemWeave"), "{text}");
+        assert_eq!(text.matches("# Written by").count(), 1, "{text}");
+        assert!(!text.contains("ROMFS"), "{text}");
+        assert_eq!(read_state(&g), (true, false));
     }
 
     #[test]

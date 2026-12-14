@@ -476,6 +476,50 @@ class EdenCollect(unittest.TestCase):
             lines = [l for l in f.read().splitlines() if not l.startswith('#')]
         self.assertEqual(lines, ['applied\ta\ta/exefs/p.pchtxt: note one; a/exefs/q.pchtxt: note two', 'applied\tb'])
 
+    def ini(self, name, text):
+        with open(os.path.join(self.game, 'mods', name, 'mod.ini'), 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def test_mod_ini_chooses_the_rules_for_that_mod_alone(self):
+        spaced = ('@nsobid-%s\n1000 01\n@enabled\n1004 AA BB\n' % BID).encode()
+        self.mod('a', 'p.pchtxt', spaced)
+        self.mod('b', 'p.pchtxt', spaced)
+        self.ini('a', 'romfs = on\nexefs = on\npatch_rules = EmblemWeave   # made for EmblemWeave\n')
+        notes, rules = [], {}
+        found, left, _ = fb.collect_exefs_patches(self.game, BID, notes, rules)
+        self.assertEqual(rules, {'a': 'lenient', 'b': 'eden'})
+        self.assertEqual(found, [('a', 'a/exefs/p.pchtxt', [(0xF00, b'\x01'), (0xF04, b'\xAA\xBB')]),
+                                 ('b', 'b/exefs/p.pchtxt', [(0xF04, b'\xBB')])])
+        hint = [n for n in notes if 'patch_rules = lenient' in n]
+        self.assertEqual(len(hint), 1)
+        self.assertTrue(hint[0].startswith('b:'))
+        self.assertTrue(any(n.startswith('a/exefs: read with the lenient rules') for n in notes))
+        # changing the line in mod.ini builds again (the build record's stamp changes)
+        stamp = fb.exefs_patch_stamp(found, left, rules)
+        self.ini('a', 'patch_rules = eden\n')
+        rules2 = {}
+        found2, left2, _ = fb.collect_exefs_patches(self.game, BID, None, rules2)
+        self.assertNotEqual(fb.exefs_patch_stamp(found2, left2, rules2), stamp)
+
+    def test_mod_ini_eden_beats_a_lenient_default_and_bad_values_are_noted(self):
+        os.environ['NXRT_MODS_PATCH_RULES'] = 'lenient'
+        self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
+        self.mod('b', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
+        self.ini('a', 'patch_rules = eden\n')
+        self.ini('b', 'patch_rules = yuzu\n')
+        notes, rules = [], {}
+        found, left, _ = fb.collect_exefs_patches(self.game, BID, notes, rules)
+        self.assertEqual(rules, {'a': 'eden', 'b': 'lenient'})
+        self.assertEqual(list(left), ['b'])
+        self.assertEqual(found, [('a', 'a/exefs/%s.ips' % BID, [(0x0, b'\x03\x04')])])
+        self.assertTrue(any(n.startswith('b/mod.ini: patch_rules = yuzu') for n in notes))
+
+    def test_notes_of_nested_mods_reach_their_own_line(self):
+        fb.write_exefs_record(self.game, ['Pack', 'Pack/A'], {}, [], ['Pack/A: hint', 'Pack/mod.ini: bad', 'Pack/A/exefs/p.pchtxt: n'])
+        with open(os.path.join(self.game, fb.EXEFS_RECORD), encoding='utf-8') as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith('#')]
+        self.assertEqual(lines, ['applied\tPack\tPack/mod.ini: bad', 'applied\tPack/A\tPack/A: hint; Pack/A/exefs/p.pchtxt: n'])
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)
 

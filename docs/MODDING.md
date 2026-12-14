@@ -54,7 +54,7 @@ mods/
   My Mod/
     romfs/        data files, laid over the game's
     exefs/        code patches (.ips, .ips32, .pchtxt), hook sites (.sites), code mods (.dll)
-    mod.ini       optional: which parts are on
+    mod.ini       optional: which parts are on, and how its code patches are read
 ```
 
 - Any folder up to four levels below `mods/` that holds `romfs/` or `exefs/` is a mod. So `mods/<name>/`,
@@ -72,7 +72,9 @@ mods/
   exefs = off
   ```
   `on`/`off`, `1`/`0`, `true`/`false` and `yes`/`no` all work. A missing file or line means on. The title screen's
-  **DLC / Mods** menu and the launcher's **Mods** page write this file.
+  **DLC / Mods** menu and the launcher's **Mods** page write this file; they change only these two lines and keep the rest (such as
+  `patch_rules`, [4](#4-code-patches-ips-and-pchtxt)). When the launcher installs a new version of a mod, the player's two
+  switches stay and the new version's other lines replace the old ones.
 
 When a change takes effect:
 
@@ -118,8 +120,17 @@ Patches go in `exefs/`, as for an emulator.
     itself.
 
   Set up prints a note wherever one of these rules changes what a line does, and the game's log repeats it at each start.
-  `[mods] patch_rules = lenient` restores the rules of fefw-recomp and EmblemWeave (groups joined, lines before a block applied,
-  `offset_shift` always hex, the build ID of an `.ips` name ending at its last dot).
+- **A mod made for fefw-recomp or EmblemWeave:** put this line in the mod's `mod.ini` and its patches are read their way (groups
+  joined, lines before a block applied, `offset_shift` always hex, the build ID of an `.ips` name ending at its last dot, and a
+  record outside main leaves the mod out):
+  ```ini
+  patch_rules = lenient
+  ```
+  `emblemweave` and `fefw-recomp` mean the same; `eden` reads the mod as Eden even when the player set `[mods] patch_rules =
+  lenient` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
+  it. When Set up reads a mod the Eden way and finds lines Eden reads differently, its note suggests this line. Ship it in your
+  mod's folder; emulators ignore `mod.ini`. Patches are built into the game by Set up, so after adding or changing the line run
+  **Set up** again (the launcher asks for it, as for any changed patch).
 - **Code caves:** a patch may write into the padding after main's code or read-only data, up to the next 4 KiB page. Set up grows
   the segment so the new code is compiled in. Reach the cave with a `B` or `BL` from your patch: the translator finds code by the
   branches that lead to it. Two mods can't use the same padding.
@@ -385,7 +396,7 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[fs] mod_name_case` | `ignore` | Being tested. `exact` matches file names exactly, as Eden does (a wrongly cased folder then becomes a separate folder the game never opens) |
 | `[fs] dll_mods` | `true` | Load code mods |
 | `[fs] mod_status` | `true` | Write `ObeliskChamber_mods.json` for the launcher's Mods page |
-| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `lenient`: as fefw-recomp and EmblemWeave. Read by Set up |
+| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `lenient`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
 | `[mods] exefs_order` | `lower` | Being tested. Order of code patches: by name ignoring case. `eden`: by name bytes, as Eden. Read by Set up |
 | `[fefw] mod_menu` | `true` | The title screen's **DLC / Mods** menu |
 | `[gfx] mods_key` | `F8` | Key for the Mods window. Until a mod adds a panel, the key goes to the game and to mods that poll it |

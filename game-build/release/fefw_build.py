@@ -343,8 +343,9 @@ def check(game, variant):
     try:
         load_tune(game, quiet=True)
         bid = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['main_build_id']
-        found, left_out, _ = collect_exefs_patches(game, bid)
-        patch_stamp = exefs_patch_stamp(found, left_out, patch_rules(game))
+        rules_by_mod = {}
+        found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
+        patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod)
         sites_stamp = mod_sites_stamp(collect_mod_sites(game, bid))
     except Fail as e:
         return False, str(e)
@@ -540,6 +541,40 @@ def patch_rules(game):
     offset_shift always hex, any such record leaves the mod out)."""
     v = game_setting(game, 'mods', 'patch_rules', 'eden').lower()
     return 'lenient' if v == 'lenient' else 'eden'
+
+
+# The values a mod's mod.ini may give patch_rules: eden, or a name for the lenient reading (the readers it comes from)
+MOD_RULES = {'eden': 'eden', 'lenient': 'lenient', 'emblemweave': 'lenient', 'fefw-recomp': 'lenient', 'fefw_recomp': 'lenient'}
+
+
+def mod_ini_value(d, key):
+    """The value of `key` in the mod's mod.ini (lower case, comments after # or ; dropped), or None when the file or line is missing.
+    The last such line counts."""
+    out = None
+    try:
+        with open(os.path.join(d, 'mod.ini'), encoding='utf-8-sig', errors='replace') as f:
+            for line in f:
+                line = line.split('#')[0].split(';')[0]
+                if '=' not in line:
+                    continue
+                k, v = (x.strip().lower() for x in line.split('=', 1))
+                if k == key:
+                    out = v
+    except OSError:
+        pass
+    return out
+
+
+def mod_patch_rules(d, default):
+    """The patch rules of one mod: the line "patch_rules = eden | lenient" in its mod.ini (a mod made for EmblemWeave or fefw-recomp
+    says lenient; emblemweave and fefw-recomp are read as lenient too), else `default` ([mods] patch_rules). -> (rules, from mod.ini,
+    the value when it is not one of these)."""
+    v = mod_ini_value(d, 'patch_rules')
+    if v is None or v == '':
+        return default, False, None
+    if v in MOD_RULES:
+        return MOD_RULES[v], True, None
+    return default, False, v
 
 
 def bid_matches(text, build_id):
@@ -780,18 +815,8 @@ def parse_pchtxt(text, where, build_id, rules='lenient', notes=None):
 def mod_exefs_on(d):
     """The exefs switch of the mod's mod.ini (the game's mod menu writes it; runtime/src/services/common.cpp read_mod_state): a line
     "exefs = off" (or 0, false, no) leaves the mod's exefs patches out. A missing file or line means on."""
-    try:
-        with open(os.path.join(d, 'mod.ini'), encoding='utf-8', errors='replace') as f:
-            for line in f:
-                line = line.split('#')[0].split(';')[0]
-                if '=' not in line:
-                    continue
-                k, v = (x.strip().lower() for x in line.split('=', 1))
-                if k == 'exefs':
-                    return v not in ('off', '0', 'false', 'no')
-    except OSError:
-        pass
-    return True
+    v = mod_ini_value(d, 'exefs')
+    return v is None or v not in ('off', '0', 'false', 'no')
 
 
 def exefs_files(ex):
@@ -807,20 +832,30 @@ def exefs_files(ex):
     return out
 
 
-def collect_exefs_patches(game, build_id, notes=None):
+def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
     """The exefs patches of the installed mods for main: ([(mod name, file, [(memory offset, bytes)])] in the order they apply,
     {mod name: why it is left out}, [mod names with patch files but none for this main]). IPS files count when their name (up to
     its first dot) is main's build ID; pchtxt files when their @nsobid is. A mod with a patch file that cannot be read is left out
     whole (the others still apply): half of a mod's patches could leave the game in a state its author never tried. With
     [mods] patch_rules = eden (default), a record below offset 0x100 loses its bytes there, as on Eden (PatchNSO copies the header
-    back over them), with a note; with lenient it leaves the mod out. Notes go to `notes` (a list) when given."""
-    rules = patch_rules(game)
+    back over them), with a note; with lenient it leaves the mod out. A mod's mod.ini line "patch_rules = eden | lenient" sets the
+    rules for that mod alone (mod_patch_rules). Notes go to `notes` (a list) when given; each mod's rules go to `rules_by_mod` (a dict
+    of mod name -> eden / lenient) when given."""
+    default = patch_rules(game)
     found, left_out, unused = [], {}, []
     for name, d in find_mod_dirs(os.path.join(game, 'mods')):
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex) or not mod_exefs_on(d):
             continue
+        rules, from_ini, bad_value = mod_patch_rules(d, default)
+        if rules_by_mod is not None:
+            rules_by_mod[name] = rules
         mine, any_file = [], False
+        mod_notes, read_notes = [], 0     # read_notes: notes about pchtxt lines Eden reads differently from EmblemWeave
+        if bad_value is not None:
+            mod_notes.append('%s/mod.ini: patch_rules = %s is not eden or lenient, %s is used' % (name, bad_value, rules))
+        elif from_ini and rules != default:
+            mod_notes.append('%s/exefs: read with the %s rules (patch_rules in its mod.ini)' % (name, rules))
         try:
             for rel, p in exefs_files(ex):
                 f = os.path.basename(rel)
@@ -836,7 +871,9 @@ def collect_exefs_patches(game, build_id, notes=None):
                     recs = parse_ips(open(p, 'rb').read(), where)
                 elif ext == '.pchtxt':
                     any_file = True
-                    recs = parse_pchtxt(open(p, encoding='utf-8-sig', errors='replace').read(), where, build_id, rules, notes)
+                    before = len(mod_notes)
+                    recs = parse_pchtxt(open(p, encoding='utf-8-sig', errors='replace').read(), where, build_id, rules, mod_notes)
+                    read_notes += len(mod_notes) - before
                     if recs is None:
                         continue
                 else:
@@ -846,8 +883,7 @@ def collect_exefs_patches(game, build_id, notes=None):
                     if off < NSO_HEADER:
                         if rules != 'eden':
                             raise Fail('%s: offset 0x%x is inside the NSO header (patches start at 0x100)' % (where, off))
-                        if notes is not None:
-                            notes.append('%s: the bytes at 0x%x..0x%x are in the NSO header and are not written, as on Eden '
+                        mod_notes.append('%s: the bytes at 0x%x..0x%x are in the NSO header and are not written, as on Eden '
                                          '(patches start at 0x100)' % (where, off, min(off + len(b), NSO_HEADER)))
                         b = b[NSO_HEADER - off:]
                         off = NSO_HEADER
@@ -861,6 +897,14 @@ def collect_exefs_patches(game, build_id, notes=None):
         except OSError as e:
             left_out[name] = 'cannot read %s/exefs: %s' % (name, e)
             continue
+        finally:
+            # a mod read the Eden way whose lines Eden reads differently was most likely made for EmblemWeave or fefw-recomp: say how
+            # to read it their way (only when its mod.ini does not choose already)
+            if rules == 'eden' and not from_ini and read_notes:
+                mod_notes.append('%s: if this mod was made for EmblemWeave or fefw-recomp, add the line "patch_rules = lenient" to '
+                                 '%s/mod.ini and run Set up again' % (name, name))
+            if notes is not None:
+                notes.extend(mod_notes)
         if mine:
             found += mine
         elif any_file:
@@ -869,13 +913,17 @@ def collect_exefs_patches(game, build_id, notes=None):
 
 
 def exefs_patch_stamp(patches, left_out=None, rules=None):
-    """One hash over what the patches write, in order (a changed disabled block or comment does not build again), and the mods
-    left out with the reason, so fixing or removing one builds again."""
+    """One hash over what the patches write, in order (a changed disabled block or comment does not build again), the mods left
+    out with the reason, so fixing or removing one builds again, and the rules (one name, or {mod name: rules}), so changing
+    [mods] patch_rules or a mod's mod.ini patch_rules builds again."""
     if not patches and not left_out:
         return None
     h = hashlib.sha256()
-    if rules:
-        h.update(('patch_rules %s\0' % rules).encode())   # what apply_exefs_patches drops or cuts depends on the rules
+    if isinstance(rules, dict):          # what apply_exefs_patches drops or cuts depends on each mod's rules
+        for name in sorted({n for n, _, _ in patches} | set(left_out or {})):
+            h.update(('patch_rules %s\0%s\0' % (name, rules.get(name, 'lenient'))).encode())
+    elif rules:
+        h.update(('patch_rules %s\0' % rules).encode())
     for name, where, mem in patches:
         h.update(('%s\0' % where).encode())
         for off, b in mem:
@@ -976,7 +1024,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient', notes
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
-    the cave's code. -> ([mod names applied], {mod name: why it was left out})."""
+    the cave's code. `rules`: eden / lenient for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
+    is read lenient). -> ([mod names applied], {mod name: why it was left out})."""
     if not patches:
         return [], {}
     with open(main_path, 'rb') as f:
@@ -1000,7 +1049,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='lenient', notes
     applied, left_out, records = [], {}, 0
     img_end = nso_image_end(data, segs)
     for name, files in by_mod:
-        if rules == 'eden':              # [mods] patch_rules: records past main's image are dropped or cut, not a reason to leave the mod out
+        mod_rules = rules.get(name, 'lenient') if isinstance(rules, dict) else rules
+        if mod_rules == 'eden':          # [mods] patch_rules: records past main's image are dropped or cut, not a reason to leave the mod out
             files, clip_notes = eden_clip(files, img_end)
             for n in clip_notes:
                 progress('verify', 0, 1, 'Note: %s' % n)
@@ -1111,8 +1161,11 @@ def write_exefs_record(exefs, applied, left_out, unused, notes=()):
     main). The notes of an applied mod are Set up's notes about lines read as Eden reads them ([mods] patch_rules), joined by "; "."""
     dst = os.path.join(exefs, EXEFS_RECORD)
     by_mod = {}
-    for n in notes or ():
-        by_mod.setdefault(n.split('/exefs/', 1)[0], []).append(n)
+    names = sorted(set(applied) | set(left_out) | set(unused), key=len, reverse=True)
+    for n in notes or ():               # a note starts with its mod's name, then / or : (the longest name that fits: mods nest)
+        mod = next((m for m in names if n.startswith(m) and n[len(m):len(m) + 1] in ('/', ':')), None)
+        if mod is not None:
+            by_mod.setdefault(mod, []).append(n)
     rows = [('applied', n, '; '.join(by_mod.get(n, []))) for n in applied] + [('left out', n, left_out[n]) for n in sorted(left_out)] + \
            [('not used', n, '') for n in unused]
     if not rows:
@@ -1778,18 +1831,19 @@ def main():
         plain = os.path.join(build, 'exefs')
         write_exefs(a.exefs, plain)
         patch_notes = []
-        patches, left_out, unused = collect_exefs_patches(game, want['main_build_id'], patch_notes)
+        rules_by_mod = {}
+        patches, left_out, unused = collect_exefs_patches(game, want['main_build_id'], patch_notes, rules_by_mod)
         for n in patch_notes:
             progress('verify', 0, 1, 'Note: %s' % n)
         for name in sorted(left_out):
             progress('verify', 0, 1, 'Note: %s left out: %s' % (name, left_out[name]))
         mod_sites = collect_mod_sites(game, want['main_build_id'])
-        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites, patch_rules(game), patch_notes)
+        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites, rules_by_mod, patch_notes)
         left_out_all = dict(left_out, **refused)
         plain_ranges = write_plain_ranges(os.path.join(build, 'mod_patched.txt'), patches, applied)
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
         stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],
-                 'tools': tool_stamp(variant, exefs_patch_stamp(patches, left_out, patch_rules(game)), mod_sites_stamp(mod_sites))}
+                 'tools': tool_stamp(variant, exefs_patch_stamp(patches, left_out, rules_by_mod), mod_sites_stamp(mod_sites))}
         state_p = os.path.join(build, 'state.json')
         # another dump or another release (or no readable state): start over. Removing lift/ drops the modules' .lifted
         # markers too, so a changed lifter or main.sites lifts everything again, not only recompiles

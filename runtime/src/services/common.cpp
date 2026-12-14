@@ -479,12 +479,33 @@ std::vector<ModInfo> mods_list() {
     return out;
 }
 
+// Lines other than romfs and exefs (a mod's own "patch_rules = lenient", which Set up reads) are kept below the two, as they were;
+// the launcher's Mods page writes the file the same way (launcher/src-tauri/src/mods.rs mod_ini_with_parts).
 bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string* err) {
     const std::filesystem::path file = std::filesystem::u8path(dir) / "mod.ini";
+    std::vector<std::string> keep;
+    {
+        std::ifstream in(file);
+        std::string line;
+        while (in && std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (keep.empty() && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);
+            const size_t lead = line.find_first_not_of(" \t");
+            if (lead != std::string::npos && line.compare(lead, 16, "# Written by the") == 0) continue;
+            std::string k;
+            for (char ch : line) {
+                if (ch == '#' || ch == ';' || ch == '=') break;
+                if (!std::isspace(static_cast<unsigned char>(ch))) k += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if ((k == "romfs" || k == "exefs") && line.find('=') != std::string::npos && line.find('=') < line.find_first_of("#;")) continue;
+            keep.push_back(line);
+        }
+    }
     std::ofstream f(file, std::ios::trunc);
     f << "# Written by the game's mod menu. on = this part of the mod is used, off = it is left out.\n"
       << "romfs = " << (romfs_on ? "on" : "off") << "\n"
       << "exefs = " << (exefs_on ? "on" : "off") << "\n";
+    for (const std::string& l : keep) f << l << "\n";
     f.flush();
     if (!f) {
         if (err) *err = "cannot write " + u8str(file);

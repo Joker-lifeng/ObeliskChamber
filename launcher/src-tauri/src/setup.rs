@@ -344,14 +344,18 @@ fn lift_sites_file(p: &Paths) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// The mods' exefs files (names, sizes, times): part of the release package's check key, so installing, updating or removing a code
-/// mod while the launcher runs asks fefw_build.py --check again.
+/// The mods' exefs files and mod.ini files (names, sizes, times): part of the release package's check key, so installing, updating or
+/// removing a code mod, or changing its mod.ini (exefs on / off, patch_rules: Set up reads both), while the launcher runs asks
+/// fefw_build.py --check again.
 fn mods_exefs_stamp(p: &Paths) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     if let Ok(rd) = fs::read_dir(p.mods()) {
         let mut files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
         for d in rd.flatten() {
+            if let Ok(m) = fs::metadata(d.path().join("mod.ini")) {
+                files.push((d.path().join("mod.ini"), m.len(), m.modified().ok()));
+            }
             for f in fs::read_dir(d.path().join("exefs")).into_iter().flatten().flatten() {
                 if let Ok(m) = f.metadata() {
                     files.push((f.path(), m.len(), m.modified().ok()));
