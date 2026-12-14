@@ -545,7 +545,7 @@ std::shared_ptr<fs::RomfsExt> lay_mods(const std::vector<RomfsMod>& mods, std::v
 }
 
 // The name a mod has inside its title folder: "contents/<id>/X" and "<id>/X" give "X", others their own name. Eden sorts a title's
-// mod folders by that name, the DLC's and its parent's together (GetModificationLoadRoot layers the two folders into one).
+// mod folders by that name (load/<title id>/<name>).
 std::string mod_name_in_title(const std::string& name) {
     size_t from = 0;
     for (size_t at = 0; at <= name.size();) {
@@ -644,27 +644,26 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
         if (a.data_id != id) continue;
         auto img = std::make_shared<fs::RomfsImage>();
         std::string err;
-        // [fs] dlc_mods (off switch, default on): the DLC's RomFS gets the RomFS mods Eden gives it (mods_list(aoc_id): the game's mods
-        // and those under a folder named by this data id), with romfslite/ and romfs_ext/, in [fs] mod_priority order. Code mods'
-        // edit_file is not run on DLC files (as before; Eden has no code mods).
+        // [fs] dlc_mods (off switch, default on): the DLC's RomFS gets the RomFS mods in a folder named by its data id
+        // (mods/<data id>/<name>/, mods/contents/<data id>/<name>/), with romfslite/ and romfs_ext/, in [fs] mod_priority order, as
+        // on Eden: fsp-srv OpenDataStorageByDataId patches Data content with PatchManager{data id}, whose load root is load/<data id>/
+        // alone (the parent-application merge in GetModificationLoadRoot is for program indexes 1..255, not add-on content). The
+        // game's own mods are not laid over DLC files. Code mods' edit_file is not run on DLC files (Eden has no code mods).
         std::vector<std::string> overlays;
         fs::RomfsEdits edits;
         if (config_get_bool("fs", "dlc_mods", true)) {
             std::vector<RomfsMod> mods;
             for (const RomfsMod& m : installed_mods(id))
-                if (!m.romfs.empty() || !m.romfslite.empty() || !m.romfs_ext.empty()) mods.push_back(m);
-            // lay order (winner last): first = Eden's order reversed (by the name inside the title folder, bytes, the DLC's own mod
-            // before the parent's of the same name); last = by that name ignoring case
+                if (m.title == id && (!m.romfs.empty() || !m.romfslite.empty() || !m.romfs_ext.empty())) mods.push_back(m);
+            // lay order (winner last): first = by the name inside the title folder, bytes, reversed (Eden's order, first wins); last =
+            // by that name ignoring case
             const std::string prio = config_get_str("fs", "mod_priority", "first");
             std::stable_sort(mods.begin(), mods.end(), [&](const RomfsMod& x, const RomfsMod& y) {
-                const std::string a = mod_name_in_title(x.name), b = mod_name_in_title(y.name);
-                if (prio == "last") return _stricmp(a.c_str(), b.c_str()) < 0;
-                if (a != b) return a > b;
-                return (x.title == id) < (y.title == id);   // the DLC's own folder wins a tie: laid last
+                const std::string nx = mod_name_in_title(x.name), ny = mod_name_in_title(y.name);
+                return prio == "last" ? _stricmp(nx.c_str(), ny.c_str()) < 0 : nx > ny;
             });
             for (const RomfsMod& m : mods)
-                NXLOG_I("mods", "Add-on content %016llX: %s laid over it%s", static_cast<unsigned long long>(id), m.name.c_str(),
-                        m.title == id ? " (its own mod folder)" : "");
+                NXLOG_I("mods", "Add-on content %016llX: %s laid over it", static_cast<unsigned long long>(id), m.name.c_str());
             auto ext = lay_mods(mods, overlays);
             if (!ext->empty()) {
                 edits.removed = [ext](const std::string& path, bool is_dir) { return ext->removed(path, is_dir); };
@@ -672,7 +671,15 @@ std::shared_ptr<fs::RomfsImage> aoc_image(uint64_t id) {
                 edits.edit = [ext](const std::string& path, std::vector<uint8_t>& data) { return ext->patch(path, data); };
             }
         }
-        if (!img->build(a.romfs, &err, overlays, overlays.empty() && !edits.removed ? nullptr : &edits)) {
+        const bool modded = !overlays.empty() || edits.removed || edits.wants;
+        if (modded && !img->build(a.romfs, &err, overlays, &edits)) {   // a mod that cannot be laid: the DLC as dumped, not no DLC
+            NXLOG_W("mods", "Add-on content %016llX: its mods cannot be laid over it (%s): served without them",
+                    static_cast<unsigned long long>(id), err.c_str());
+            img = std::make_shared<fs::RomfsImage>();
+            overlays.clear();
+            err.clear();
+        }
+        if (!img->built() && !img->build(a.romfs, &err)) {
             NXLOG_E("fs", "Add-on content %016llX: folder '%s' cannot be served: %s", static_cast<unsigned long long>(id), a.romfs.c_str(),
                     err.c_str());
             return nullptr;

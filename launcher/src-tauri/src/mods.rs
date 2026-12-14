@@ -518,7 +518,8 @@ pub fn list(game_dir: &Path) -> Snapshot {
         // romfslite/ and romfs_ext/ are data parts too (common.cpp find_mods), switched with romfs in mod.ini
         let has_romfs = ["romfs", "romfslite", "romfs_ext"].iter().any(|p| f.dir.join(p).is_dir());
         let has_exefs = f.dir.join("exefs").is_dir();
-        let (patches, dlls, sites) = if has_exefs { exefs_counts(&f.dir.join("exefs")) } else { (0, 0, 0) };
+        // a DLC's mod: its exefs/ is not used (only the DLC's files are changed), so nothing of it is counted as code
+        let (patches, dlls, sites) = if has_exefs && !for_dlc { exefs_counts(&f.dir.join("exefs")) } else { (0, 0, 0) };
         let (mut files, mut bytes) = (0u64, 0u64);
         let mut paths = Vec::new();
         if has_romfs {
