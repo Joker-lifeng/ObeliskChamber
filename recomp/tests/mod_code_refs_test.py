@@ -88,6 +88,15 @@ def main():
               BASE + table + 4: MOVZ, BASE + table + 8: 0x3F800000, BASE + table + 12: RET, BASE + table + 16: NOP}
     got3 = program.mod_code_refs(FakeEnv(words3, [], plain, {}))
     assert got3 == [BASE + table + 16], [hex(a) for a in got3]
+    # a pointer slot the mod wrote counts wherever it points (here: the middle of an unpatched game function); a B from mod bytes
+    # into mod bytes is listed (so its jump tables get resolved); a B from mod bytes back into game code is left to discovery
+    mid_game = game_fn + 0x40
+    hook = 0x2100
+    words4 = {BASE + hook: 0x14000000 | (((branch_code + 0x10 - hook) >> 2) & 0x3FFFFFF), BASE + hook + 4: 0x14000000 | (((0x3000 - hook - 4) >> 2) & 0x3FFFFFF),
+              BASE + branch_code + 0x10: NOP}
+    relocs4 = [(0x20000, RELATIVE, mid_game)]
+    got4 = program.mod_code_refs(FakeEnv(words4, relocs4, plain + [(hook, hook + 8)], ends))
+    assert got4 == [BASE + mid_game, BASE + branch_code + 0x10], [hex(a) for a in got4]
     print('mod_code_refs_test: ok')
 
 

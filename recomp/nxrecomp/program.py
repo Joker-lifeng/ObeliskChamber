@@ -550,16 +550,17 @@ ADRP_ADD_WINDOW = 8                  # instructions after an ADRP searched for t
 
 
 def mod_code_refs(env):
-    """Entries into code that mods patched in (env.plain) that no branch reaches: the game or the mod takes the code's address
-    instead and calls it later through a register. Two ways that address gets made:
-      - a relocated pointer in the module (R_AARCH64_RELATIVE in DT_RELA, or DT_RELR with the value in place) whose target a mod
-        patched: a mod that points a virtual function or a callback at its own code edits the pointer in data;
-      - an ADR, or an ADRP and an ADD of the same register a few instructions later, in bytes a mod patched, whose target a mod
-        patched too.
-    funcs.analyse can't see either for an NSO whose MOD0 record is far from the start (Fortune's Weave's main: in rodata), since
-    it counts everything up to the MOD0 record as header and drops address-only starts there; lift discovery only follows branches.
-    Without these entries the code is never lifted and the call traps ("indirect call to an address that is not a known function").
-    Only targets inside mod-patched bytes count, so a build without exefs patches gets nothing here and lifts as before.
+    """Entries into code that mods patched in (env.plain) that funcs.analyse does not list. Mostly code reached without a branch: the
+    game or the mod takes the code's address and calls it later through a register. Taken:
+      - a relocated pointer (R_AARCH64_RELATIVE in DT_RELA, or DT_RELR with the value in place) whose target a mod patched, or whose
+        slot a mod wrote (a mod that points a virtual function or a callback somewhere edits the pointer in data): then any target in text;
+      - an ADR, or an ADRP and an ADD of the same register a few instructions later, in bytes a mod patched, whose target is
+        mod-patched bytes where code can start;
+      - a B or BL in mod-patched bytes to mod-patched bytes: discovery would find it anyway, but listed here its jump tables get resolved.
+    funcs.analyse can't see these for an NSO whose MOD0 record is far from the start (Fortune's Weave's main: in rodata), since
+    it counts everything up to the MOD0 record as header and drops heuristic starts there; lift discovery only follows branches.
+    Without these entries pointer-reached code is never lifted and the call traps ("indirect call to an address that is not a known
+    function"). A build without exefs patches gets nothing here and lifts as before.
     -> sorted guest addresses that are not function entries yet."""
     if not env.plain:
         return []
@@ -580,14 +581,25 @@ def mod_code_refs(env):
         if not env.holds_plain(t - 4, t) or (p & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000) or p & 0xFC000000 == 0x14000000 \
                 or p & 0xFFE0001F == 0xD4200000 or p & 0xFFFF0000 == 0:
             take(t)
+
+    def take_any(t):
+        if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known:
+            out.add(t)
     for off, info, addend in env.img.relocs():
         if (info & 0xffffffff) == 0x403:
-            take(env.base + addend)
+            slot = env.base + off if off < env.base else off
+            if env.holds_plain(slot, slot + 8):
+                take_any(env.base + addend)               # a pointer the mod wrote: wherever it points, even into a game function
+            else:
+                take(env.base + addend)
     for lo, hi in env.plain:
         a = max(lo & ~3, env.text_lo)
         while a < min(hi, env.text_hi):
             w = env.word(a)
-            if w & 0x1F000000 == 0x10000000:                  # ADR / ADRP
+            if w & 0x7C000000 == 0x14000000:                  # B / BL into mod code: listed now so its jump tables get resolved
+                imm = w & 0x3FFFFFF
+                take(a + 4 * (imm - (1 << 26) if imm & (1 << 25) else imm))
+            elif w & 0x1F000000 == 0x10000000:                # ADR / ADRP
                 imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)
                 if imm & (1 << 20):
                     imm -= 1 << 21
@@ -753,6 +765,15 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
+    # mod code that funcs.analyse can't list (mod_code_refs; nothing without exefs patches): listed before the jump tables are resolved,
+    # so a switch in it gets its table too, and lifted as discovery's found entries are (each ends at the next known entry)
+    seeds = mod_code_refs(env)
+    if seeds:
+        order = sorted(set(env.ends) | set(seeds))
+        for a in seeds:
+            i = bisect.bisect_right(order, a)
+            env.ends[a] = order[i] if i < len(order) else env.text_hi
+        log('mod code: %d entr%s from pointers, adr / adrp and branches in mod-patched bytes' % (len(seeds), 'y' if len(seeds) == 1 else 'ies'))
     env.starts = sorted(env.ends)
     env.load_eh()
     from . import jumptables
@@ -763,11 +784,6 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
-    # mod code reached only by its address (a pointer a mod edited, an ADR / ADRP + ADD in a patch): found entries from the start, so
-    # they end at the next known entry like discovery's (mod_code_refs; empty without exefs patches)
-    seeds = mod_code_refs(env)
-    if seeds:
-        log('mod code reached by address: %d entr%s (pointers and adr / adrp in mod-patched bytes)' % (len(seeds), 'y' if len(seeds) == 1 else 'ies'))
     all_funcs, total, bad = [], 0, 0
     pool = multiprocessing.Pool(jobs, _worker_init, (spec,)) if jobs > 1 else None
     if pool is None:
@@ -779,14 +795,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
         found, listed = set(seeds), set()
-        if seeds:
-            known |= found
-            order = sorted(known)
-            for a in seeds:
-                i = bisect.bisect_right(order, a)
-                env.ends[a] = order[i] if i < len(order) else env.text_hi
-            pending = sorted(set(pending) | found)
-        alien_of = {}                    # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
+        alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
