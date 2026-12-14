@@ -345,6 +345,11 @@ def check(game, variant):
         bid = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['main_build_id']
         rules_by_mod = {}
         found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
+        if module_patches(game):         # as main() adds them; the build IDs come from the NSOs the last Set up put in <game>/exefs
+            for mname, (mp, mleft, mrules) in collect_module_patches(game, os.path.join(game, 'exefs')).items():
+                found = found + mp
+                left_out = dict(left_out, **{'%s (%s)' % (n, mname): why for n, why in mleft.items()})
+                rules_by_mod.update(mrules)
         patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod, bss_patches(game))
         sites_stamp = mod_sites_stamp(collect_mod_sites(game, bid))
     except Fail as e:
@@ -531,6 +536,28 @@ def exefs_order(game):
     order), so a mod pack tested there gets the same bytes."""
     v = game_setting(game, 'mods', 'exefs_order', 'lower').lower()
     return 'eden' if v == 'eden' else 'lower'
+
+
+def module_patches(game):
+    """[mods] module_patches (off switch, default on): exefs patches for sdk, subsdk0..2 and rtld (matched by those NSOs' build IDs) are
+    applied as for main, as on Eden. Off: only main is patched, as before."""
+    return game_setting(game, 'mods', 'module_patches', 'true').lower() not in ('0', 'false', 'off', 'no')
+
+
+def unpack_nso(path):
+    """Rewrites the NSO at `path` with plain (uncompressed) segments when it has compressed ones, so patches can be written into it;
+    the lifter and the runtime read both."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if not int.from_bytes(data[12:16], 'little') & 7:
+        return
+    sys.path.insert(0, HERE)
+    from nso_unpack import unpack
+    data, _ = unpack(data)
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
 
 
 def bss_patches(game):
@@ -944,17 +971,52 @@ def exefs_patch_stamp(patches, left_out=None, rules=None, bss=True):
     return h.hexdigest()
 
 
-def site_addresses():
-    """main.sites: {module offset: kind} of every site but noinline (patch, inline, midhook, entryhook, dynimm, jtable)."""
+def site_addresses(module=0):
+    """main.sites: {module offset: kind} of every site but noinline (patch, inline, midhook, entryhook, dynimm, jtable) in the module
+    MODULES[module] (main by default: the list names guest addresses of every module, each at its own base)."""
     out = {}
     try:
         lines = open(os.path.join(RECOMP, *SITES.split('/')), encoding='utf-8').read().splitlines()
     except OSError:
         return out
+    base = MODULES[module][2]
+    top = min([m[2] for m in MODULES if m[2] > base], default=1 << 64)
     for line in lines:
         t = line.split('#', 1)[0].split()
         if len(t) >= 2 and t[0] != 'noinline':
-            out[int(t[1], 16) - MODULES[0][2]] = t[0]
+            a = int(t[1], 16)
+            if base <= a < top:
+                out[a - base] = t[0]
+    return out
+
+
+def module_build_id(path):
+    """The build ID in an NSO's header (0x40, 32 bytes, hex; the header is never compressed), or None when it can't be read."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(0x60)
+    except OSError:
+        return None
+    return head[0x40:0x60].hex() if len(head) == 0x60 and head[:4] == b'NSO0' else None
+
+
+def collect_module_patches(game, exefs, notes=None):
+    """The exefs patches of the installed mods for the modules other than main (sdk, subsdk0..2, rtld), as Eden applies them to every
+    module by its build ID (file_sys/patch_manager.cpp PatchExeFS / PatchNSO run for each NSO the title loads). `exefs`: the folder
+    holding those NSOs (their headers give the build IDs). -> {module name: (patches, left out, rules by mod)} for modules with any
+    patches or left-out mods; a mod's patch files for another module are not "unused" here (main's pass reports those)."""
+    out = {}
+    for name, nso, _, _, _ in MODULES[1:]:
+        bid = module_build_id(os.path.join(exefs, nso))
+        if not bid:
+            continue
+        rules = {}
+        mine = []
+        found, left, _ = collect_exefs_patches(game, bid, mine, rules)
+        if found or left:
+            out[name] = (found, left, rules)
+            if notes is not None:
+                notes.extend(mine)
     return out
 
 
@@ -1031,14 +1093,15 @@ def eden_clip(files, img_end):
     return out, notes
 
 
-def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None, bss=False):
+def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None, bss=False, module=0):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
     the cave's code. `rules`: eden / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
     is read recomp). `bss`: [mods] bss_patches, a record in .bss is applied for a mod read with the eden rules (the data segment grows
-    over it). -> ([mod names applied], {mod name: why it was left out})."""
+    over it). `module`: the index in MODULES of the NSO patched (its main.sites sites are checked). -> ([mod names applied], {mod name:
+    why it was left out})."""
     if not patches:
         return [], {}
     with open(main_path, 'rb') as f:
@@ -1048,7 +1111,7 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
         raise Fail('exefs/main has LZ4-compressed segments; exefs patches need the plain main Set up writes')
     segs = nso_segments(data)
     body = [bytearray(data[fo:fo + sz]) for fo, _, sz in segs]
-    sites = site_addresses()
+    sites = site_addresses(module)
     for where, kind, addr in mod_sites:
         sites.setdefault(addr - MODULES[0][2], '%s (%s)' % (kind, where))
     owner = {}                           # memory offset -> file, for bytes patched so far
@@ -1480,7 +1543,7 @@ class Runner:
         return rc, '\n'.join(tail)
 
 
-def write_plain_ranges(path, patches, applied):
+def write_plain_ranges(path, patches, applied, module='main'):
     """The bytes the applied mods patched in main, as merged word-aligned `lo hi` memory offsets (hex), for the lifter's --plain: the
     functions holding them are lifted without the flags and tregs optimizations (recomp/nxrecomp/program.py Env.plain), because
     hand-written mod code need not keep the AAPCS64 those assume (a stub reached by BL that takes x9..x11 or returns in w16, a loop
@@ -1497,14 +1560,16 @@ def write_plain_ranges(path, patches, applied):
             os.remove(path)
         return None
     with open(path, 'w') as f:
-        f.write('# bytes the installed mods patched in main (memory offsets): lifted without flags / tregs\n')
+        f.write('# bytes the installed mods patched in %s (memory offsets): lifted without flags / tregs\n' % module)
         f.writelines('%x %x\n' % (lo, hi) for lo, hi in merged)
     return path
 
 
 def lift(runner, exefs, gen, jobs, sites, plain_ranges=None):
-    """One lifter process per module (the lifter itself runs `jobs` worker processes); main with the site list `sites` and the ranges
-    the mods patched (`plain_ranges`, write_plain_ranges)."""
+    """One lifter process per module (the lifter itself runs `jobs` worker processes); main with the site list `sites`; each module
+    with the ranges the mods patched in it (`plain_ranges`: {module name: path} from write_plain_ranges, or main's path alone)."""
+    if not isinstance(plain_ranges, dict):
+        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
     for k, (name, nso, base, index, shards) in enumerate(MODULES):
         out = os.path.join(gen, name)
         marker = os.path.join(out, '.lifted')
@@ -1518,8 +1583,8 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None):
                 '--jobs', str(jobs), '--game', 'fefw', '--index', str(index)]
         if name == 'main':
             args += ['--sites', sites]
-            if plain_ranges:
-                args += ['--plain', plain_ranges]
+        if plain_ranges.get(name):
+            args += ['--plain', plain_ranges[name]]
         cmd = [sys.executable, '-I', os.path.abspath(__file__), '--lift-one', json.dumps(args)]
         rc, tail = runner.run(cmd, cwd=RECOMP)
         if rc != 0:
@@ -1872,10 +1937,30 @@ def main():
         mod_sites = collect_mod_sites(game, want['main_build_id'])
         applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites, rules_by_mod, patch_notes, bss_patches(game))
         left_out_all = dict(left_out, **refused)
-        plain_ranges = write_plain_ranges(os.path.join(build, 'mod_patched.txt'), patches, applied)
+        plain_ranges = {'main': write_plain_ranges(os.path.join(build, 'mod_patched.txt'), patches, applied)}
+        # the other modules' patches ([mods] module_patches): each NSO is unpacked, patched like main and lifted with its patched ranges
+        stamp_patches, stamp_left, stamp_rules = list(patches), dict(left_out), dict(rules_by_mod)
+        if module_patches(game):
+            for mname, (mp, mleft, mrules) in collect_module_patches(game, plain, patch_notes).items():
+                k = next(i for i, m in enumerate(MODULES) if m[0] == mname)
+                mpath = os.path.join(plain, MODULES[k][1])
+                mapplied, mrefused = [], {}
+                if mp:
+                    unpack_nso(mpath)
+                    mapplied, mrefused = apply_exefs_patches(mpath, mp, (), mrules, patch_notes, bss_patches(game), k)
+                for n, why in sorted(dict(mleft, **mrefused).items()):
+                    progress('verify', 0, 1, 'Note: %s left out of %s: %s' % (n, mname, why))
+                    patch_notes.append('%s: its %s patches are left out: %s' % (n, mname, why))
+                applied += [n for n in mapplied if n not in applied]
+                unused = [n for n in unused if n not in mapplied]
+                plain_ranges[mname] = write_plain_ranges(os.path.join(build, 'mod_patched_%s.txt' % mname), mp, mapplied, mname)
+                stamp_patches += mp
+                stamp_left.update({'%s (%s)' % (n, mname): why for n, why in mleft.items()})
+                stamp_rules.update(mrules)
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
         stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],
-                 'tools': tool_stamp(variant, exefs_patch_stamp(patches, left_out, rules_by_mod, bss_patches(game)), mod_sites_stamp(mod_sites))}
+                 'tools': tool_stamp(variant, exefs_patch_stamp(stamp_patches, stamp_left, stamp_rules, bss_patches(game)),
+                                     mod_sites_stamp(mod_sites))}
         state_p = os.path.join(build, 'state.json')
         # another dump or another release (or no readable state): start over. Removing lift/ drops the modules' .lifted
         # markers too, so a changed lifter or main.sites lifts everything again, not only recompiles
