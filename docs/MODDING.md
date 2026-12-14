@@ -104,20 +104,32 @@ When a change takes effect:
 
 Patches go in `exefs/`, as for an emulator.
 
-- **Only patches for `main` are used.** An `.ips` or `.ips32` file counts when its file name is main's build ID
-  (`DB93B0125F4850601D61C3EDDE012F8EB2ECFE77.ips`, optionally followed by zeros up to 64 digits). A `.pchtxt` counts when its
-  `@nsobid-` line matches. Patches for `sdk`, `subsdk*` or other game versions are skipped.
+- **Only patches for `main` are used.** An `.ips` or `.ips32` file counts when its file name, up to the first dot, is main's
+  build ID (`DB93B0125F4850601D61C3EDDE012F8EB2ECFE77.ips`, optionally followed by zeros up to 64 digits; `<id>.v2.ips` counts
+  too). A `.pchtxt` counts when its last `@nsobid-` line matches. Patches for `sdk`, `subsdk*` or other game versions are skipped.
 - **Offsets:** IPS offsets count from the start of the NSO file, so the code starts at `0x100`. pchtxt addresses are read the
   same way: a pchtxt written in memory offsets needs `@flag offset_shift 0x100`.
-- **pchtxt syntax** (IPSwitch): `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks, `@stop`,
-  `@little-endian` / `@big-endian` (accepted, but bytes are written as typed, as on Eden), values as quoted strings or hex. Lines before the first `@enabled` / `@disabled` apply.
+- **pchtxt syntax** (IPSwitch), read as Eden reads it: `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks,
+  `@stop`, `@little-endian` / `@big-endian` (accepted, but bytes are written as typed), values as `"strings"`, `'strings'` or hex.
+  - `@flag offset_shift` is a C number: `0x100` is hex, `100` is decimal, `0100` octal. Write the `0x`.
+  - A value written in spaced groups (`1F 20 03 D5`) writes only its last group, as on Eden. Write bytes without spaces.
+  - Lines before the first `@enabled` / `@disabled` are not applied.
+  - A lone `/` or a `#` starts a comment; in strings `\n`, `\t` and the like are control codes and any other escaped character is
+    itself.
+
+  Set up prints a note wherever one of these rules changes what a line does. `[mods] patch_rules = lenient` restores the
+  rules of fefw-recomp and EmblemWeave (groups joined, lines before a block applied, `offset_shift` always hex).
 - **Code caves:** a patch may write into the padding after main's code or read-only data, up to the next 4 KiB page. Set up grows
   the segment so the new code is compiled in. Reach the cave with a `B` or `BL` from your patch: the translator finds code by the
   branches that lead to it. Two mods can't use the same padding.
 
+Bytes a patch writes below offset `0x100` are not written, a pchtxt record past the end of main (its data and zeroed memory,
+to the page) is skipped, a record running over that end is cut, and an `.ips` file with a record past the end is not applied,
+all as on Eden and with a note.
+
 A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
 - touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/main.sites`, or one another mod adds),
-- writes outside main's code, read-only data, data or cave padding, or below offset `0x100`,
+- writes inside main but outside its code, read-only data, data or cave padding (for example into its zeroed memory),
 - writes cave padding another mod already wrote,
 - or can't be read or parsed.
 
@@ -371,6 +383,7 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[fs] mod_name_case` | `ignore` | Being tested. `exact` matches file names exactly, as Eden does (a wrongly cased folder then becomes a separate folder the game never opens) |
 | `[fs] dll_mods` | `true` | Load code mods |
 | `[fs] mod_status` | `true` | Write `ObeliskChamber_mods.json` for the launcher's Mods page |
+| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `lenient`: as fefw-recomp and EmblemWeave. Read by Set up |
 | `[mods] exefs_order` | `lower` | Being tested. Order of code patches: by name ignoring case. `eden`: by name bytes, as Eden. Read by Set up |
 | `[fefw] mod_menu` | `true` | The title screen's **DLC / Mods** menu |
 | `[gfx] mods_key` | `F8` | Key for the Mods window. Until a mod adds a panel, the key goes to the game and to mods that poll it |

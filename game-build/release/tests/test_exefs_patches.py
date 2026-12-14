@@ -354,6 +354,102 @@ class PlainRanges(unittest.TestCase):
         shutil.rmtree(d)
 
 
+class EdenRules(Base):
+    """[mods] patch_rules = eden (the default for Set up): pchtxt read as Eden's IPSwitchCompiler and records outside main handled as
+    Eden's PatchIPS / PatchNSO handle them (src/core/file_sys/ips_layer.cpp, patch_manager.cpp; rules only)."""
+    def parse(self, text, notes=None):
+        return fb.parse_pchtxt(text, 'm/exefs/p.pchtxt', BID, 'eden', notes)
+
+    def test_offset_shift_is_a_c_number(self):
+        n = []
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift 100\n@enabled\n00001000 01\n' % BID, n), [(0x1000 + 100, b'\x01')])
+        self.assertTrue(any('read as 100' in x for x in n))
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift 0x100\n@enabled\n00001000 01\n' % BID), [(0x1100, b'\x01')])
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift 0100\n@enabled\n00001000 01\n' % BID), [(0x1000 + 0o100, b'\x01')])
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift -0x100\n@enabled\n00001000 01\n' % BID), [(0xF00, b'\x01')])
+
+    def test_spaced_value_writes_its_last_group(self):
+        n = []
+        self.assertEqual(self.parse('@nsobid-%s\n@enabled\n00001000 1F 20 03 D5\n00002000 1F2003D5\n' % BID, n),
+                         [(0x1000, b'\xD5'), (0x2000, bytes.fromhex('1F2003D5'))])
+        self.assertTrue(any('last group' in x for x in n))
+
+    def test_lines_before_any_block_are_not_applied(self):
+        n = []
+        self.assertEqual(self.parse('@nsobid-%s\n00001000 00\n@disabled\n00002000 11\n@enabled\n00003000 22\n' % BID, n),
+                         [(0x3000, b'\x22')])
+        self.assertTrue(any('before the first @enabled' in x for x in n))
+
+    def test_strings_comments_and_escapes(self):
+        recs = self.parse('@nsobid-%s\n@enabled\n00001000 \'a\\x41\\e\' / tail\n00002000 "x#y/z" # c\n00003000 01 // c\n' % BID)
+        self.assertEqual(recs, [(0x1000, b'ax41\x1b'), (0x2000, b'x#y/z'), (0x3000, b'\x01')])
+
+    def test_last_nsobid_counts(self):
+        self.assertEqual(self.parse('@nsobid-%s\n@nsobid-%s\n@enabled\n1000 01\n' % ('cd' * 20, BID)), [(0x1000, b'\x01')])
+        self.assertIsNone(self.parse('@nsobid-%s\n@nsobid-%s\n@enabled\n1000 01\n' % (BID, 'cd' * 20)))
+
+    def test_title_lines_are_still_passed_over(self):
+        recs = self.parse('@nsobid-%s\n@enabled\nAdd 60 FPS\n00001000 1F2003D5\n' % BID)
+        self.assertEqual(recs, [(0x1000, bytes.fromhex('1F2003D5'))])
+
+    def test_record_past_the_image_is_skipped_or_drops_its_ips_file(self):
+        # image end = data end 0x3080 + bss 0x40, to the page = 0x4000
+        applied, left, segs = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')]),
+                                          ('m', 'm/exefs/y.pchtxt', [(0x14, b'\x66'), (0x5000, b'\x00')])], rules='eden')
+        self.assertEqual((applied, left), (['m'], {}))
+        self.assertEqual(segs[0][1][0x10], 0x11)          # the IPS file is dropped whole
+        self.assertEqual(segs[0][1][0x14], 0x66)          # the pchtxt record before it still applies
+        self.assertTrue(any('whole file is not applied' in x for x in self.notes))
+
+    def test_lenient_still_leaves_the_mod_out(self):
+        applied, left, _ = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')])], rules='lenient')
+        self.assertEqual((applied, list(left)), ([], ['m']))
+
+    def apply(self, patches, mod_sites=(), rules='lenient'):
+        applied, left = fb.apply_exefs_patches(self.main, patches, mod_sites, rules)
+        with open(self.main, 'rb') as f:
+            return applied, left, read_nso(f.read())
+
+
+class EdenCollect(unittest.TestCase):
+    def setUp(self):
+        self.game = tempfile.mkdtemp()
+        self.env = os.environ.pop('NXRT_MODS_PATCH_RULES', None)
+
+    def tearDown(self):
+        shutil.rmtree(self.game, ignore_errors=True)
+        os.environ.pop('NXRT_MODS_PATCH_RULES', None)
+        if self.env is not None:
+            os.environ['NXRT_MODS_PATCH_RULES'] = self.env
+
+    def mod(self, name, fname, data):
+        d = os.path.join(self.game, 'mods', name, 'exefs')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, fname), 'wb') as f:
+            f.write(data)
+
+    def test_ips_name_ends_at_the_first_dot(self):
+        self.mod('a', BID + '.v2.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual((found, left), ([('a', 'a/exefs/%s.v2.ips' % BID, [(0x10, b'\xAA')])], {}))
+
+    def test_header_bytes_are_dropped_with_a_note(self):
+        self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')     # 0xFE..0x102
+        notes = []
+        found, left, _ = fb.collect_exefs_patches(self.game, BID, notes)
+        self.assertEqual((found, left), ([('a', 'a/exefs/%s.ips' % BID, [(0x0, b'\x03\x04')])], {}))
+        self.assertTrue(notes)
+
+    def test_lenient_from_the_environment(self):
+        os.environ['NXRT_MODS_PATCH_RULES'] = 'lenient'
+        self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
+        self.mod('b', 'p.pchtxt', ('@nsobid-%s\n1000 01\n' % BID).encode())
+        found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual(list(left), ['a'])
+        self.assertEqual(found, [('b', 'b/exefs/p.pchtxt', [(0x1000 - 0x100, b'\x01')])])
+        self.assertNotEqual(fb.exefs_patch_stamp(found, left, 'lenient'), fb.exefs_patch_stamp(found, left, 'eden'))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)
 
