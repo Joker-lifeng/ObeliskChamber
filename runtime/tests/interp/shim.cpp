@@ -5,7 +5,7 @@
 
 #include <cstddef>
 
-// A group left out of this build (build.sh GROUPS=...) decodes nothing; the group's own file overrides these.
+// A group left out of this build (build.sh NXI_GROUPS=...) decodes nothing; the group's own file overrides these.
 namespace nxi {
 #define NXI_WEAK(g) __attribute__((weak)) bool exec_##g(Ctx*, uint32_t, uint64_t, Step&) { return false; }
 NXI_WEAK(int) NXI_WEAK(ldst) NXI_WEAK(fp) NXI_WEAK(simd_a) NXI_WEAK(simd_b)

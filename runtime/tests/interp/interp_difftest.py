@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(ROOT, 'recomp', 'oracle', 'difftest'))
 sys.path.insert(0, os.path.join(ROOT, 'recomp'))
 from common import (REGION, REGION_SIZE, CODE, WIN_LO, WIN_HI, SPECIAL, initial_state, fp_special_v, make_uc, md,  # noqa: E402
                     pattern, is_mem)
-from difftest import fp_mode, reg_index, exclusive_sequences, SPECIAL_STEP  # noqa: E402
+from difftest import fp_mode, reg_index, exclusive_sequences, smaxmin_fields, spec_smaxmin, SPECIAL_STEP  # noqa: E402
 
 M64 = (1 << 64) - 1
 CONTROL = ('b', 'bl', 'br', 'blr', 'ret')   # leave the instruction: the run loop handles them (test_run_loop)
@@ -96,6 +96,9 @@ class Ref:
             uc.emu_start(CODE, CODE + 4 * len(words), count=len(words))
         except UcError as e:
             return None, str(e)
+        fields = smaxmin_fields(words[0]) if len(words) == 1 else None
+        if fields:     # Unicorn 2.1.4 runs sub-64-bit LDSMAX / LDSMIN unsigned (recomp/docs/GAPS.md): the architectural result
+            spec_smaxmin(uc, A, xr, window, x, fields)
         st = {'x': [uc.reg_read(r) for r in xr] + [uc.reg_read(A.UC_ARM64_REG_SP)],
               'v': [uc.reg_read(r).to_bytes(16, 'little') for r in vr],
               'nzcv': (uc.reg_read(A.UC_ARM64_REG_NZCV) >> 28) & 0xf,

@@ -16,12 +16,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## game-build/release
 
-- `fefw_build.py` (2442) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `fefw_build.py` (2497) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
 - `object_cache_test.py` (84) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
 
-- `test_exefs_patches.py` (1032) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
+- `test_exefs_patches.py` (1139) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
 
 ## game-build/scripts
 
@@ -148,7 +148,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `cpu_info.h` (58) The host processor for the F1 menu's Debug page and the log: what it is (read once) and how busy the game keeps it (sampled).
 - `cpu_limit.h` (19) "Potato mode" for performance tests (M5, Road to 0.4.0): [sched] cpu_limit = N holds the whole process to N physical cores, so a fast PC runs the game the way a small one would.
 - `diag.h` (145) Diagnostics: crash report ("HOST EXCEPTION"), thread registry, recent-file ring, freeze watchdog.
-- `dispatch.h` (64) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
+- `dispatch.h` (67) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
 - `extras.h` (229) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
@@ -216,12 +216,22 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `abi_glue.cpp` (100) The runtime-provided half of the generated-code ABI (recomp/include/nxrecomp/ctx.h, ABI version 2, section "runtime-provided"): call_indirect, host_import, guest_trap, guest_uni...
 - `boot_gpu.cpp` (18) [boot] gpu_thread: the wait every graphics entry point takes first (nxrt/boot_gpu.h).
 - `build_info.cpp` (16)
-- `dispatch.cpp` (432) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
+- `dispatch.cpp` (435) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
 - `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
 - `pgo.cpp` (32) Profile-guided builds (docs/PGO.md). See nxrt/pgo.h.
 - `runtime.cpp` (144)
 - `switch2.cpp` (276) Switch 2 platform pieces that replace guest SDK code (game::Platform::Switch2 only).
+
+## runtime/src/core/interp
+
+- `interp.cpp` (129) Guest interpreter: the run loop, instruction groups, branches and system instructions (interp.h).
+- `interp.h` (75) Guest interpreter: runs AArch64 code that Set up did not lift ([mods] interp_fallback).
+- `interp_fp.cpp` (169) Guest interpreter group "fp" (interp.h): scalar floating point, FP <-> integer and FP <-> fixed point (bit 30 = 0, bits 28..24 = 11110 or 11111).
+- `interp_int.cpp` (261) Guest interpreter group "int" (interp.h): A64 data processing, immediate (op0 = 100x) and register (op0 = x101), ARMv8.0 as the Cortex-A57 has it (CRC32 included;
+- `interp_ldst.cpp` (376) Guest interpreter group "ldst" (interp.h): every load and store (op0 = x1x0).
+- `interp_simd_a.cpp` (466) Guest interpreter group "simd_a" (interp.h): Advanced SIMD vector forms with bits 28..24 = 01110 (three same, three different, two-register misc, across lanes, copy, permute, ex...
+- `interp_simd_b.cpp` (444) Guest interpreter group "simd_b" (interp.h): AdvSIMD vector forms with bits 28..24 = 01111 (modified immediate, shift by immediate, by element), every AdvSIMD scalar form (bit 3...
 
 ## runtime/src/diag
 
