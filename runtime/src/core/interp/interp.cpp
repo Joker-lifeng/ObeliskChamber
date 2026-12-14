@@ -46,9 +46,9 @@ bool exec_branch_sys(Ctx* c, uint32_t w, uint64_t pc, Step& s) {
         if (bits(w, 20, 10) != 0x7c0 || bits(w, 4, 0) != 0) return false;
         const unsigned opc = bits(w, 24, 21);
         const uint64_t t = xr(c, bits(w, 9, 5));
-        if (opc == 0) { s.flow = Flow::Jump; s.target = t; return true; }
+        if (opc == 0) { s.flow = Flow::Jump; s.target = t; s.indirect = true; return true; }
         if (opc == 1) { c->x[30] = pc + 4; s.flow = Flow::Call; s.target = t; return true; }
-        if (opc == 2) { s.flow = Flow::Ret; s.target = t; return true; }
+        if (opc == 2) { s.flow = Flow::Ret; s.target = t; s.indirect = true; return true; }
         return false;
     }
     if (w == 0xd503205f || w == 0xd503203f) {                    // wfe / yield
@@ -95,34 +95,44 @@ bool step(Ctx* c, uint32_t w, uint64_t pc, Step& s) {
     return false;                                                            // reserved, unallocated, SVE / SME
 }
 
+thread_local uint64_t t_pc = 0;
+
 void run(Ctx* c, uint64_t addr, const Host& h) {
-    if (h.entered) h.entered(addr);
     const uint64_t ret_to = c->x[30];
+    if (addr == ret_to) return;               // `br x30` handed to the dispatcher as a jump: a return, nothing to run
+    if (h.entered) h.entered(addr);
+    const uint64_t entry_sp = c->x[31];
+    const uint64_t outer_pc = t_pc;
+    struct Restore { uint64_t v; ~Restore() { t_pc = v; } } restore{outer_pc};
     uint64_t pc = addr;
     for (;;) {
+        t_pc = pc;
         if ((pc & 3) || !h.readable(pc)) { h.fail("interpreter: guest code outside the loaded modules", pc, 0); return; }
         uint32_t w;
         std::memcpy(&w, reinterpret_cast<const void*>(static_cast<uintptr_t>(pc)), 4);
         Step s;
         if (!step(c, w, pc, s)) { h.fail("interpreter: an instruction it does not run", pc, w); return; }
-        switch (s.flow) {
-        case Flow::Next:
+        if (s.flow == Flow::Next) {
             pc += 4;
-            break;
-        case Flow::Call:                      // x30 = pc + 4 is set; the callee returns here (a host call)
+            continue;
+        }
+        if (s.flow == Flow::Call) {           // x30 = pc + 4 is set; the callee returns here (a host call)
             h.call(c, s.target);
             pc += 4;
-            break;
-        case Flow::Jump:
-        case Flow::Ret:
-            if (s.target == ret_to) return;   // back to whoever called this code
-            if (h.known(s.target)) {          // a tail call into lifted code: it returns to ret_to itself
-                h.call(c, s.target);
-                return;
-            }
-            pc = s.target;                    // more guest code that is not lifted (a return point, a routine of a table)
-            break;
+            continue;
         }
+        uint64_t t = s.target;                // Jump / Ret
+        bool indirect = s.indirect;
+        for (;;) {
+            if (indirect && (t == ret_to || c->x[31] > entry_sp)) return;   // back to whoever called this code
+            if (!h.known(t)) break;           // more guest code that is not lifted
+            const uint64_t lr = c->x[30];
+            h.call(c, t);                     // lifted code: it returns (a host return) to lr
+            if (lr == ret_to) return;         // a tail call
+            t = lr;                           // a call made by hand: go on where it returned, as a RET to lr
+            indirect = true;
+        }
+        pc = t;
     }
 }
 

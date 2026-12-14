@@ -426,9 +426,13 @@ void dispatch_call(::Ctx* c, uint64_t addr) {
     }
     // [mods] interp_fallback: guest code inside a module that Set up did not lift (mod code reached in a way it could not predict)
     // runs in the guest interpreter instead of stopping the game (core/interp_glue.cpp)
-    if (interp_fallback(c, addr)) return;
+    // The bad call is recorded first: if the interpreted code fails, the crash report still describes the call that led there.
     t_bad_call_addr = addr;
     t_bad_call = true;
+    if (interp_fallback(c, addr)) {
+        t_bad_call = false;
+        return;
+    }
     trap("indirect call to an address that is not a known function", addr);
 }
 

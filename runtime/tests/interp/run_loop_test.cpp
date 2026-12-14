@@ -77,6 +77,14 @@ int main() {
     // 6. ret through another register into a return point (ret x13)
     put(0x200, {adr(13, 12), 0xd65f01a0 /* ret x13 */, NOP, addi(7), RETI});
 
+    // 7. a call made by hand into a lifted function: adr x30, back; b K ... back: add #3; then the real return
+    put(0x240, {0xaa1e03e9 /* mov x9, x30 */, adr(30, 8), b_(B + 0x248, g_known, false), addi(3), 0xaa0903fe /* mov x30, x9 */, RETI});
+    // 8. entered inside a function after its prologue (a lifted function's computed jump): its epilogue pops the frame and returns
+    //    to the original caller, whose address is not the stale x30 the interpreter was entered with
+    put(0x280, {addi(4), 0xa8c17bfd /* ldp x29, x30, [sp], #16 */, RETI});
+    // 9. a direct b to the address in x30 at entry is a jump, not a return
+    put(0x2c0, {addi(1), RETI});
+
     Ctx c{};
     auto go = [&](uint64_t off, uint64_t x0, uint64_t x2 = 0) { c = Ctx{}; c.x[0] = x0; c.x[2] = x2; c.x[30] = RET; c.x[31] = B + 0xf00; nxi::run(&c, B + off, g_host); return c.x[0]; };
     check("hand-made call: routine then return point", go(0x00, 0), 101);
@@ -89,6 +97,27 @@ int main() {
     check("table of routines, row 2", go(0x140, 0, 2), 30);
     check("ret x13 to a return point", go(0x200, 0), 7);
     check("x30 kept", c.x[30], RET);
+    check("hand-made call into a lifted function, then its return point", go(0x240, 0), 1003);
+    check("  x30 back", c.x[30], RET);
+    {   // 8: the guest frame below SP holds {x29, x30 = the real caller}; entered with x30 = a stale return address of an earlier BL
+        c = Ctx{}; c.x[31] = B + 0xf00; c.x[30] = B + 0x2c0;
+        const uint64_t frame[2] = {0, 0xcafe0000};
+        std::memcpy(g_mem + 0xf00, frame, 16);
+        nxi::run(&c, B + 0x280, g_host);
+        check("entered mid-function: epilogue returns past the entry frame", c.x[0], 4);
+        check("  x30 is the real caller", c.x[30], 0xcafe0000);
+    }
+    {   // 9: b to ret_to does not return: entered with x30 = B + 0x2c0, code at 0x300 is `b 0x2c0`; 0x2c0 adds 1 and returns to it
+        put(0x300, {b_(B + 0x300, B + 0x2c0, false)});
+        c = Ctx{}; c.x[31] = B + 0xf00; c.x[30] = B + 0x2c0;
+        nxi::run(&c, B + 0x300, g_host);
+        check("b to the entry x30 runs that code", c.x[0], 1);
+    }
+    {   // 10: br x30 handed over as a jump: nothing runs
+        c = Ctx{}; c.x[30] = B + 0x2c0;
+        nxi::run(&c, B + 0x2c0, g_host);
+        check("entered at x30: a return", c.x[0], 0);
+    }
     std::printf(g_failures ? "%d FAILED\n" : "all passed\n", g_failures);
     return g_failures ? 1 : 0;
 }

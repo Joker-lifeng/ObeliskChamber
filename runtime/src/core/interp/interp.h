@@ -27,7 +27,11 @@ enum class Flow : uint8_t {
 struct Step {
     Flow flow = Flow::Next;
     uint64_t target = 0;
+    bool indirect = false;    // BR / RET (through a register): the only transfers that can return to the caller
 };
+
+// The guest instruction this thread's innermost run() is at (0 outside the interpreter), for crash reports.
+extern thread_local uint64_t t_pc;
 
 // The host's services: the runtime's (interp_glue.cpp) or the test harness's.
 struct Host {
@@ -56,9 +60,13 @@ bool exec_simd_b(Ctx* c, uint32_t w, uint64_t pc, Step& s);       // interp_simd
 // One instruction. False when no group decodes the word (an instruction the interpreter lacks, or not an instruction).
 bool step(Ctx* c, uint32_t w, uint64_t pc, Step& s);
 
-// Runs guest code from `addr` as a function called with the current x30: returns when the code returns to that x30 (RET or BR to
-// it), or after it tail-calls a lifted function (B / BR to a known address, which returns there itself). A call (BL / BLR) is a
-// host call through h.call, so a callee that is not lifted comes back here, one host frame per guest frame.
+// Runs guest code from `addr` as a function called with the current x30 (ret_to). Returns when the code
+//   - returns: BR / RET to ret_to, or BR / RET with SP above its value at entry (the code was entered inside a function, through a
+//     lifted function's computed jump, and has now left that function's frame: the host frames below return for it);
+//   - tail-calls a lifted function: B / BR to a known address while x30 is still ret_to (the callee returns there itself).
+// A jump to a known address with another x30 is a call made by hand (`adr x30, back; b f`): f runs as a host call, then the
+// interpreter goes on at that x30. A call (BL / BLR) is a host call through h.call, so a callee that is not lifted comes back
+// here, one host frame per guest frame. `addr` equal to x30 is a return handed over as a jump (`br x30`): nothing runs.
 void run(Ctx* c, uint64_t addr, const Host& h);
 
 // ---- shared decoding helpers -------------------------------------------------------------------------------------------------
