@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""program.mod_code_refs: mod code that only a pointer or an ADR / ADRP + ADD reaches becomes a lift entry, and nothing changes
+without exefs patches. Made-up words only (no game data). Run: python recomp/tests/mod_code_refs_test.py"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from nxrecomp import program  # noqa: E402
+
+BASE = 0x7100000000
+TEXT = 0x10000                        # module offsets: text [0, TEXT)
+RELATIVE = 0x403
+
+
+def adr(pc, t, rd=0):
+    imm = (t - pc) & 0x1FFFFF
+    return 0x10000000 | ((imm & 3) << 29) | ((imm >> 2) << 5) | rd
+
+
+def adrp(pc, t, rd=0):
+    imm = (((t & ~0xFFF) - (pc & ~0xFFF)) >> 12) & 0x1FFFFF
+    return 0x90000000 | ((imm & 3) << 29) | ((imm >> 2) << 5) | rd
+
+
+def add_imm(rd, rn, imm12):
+    return 0x91000000 | (imm12 << 10) | (rn << 5) | rd
+
+
+class Img:
+    def __init__(self, words, relocs):
+        self.words, self._relocs = words, relocs
+
+    def relocs(self):
+        return self._relocs
+
+    def word(self, addr):
+        return self.words.get(addr, 0)
+
+
+class FakeEnv:
+    holds_plain = program.Env.holds_plain
+
+    def __init__(self, words, relocs, plain, ends):
+        self.img = Img(words, relocs)
+        self.base, self.text_lo, self.text_hi = BASE, BASE, BASE + TEXT
+        self.plain = sorted((BASE + lo, BASE + hi) for lo, hi in plain)
+        self.ends = {BASE + a: BASE + b for a, b in ends.items()}
+
+    def word(self, addr):
+        return self.img.word(addr)
+
+
+def main():
+    game_fn, game_end = 0x1000, 0x1100              # a game function; mod code goes in the padding after it
+    ptr_code, adr_code, adrp_code, branch_code = 0x1100, 0x1120, 0x1140, 0x1160
+    stub = 0x2000                                     # mod stub that makes addresses (in a patched range)
+    words = {BASE + stub: adr(BASE + stub, BASE + adr_code, 1),
+             BASE + stub + 4: adrp(BASE + stub + 4, BASE + adrp_code, 2),
+             BASE + stub + 8: 0xD503201F,             # nop between the pair
+             BASE + stub + 12: add_imm(2, 2, adrp_code & 0xFFF)}
+    relocs = [(0x20000, RELATIVE, ptr_code),          # an edited pointer in data -> mod code
+              (0x20008, RELATIVE, game_fn),           # a pointer to a function that is already an entry
+              (0x20010, RELATIVE, 0x3000),            # a pointer into game code no mod touched
+              (0x20018, RELATIVE, 0x30000)]           # a pointer outside text
+    plain = [(0x1100, 0x1180), (stub, stub + 16), (0x20000, 0x20008)]
+    ends = {game_fn: game_end, stub: stub + 16, branch_code: 0x1180}   # branch_code: discovery already lists it
+    got = program.mod_code_refs(FakeEnv(words, relocs, plain, ends))
+    assert got == [BASE + ptr_code, BASE + adr_code, BASE + adrp_code], [hex(a) for a in got]
+
+    # no exefs patches: nothing, whatever the pointers say
+    assert program.mod_code_refs(FakeEnv(words, relocs, [], ends)) == []
+
+    # a pointer into game code the mod did not patch is left to funcs.analyse
+    only = [(0x20010, RELATIVE, 0x3000)]
+    assert program.mod_code_refs(FakeEnv({}, only, plain, ends)) == []
+
+    # an ADRP whose register is set again by another ADRP before any ADD does not pair with a later ADD
+    words2 = {BASE + stub: adrp(BASE + stub, BASE + adrp_code, 3),
+              BASE + stub + 4: adrp(BASE + stub + 4, BASE + 0x5000, 3),
+              BASE + stub + 8: add_imm(3, 3, adrp_code & 0xFFF)}
+    got2 = program.mod_code_refs(FakeEnv(words2, [], plain, ends))
+    assert BASE + adrp_code not in got2, [hex(a) for a in got2]
+    print('mod_code_refs_test: ok')
+
+
+if __name__ == '__main__':
+    main()

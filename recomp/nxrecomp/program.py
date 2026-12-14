@@ -545,6 +545,62 @@ def lift_function(env, entry):
     return text, len(lines), bad, [(lp, entry) for lp in pads]
 
 
+# ---------------------------------------------------------------------------------------------------- mod code reached by address
+ADRP_ADD_WINDOW = 8                  # instructions after an ADRP searched for the ADD that completes the address
+
+
+def mod_code_refs(env):
+    """Entries into code that mods patched in (env.plain) that no branch reaches: the game or the mod takes the code's address
+    instead and calls it later through a register. Two ways that address gets made:
+      - a relocated pointer in the module (R_AARCH64_RELATIVE in DT_RELA, or DT_RELR with the value in place) whose target a mod
+        patched: a mod that points a virtual function or a callback at its own code edits the pointer in data;
+      - an ADR, or an ADRP and an ADD of the same register a few instructions later, in bytes a mod patched, whose target a mod
+        patched too.
+    funcs.analyse can't see either for an NSO whose MOD0 record is far from the start (Fortune's Weave's main: in rodata), since
+    it counts everything up to the MOD0 record as header and drops address-only starts there; lift discovery only follows branches.
+    Without these entries the code is never lifted and the call traps ("indirect call to an address that is not a known function").
+    Only targets inside mod-patched bytes count, so a build without exefs patches gets nothing here and lifts as before.
+    -> sorted guest addresses that are not function entries yet."""
+    if not env.plain:
+        return []
+    known = env.ends
+    out = set()
+
+    def take(t):
+        if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known and env.holds_plain(t, t + 4):
+            out.add(t)
+    for off, info, addend in env.img.relocs():
+        if (info & 0xffffffff) == 0x403:
+            take(env.base + addend)
+    for lo, hi in env.plain:
+        a = max(lo & ~3, env.text_lo)
+        while a < min(hi, env.text_hi):
+            w = env.word(a)
+            if w & 0x1F000000 == 0x10000000:                  # ADR / ADRP
+                imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)
+                if imm & (1 << 20):
+                    imm -= 1 << 21
+                rd = w & 31
+                if not w & 0x80000000:                          # ADR
+                    take(a + imm)
+                else:                                           # ADRP: find the ADD (64-bit, immediate, unshifted) of rd
+                    page = (a & ~0xFFF) + (imm << 12)
+                    for k in range(1, ADRP_ADD_WINDOW + 1):
+                        b = a + 4 * k
+                        if b >= env.text_hi:
+                            break
+                        x = env.word(b)
+                        if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
+                            take(page + ((x >> 10) & 0xFFF))
+                            break
+                        if x & 0x9F000000 == 0x90000000 and x & 31 == rd:
+                            break                               # another ADRP of rd: that one starts its own pair
+                        # other instructions are not checked for writing rd: a wrong pairing can only add an entry inside mod
+                        # code, which discovery splits like any other found entry (the code is lifted either way)
+            a += 4
+    return sorted(out)
+
+
 # ---------------------------------------------------------------------------------------------------- whole module
 def make_env(spec):
     """Rebuild an Env in a worker from a picklable spec."""
@@ -696,6 +752,11 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
+    # mod code reached only by its address (a pointer a mod edited, an ADR / ADRP + ADD in a patch): found entries from the start, so
+    # they end at the next known entry like discovery's (mod_code_refs; empty without exefs patches)
+    seeds = mod_code_refs(env)
+    if seeds:
+        log('mod code reached by address: %d entr%s (pointers and adr / adrp in mod-patched bytes)' % (len(seeds), 'y' if len(seeds) == 1 else 'ies'))
     all_funcs, total, bad = [], 0, 0
     pool = multiprocessing.Pool(jobs, _worker_init, (spec,)) if jobs > 1 else None
     if pool is None:
@@ -706,8 +767,15 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # A found entry has no exact end (no FDE covers it): it ends at the next known entry and falls through into it. Each round can
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
-        found, listed = set(), set()
-        alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
+        found, listed = set(seeds), set()
+        if seeds:
+            known |= found
+            order = sorted(known)
+            for a in seeds:
+                i = bisect.bisect_right(order, a)
+                env.ends[a] = order[i] if i < len(order) else env.text_hi
+            pending = sorted(set(pending) | found)
+        alien_of = {}                    # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]

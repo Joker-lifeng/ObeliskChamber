@@ -112,8 +112,11 @@ Patches go in `exefs/`, as for an emulator.
 - **pchtxt syntax** (IPSwitch): `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks, `@stop`,
   `@little-endian` / `@big-endian` (accepted, but bytes are written as typed, as on Eden), values as quoted strings or hex. Lines before the first `@enabled` / `@disabled` apply.
 - **Code caves:** a patch may write into the padding after main's code or read-only data, up to the next 4 KiB page. Set up grows
-  the segment so the new code is compiled in. Reach the cave with a `B` or `BL` from your patch: the translator finds code by the
-  branches that lead to it. Two mods can't use the same padding.
+  the segment so the new code is compiled in. Two mods can't use the same padding.
+- **Finding your code:** new code (in a cave or in the zero padding between the game's functions) is compiled when something in
+  your patch leads to it: a `B` or `BL`, a pointer in data you edited to point at it (a virtual function or a callback), or an
+  `ADR`, or `ADRP` + `ADD`, in your patch that makes its address. Code reached only another way, for example an address computed
+  at run time, is not compiled, and calling it stops the game with "indirect call to an address that is not a known function".
 
 A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
 - touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/main.sites`, or one another mod adds),
