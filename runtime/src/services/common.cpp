@@ -426,7 +426,9 @@ void find_mods(const std::filesystem::path& dir, const std::string& name, int de
     namespace stdfs = std::filesystem;
     std::error_code ec;
     // romfslite/ and romfs_ext/ make a mod too, as on Eden (file_sys/patch_manager.cpp lists them as LayeredFS / ExtLayeredFS)
-    const bool lite = stdfs::is_directory(dir / "romfslite", ec), ext = stdfs::is_directory(dir / "romfs_ext", ec);
+    // [fs] romfs_ext = false: the two folders are not read and do not make a mod, as before
+    static const bool ext_on = config_get_bool("fs", "romfs_ext", true);
+    const bool lite = ext_on && stdfs::is_directory(dir / "romfslite", ec), ext = ext_on && stdfs::is_directory(dir / "romfs_ext", ec);
     const bool romfs = stdfs::is_directory(dir / "romfs", ec) || lite || ext, exefs = stdfs::is_directory(dir / "exefs", ec);
     if (depth > 0 && (romfs || exefs)) {
         ModInfo m;
@@ -550,7 +552,7 @@ std::vector<RomfsMod> installed_mods() {
         r.has_exefs = exefs;
         r.exefs = exefs ? u8str(dir / "exefs") : std::string();
         // [fs] romfs_ext (off switch, default on): the romfslite/ and romfs_ext/ folders, as Eden reads them; off leaves them out as before
-        if (romfs && config_get_bool("fs", "romfs_ext", true)) {
+        if (romfs) {   // has_romfslite / has_romfs_ext are false under [fs] romfs_ext = false (find_mods)
             if (m.has_romfslite) r.romfslite = u8str(dir / "romfslite");
             if (m.has_romfs_ext) r.romfs_ext = u8str(dir / "romfs_ext");
         }

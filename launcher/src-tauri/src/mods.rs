@@ -437,9 +437,16 @@ struct Found {
 
 /// The mods below `root`, switched-off ones too, as common.cpp find_mods walks them.
 fn discover(root: &Path) -> Vec<Found> {
+    // [fs] romfs_ext = false: romfslite/ and romfs_ext/ do not make a mod, as in the game (common.cpp find_mods)
+    let ext_on = root
+        .parent()
+        .and_then(|g| game_setting(g, "fs", "romfs_ext"))
+        .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+        .unwrap_or(true);
+    let parts: &[&str] = if ext_on { &["romfs", "romfslite", "romfs_ext", "exefs"] } else { &["romfs", "exefs"] };
     let mut out = Vec::new();
-    fn rec(dir: &Path, name: &str, depth: usize, off: bool, out: &mut Vec<Found>) {
-        if depth > 0 && ["romfs", "romfslite", "romfs_ext", "exefs"].iter().any(|p| dir.join(p).is_dir()) {
+    fn rec(dir: &Path, name: &str, depth: usize, off: bool, parts: &[&str], out: &mut Vec<Found>) {
+        if depth > 0 && parts.iter().any(|p| dir.join(p).is_dir()) {
             out.push(Found { folder: name.to_string(), dir: dir.to_path_buf(), off_by_name: off });
             return;
         }
@@ -459,10 +466,10 @@ fn discover(root: &Path) -> Vec<Found> {
                 continue;
             }
             let child = if name.is_empty() { sub.clone() } else { format!("{name}/{sub}") };
-            rec(&e.path(), &child, depth + 1, off || sub.starts_with('-') || sub.starts_with('_'), out);
+            rec(&e.path(), &child, depth + 1, off || sub.starts_with('-') || sub.starts_with('_'), parts, out);
         }
     }
-    rec(root, "", 0, false, &mut out);
+    rec(root, "", 0, false, parts, &mut out);
     out
 }
 

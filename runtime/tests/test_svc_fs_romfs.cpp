@@ -937,7 +937,11 @@ NXTEST(romfs_ext_ips_follows_eden) {
     // IPS32
     REQUIRE(apply_ips_eden(ips("IPS32", bytes({0, 0, 0, 7, 0, 1, 0x11}), "EEOF"), d, &why));
     CHECK_EQ(d[7], 0x11);
+    // offset == size: an RLE record there writes nothing and is accepted, a plain one is rejected
+    REQUIRE(apply_ips_eden(ips("PATCH", bytes({0, 0, 8, 0, 0, 0, 4, 0x55}), "EOF"), d, &why));
+    CHECK_EQ(d.size(), size_t{8});
     const std::vector<uint8_t> before = d;
+    CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 8, 0, 1, 0x22}), "EOF"), d, &why));
     CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 9, 0, 1, 0x22}), "EOF"), d, &why));       // offset past the end
     CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 7, 0, 2, 0x22, 0x33}), "EOF"), d, &why)); // plain record past the end
     CHECK(!apply_ips_eden(ips("PATCH", bytes({0, 0, 1, 0, 1, 0x22}), ""), d, &why));          // no end marker
@@ -973,4 +977,26 @@ NXTEST(romfs_ext_stubs_and_ips_on_the_merged_tree) {
     b[0] = 0x7F;
     check_tree(img, {{"/Data", true, {}}, {"/Data/B.bin", false, b}, {"/keep.bin", false, pattern(8, 4)}});
     CHECK_EQ(img.stats().edited_files, 1u);
+    CHECK_EQ(img.stats().removed_files, 3u);   // Data/A.bin, Gone/x.bin, the mod's Data/New.bin
+}
+
+// Of two mods' .ips for one file, the one added last (the mod whose RomFS files win) is used; exact mode matches names exactly.
+NXTEST(romfs_ext_last_added_ips_wins_and_exact_names) {
+    TempTree a, b;
+    const std::vector<uint8_t> pa = {'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 0x0A, 'E', 'O', 'F'};
+    const std::vector<uint8_t> pb = {'P', 'A', 'T', 'C', 'H', 0, 0, 0, 0, 1, 0x0B, 'E', 'O', 'F'};
+    write_host(a.root, {{"/f.bin.ips", false, pa}, {"/G.stub", false, {}}});
+    write_host(b.root, {{"/f.bin.ips", false, pb}});
+    nxrt::services::fs::RomfsExt rx(false);
+    rx.add(utf8(a.root), "A");
+    rx.add(utf8(b.root), "B");
+    std::vector<uint8_t> d(4, 0);
+    REQUIRE(rx.patch("/F.BIN", d));
+    CHECK_EQ(d[0], 0x0B);
+    CHECK(rx.removed("/g", true));
+    nxrt::services::fs::RomfsExt exact(true);
+    exact.add(utf8(a.root), "A");
+    CHECK(!exact.removed("/g", true));
+    CHECK(exact.removed("/G", true));
+    CHECK(!exact.has_ips("/F.bin"));
 }

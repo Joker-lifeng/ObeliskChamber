@@ -57,7 +57,7 @@ private:
     bool exact_;
     std::set<std::string> stubs_;
     struct Ips {
-        std::string host;   // UTF-8 host path of the .ips file
+        std::wstring host;  // host path of the .ips file (\\?\ long-path form, as the tree scan opens files)
         std::string mod;
     };
     std::map<std::string, Ips> ips_;
@@ -97,6 +97,7 @@ public:
         uint64_t data_offset = 0;                           // header.file_partition_ofs
         uint32_t overlay_files = 0;                         // files served from overlays (replaced or added)
         uint32_t edited_files = 0;                          // files served from memory after an edit (RomfsEdits)
+        uint32_t removed_files = 0;                         // files taken out by RomfsEdits::removed (romfs_ext stubs), in folders too
     };
     Stats stats() const;
     // Image offset and size of a file by its path inside the image ("/a/b.bin", case sensitive), for tests and logs. False when absent.

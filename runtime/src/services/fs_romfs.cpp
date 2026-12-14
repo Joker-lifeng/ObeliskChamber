@@ -543,14 +543,21 @@ bool merge(Node& base, Node& add, uint32_t& taken, std::string& msg) {
     return true;
 }
 
-// Takes out of n's subtree every entry `removed` names (RomfsEdits::removed, romfs_ext stubs). Returns how many it took out.
+uint32_t count_files(const Node& n) {
+    uint32_t c = 0;
+    for (const Node& k : n.kids) c += k.is_dir ? count_files(k) : 1;
+    return c;
+}
+
+// Takes out of n's subtree every entry `removed` names (RomfsEdits::removed, romfs_ext stubs). Returns how many files it took out
+// (those in removed folders too).
 uint32_t prune(Node& n, const std::function<bool(const std::string&, bool)>& removed) {
     uint32_t gone = 0;
     for (auto it = n.kids.begin(); it != n.kids.end();) {
         if (removed(it->path, it->is_dir)) {
             NXLOG_I("mods", "romfs: %s%s removed by a mod's romfs_ext stub", it->path.c_str(), it->is_dir ? "/" : "");
+            gone += it->is_dir ? count_files(*it) : 1;
             it = n.kids.erase(it);
-            gone++;
             continue;
         }
         if (it->is_dir) gone += prune(*it, removed);
@@ -689,7 +696,8 @@ bool make_layout(const std::string& host_dir, const std::vector<std::string>& ov
             overlay_hosts.push_back(ov.host);
         }
     }
-    if (edits && edits->removed) prune(root, edits->removed);   // romfs_ext stubs: on the merged tree, so they also remove a mod's file
+    // romfs_ext stubs: on the merged tree, so they also remove a mod's file
+    const uint32_t stubbed = edits && edits->removed ? prune(root, edits->removed) : 0;
     if (!overlays.empty()) sort_tree(root);
     drop_unasked_prescans();   // [fs] prescan: the trees this build did not ask for, read or still being read
 
@@ -856,6 +864,7 @@ bool make_layout(const std::string& host_dir, const std::vector<std::string>& ov
     L.stats.overlay_files = taken;
     if (t_clashes > 50) NXLOG_I("mods", "romfs: %u files in all are in two mods (the first 50 are named above)", t_clashes);
     L.stats.edited_files = edited;
+    L.stats.removed_files = stubbed;
     L.built = true;
     return true;
 }
@@ -1143,7 +1152,13 @@ std::pair<size_t, size_t> RomfsExt::add(const std::string& host_dir, const std::
     namespace stdfs = std::filesystem;
     size_t stubs = 0, patches = 0;
     std::error_code ec;
-    const stdfs::path root = stdfs::u8path(host_dir);
+    std::error_code aec;
+    const stdfs::path abs = stdfs::absolute(stdfs::u8path(host_dir), aec);
+    // always the \\?\ form (long_path adds it only to a long root): files deep below a short root still open past MAX_PATH
+    std::wstring w = abs.lexically_normal().wstring();
+    std::replace(w.begin(), w.end(), L'/', L'\\');
+    if (!aec && w.compare(0, 4, L"\\\\?\\") != 0) w = w.compare(0, 2, L"\\\\") == 0 ? L"\\\\?\\UNC\\" + w.substr(2) : L"\\\\?\\" + w;
+    const stdfs::path root = aec ? stdfs::u8path(host_dir) : stdfs::path(w);
     stdfs::recursive_directory_iterator it(root, stdfs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         std::error_code fec;
@@ -1157,12 +1172,11 @@ std::pair<size_t, size_t> RomfsExt::add(const std::string& host_dir, const std::
             const std::string tail = path.substr(path.size() - n);
             return exact_ ? tail == sfx : key(tail) == sfx;
         };
-        std::string host;
         if (ends(".stub")) {
             stubs_.insert(key(path.substr(0, path.size() - 5)));
             stubs++;
-        } else if (ends(".ips") && to_utf8(it->path().wstring(), host)) {
-            ips_[key(path.substr(0, path.size() - 4))] = {host, mod};
+        } else if (ends(".ips")) {
+            ips_[key(path.substr(0, path.size() - 4))] = {it->path().wstring(), mod};
             patches++;
         }
     }
@@ -1177,10 +1191,11 @@ bool RomfsExt::has_ips(const std::string& path) const { return !ips_.empty() && 
 bool RomfsExt::patch(const std::string& path, std::vector<uint8_t>& data) const {
     const auto it = ips_.find(key(path));
     if (it == ips_.end()) return false;
-    std::ifstream f(std::filesystem::u8path(it->second.host), std::ios::binary);
+    std::ifstream f(std::filesystem::path(it->second.host), std::ios::binary);
+    const bool opened = f.is_open();
     const std::vector<uint8_t> ips((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    std::string why = "cannot be read";
-    if (f.bad() || ips.empty() || !apply_ips_eden(ips, data, &why)) {
+    std::string why = opened && !f.bad() ? "not an IPS or IPS32 file" : "cannot be read";
+    if (!opened || f.bad() || ips.empty() || !apply_ips_eden(ips, data, &why)) {
         NXLOG_W("mods", "%s: romfs_ext%s.ips not applied (%s): %s served as it is, as on Eden", it->second.mod.c_str(), path.c_str(),
                 why.c_str(), path.c_str());
         return false;

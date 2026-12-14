@@ -599,7 +599,9 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
     if (s.edited_files) NXLOG_I("mods", "%u file(s) edited by mods (romfs_ext .ips, code mods)", s.edited_files);
     // [fs] romfs_files: the file count of the complete RomFS of the supported version (the game sets it). A dump well short of it (the
     // base game's RomFS beside the update's code, a copy that stopped part way) boots and then crashes on a file that is not there (#64).
-    if (const int64_t want = config_get_int("fs", "romfs_files", 0); want > 0 && s.files < want * 95 / 100) {
+    // files a mod's romfs_ext stubs removed count as there: the check is about the dump, not what mods take out
+    if (s.removed_files) NXLOG_I("mods", "%u file(s) removed by romfs_ext stubs", s.removed_files);
+    if (const int64_t want = config_get_int("fs", "romfs_files", 0); want > 0 && s.files + s.removed_files < want * 95 / 100) {
         char hint[768];
         std::snprintf(hint, sizeof hint,
                       "the game's files are incomplete: the RomFS folder %s has %u files, the complete RomFS of this version has %lld. "
@@ -996,7 +998,7 @@ void start_romfs_prescan() {
         if (m.has_romfs && m.romfs_on) {
             const std::u8string u = (std::filesystem::u8path(m.dir) / "romfs").u8string();
             folders.emplace_back(reinterpret_cast<const char*>(u.data()), u.size());
-            if (m.has_romfslite && config_get_bool("fs", "romfs_ext", true)) {
+            if (m.has_romfslite) {
                 const std::u8string l = (std::filesystem::u8path(m.dir) / "romfslite").u8string();
                 folders.emplace_back(reinterpret_cast<const char*>(l.data()), l.size());
             }
