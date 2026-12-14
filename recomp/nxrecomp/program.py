@@ -586,7 +586,7 @@ def lift_function(env, entry):
     last = lines[-1][1]
     ends_open = not last.startswith(TAILS)
     listed = env.ends
-    if ends_open and env.is_code(end) and end in listed:
+    if ends_open and (env.is_code(end) if env.code_extra else end < env.text_hi) and end in listed:
         out.append('  f_%x(c); return;' % end)           # falls through into the next listed function
         env.wanted.setdefault(end, None)
     elif ends_open:

@@ -1890,10 +1890,11 @@ def mod_code_entries(plain, layout, ranges):
             continue
         seen.add((name, lo))
         base, mem = mods[name][0], mods[name][1]
-        data_code, stops = not in_text(name, lo), False
+        data_code, stops, stop_end = not in_text(name, lo), False, hi
         for pc in range(lo, min(hi, base + len(mem) - 3), 4):
             if data_code and stops:
-                break                     # code in .data is read from its entry to its first B / RET / BR, not into the data after it
+                stop_end = pc             # code in .data is read from its entry to its first B / RET / BR, not into the data after it
+                break
             w = int.from_bytes(mem[pc - base:pc - base + 4], 'little')
             stops = (w & 0xFC000000 == 0x14000000 or w & 0xFE1FFC1F == 0xD61F0000) and w & 0xFFFFFC1F != 0xD63F0000   # B, BR, RET
             nxt = [int.from_bytes(mem[q - base:q - base + 4], 'little') for q in range(pc + 4, min(pc + 36, base + len(mem) - 3), 4)]
@@ -1907,8 +1908,10 @@ def mod_code_entries(plain, layout, ranges):
                     continue
                 run = patched_run(tm, a) if kind == 'branch' else None
                 if run is not None:                                    # code a mod wrote in .data
-                    out.setdefault(tm, {})[a] = max(out.get(tm, {}).get(a, 0), run[1])
+                    out.setdefault(tm, {}).setdefault(a, run[1])
                     todo.append((tm, a, run[1]))
+        if data_code and lo in out.get(name, {}):
+            out[name][lo] = stop_end      # the lifter lifts [entry, end): only the code, not the data after it
     return {name: sorted(es.items()) for name, es in out.items()}
 
 

@@ -1000,7 +1000,10 @@ class EdenLayout(unittest.TestCase):
         self.poke('sdk', DATA[0] + 0x10, 0xD65F03C0)                                    # ret
         self.poke('sdk', DATA[0] + 0x14, self.bl(self.SDK + DATA[0] + 0x14, self.SDK - size + 0x200))   # data after it
         got = fb.mod_code_entries(self.plain, layout, {'main': [(0x100, 0x104)], 'sdk': [(DATA[0] + 0x10, DATA[0] + 0x20)]})
-        self.assertEqual(got, {'sdk': [(self.SDK + DATA[0] + 0x10, self.SDK + DATA[0] + 0x20)]})
+        self.assertEqual(got, {'sdk': [(self.SDK + DATA[0] + 0x10, self.SDK + DATA[0] + 0x14)]})   # ends after the ret
+
+    def test_adrp_pairing_stops_at_another_write(self):
+        self.assertEqual(fb.pcrel_targets(0x90000001, 0x1000, [0xD2800021, 0x91004021]), [])    # mov x1, #1 between: no pair
 
     def test_own_text_branches_and_data_tables_add_nothing(self):
         layout = fb.eden_layout(self.plain)
