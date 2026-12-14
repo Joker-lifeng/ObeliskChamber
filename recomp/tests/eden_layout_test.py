@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from nxrecomp.image import Image  # noqa: E402
 from nxrecomp.lift import Lifter  # noqa: E402
+from nxrecomp import program  # noqa: E402
 from nxrecomp.program import Env, add_entries  # noqa: E402
 
 MAIN, SDK = 0x7100000000, 0x7500000000
@@ -63,6 +64,17 @@ def main():
     assert env3.is_code(MAIN + 0xC080) and not env3.is_code(MAIN + 0xC100) and env3.code_hi == MAIN + 0xC100
     assert env3.extent(MAIN + 0xC000) == MAIN + 0xC100 and env3.region_end(MAIN + 0xC040) == MAIN + 0xC100
     assert 'f_%x(c);' % (MAIN + 0xC000) == env3.call(MAIN + 0xC000)
+    # the worker processes rebuild the Env from the spec (make_env): the layout and the code ranges must come with it
+    img = env3.img
+    orig = program.open_image
+    program.open_image = lambda spec: img
+    try:
+        w = program.make_env({'game': None, 'ends': env3.ends, 'jt': {}, 'pads': [], 'catchers': [], 'plain': [(0x100, 0x200)],
+                              'layout': LAYOUT, 'code_extra': env3.code_extra})
+    finally:
+        program.open_image = orig
+    assert w.layout == LAYOUT and w.code_extra == env3.code_extra and w.is_code(MAIN + 0xC080)
+    assert w.pcrel(pc, eden_sdk_entry) == SDK + 0x40
     print('eden_layout_test: ok')
 
 

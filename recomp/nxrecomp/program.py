@@ -299,7 +299,10 @@ class Env:
         return min(self.starts[i] if i < len(self.starts) else self.code_hi, self.region_end(entry))
 
     def region_end(self, addr):
-        """The end of the code range holding addr: .text's end for text, the range's end for mod code in data."""
+        """The end of the code range holding addr: .text's end for text, the range's end for mod code in data. Without code ranges
+        in data (every build without them) no bound at all, so function ends are as they always were."""
+        if not self.code_extra:
+            return 1 << 64
         if self.text_lo <= addr < self.text_hi:
             return self.text_hi
         i = bisect.bisect_right(self.code_extra, (addr, 1 << 64)) - 1
@@ -643,6 +646,8 @@ def make_env(spec):
     env.catchers = set(spec['catchers'])
     env.cfa_cs = set(spec.get('cfa_cs', ()))
     env.cs_alien = frozenset(spec.get('cs_alien', ()))
+    env.layout = [tuple(m) for m in spec.get('layout') or ()]
+    env.code_extra = [tuple(r) for r in spec.get('code_extra') or ()]
     env.full = True
     return env
 
@@ -776,7 +781,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
+    spec = dict(spec, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)

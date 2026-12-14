@@ -144,8 +144,10 @@ Patches go in `exefs/`, as for an emulator.
   made on it can branch, or build an address with ADR / ADRP, from its code in one file into code it put in another (the padding
   after another file's code, or that file's data). Obelisk Chamber gives each file its own place in memory, so Set up reads such a
   jump as Eden would place the files and the translator sends it to the right place here; code a mod put in a file's data is
-  translated too, when a branch from mod code reaches it. Absolute pointers stored in data are not moved (they would not survive
-  Eden's own address choice either). `[mods] eden_layout = false` turns this off.
+  translated too, when a branch from mod code reaches it (from that branch to its first `B`, `BR` or `RET`). Code in data reached
+  only through a register (`BLR` after `ADR`, a stored pointer) is not found. Absolute pointers stored in data are not moved (they
+  would not survive Eden's own address choice either). The layout is Eden's on PC; mods tuned on Android Eden with NCE, or with
+  program arguments set, may assume other distances. `[mods] eden_layout = false` turns this off.
 - **Offsets:** IPS offsets count from the start of the NSO file, so the code starts at `0x100`. pchtxt addresses are read the
   same way: a pchtxt written in memory offsets needs `@flag offset_shift 0x100`.
 - **pchtxt syntax** (IPSwitch), read as Eden reads it: `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks,

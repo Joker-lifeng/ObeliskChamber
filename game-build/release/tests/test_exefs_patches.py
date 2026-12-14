@@ -906,6 +906,23 @@ class LayeredExeFS(unittest.TestCase):
             data = f.read()
         self.assertEqual(fb.nso_image_end(data, fb.nso_segments(data)), grows['main'][1])
 
+    def test_refused_mod_takes_its_growth_back(self):
+        plain, build = os.path.join(self.game, 'plain'), os.path.join(self.game, 'build')
+        os.makedirs(build)
+        grows = {'main': ('a', 0x6000)}
+        sites, say = fb.site_addresses, fb.say
+        fb.site_addresses = lambda module=0: {0x140: 'patch'}
+        fb.say = lambda *a: None
+        try:
+            applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, [('a', 'a/exefs/main', [(0x140, b'\xBB')])], {},
+                                                    {'a': 'eden'}, {}, (), [], True, grows)
+        finally:
+            fb.site_addresses, fb.say = sites, say
+        self.assertEqual((applied, list(left)), ([], ['a']))
+        with open(os.path.join(plain, 'main'), 'rb') as f:
+            data = f.read()
+        self.assertEqual(fb.nso_image_end(data, fb.nso_segments(data)), fb.nso_image_end(make_nso(), fb.nso_segments(make_nso())))
+
     def test_module_switch_off_leaves_a_whole_sdk_out(self):
         sdk = os.path.join(self.dump, 'sdk')
         shutil.copyfile(os.path.join(self.dump, 'main'), sdk)
@@ -974,6 +991,16 @@ class EdenLayout(unittest.TestCase):
         got = fb.mod_code_entries(self.plain, layout, ranges)
         self.assertEqual(got, {'sdk': [(self.SDK + 0x10, 0), (self.SDK + DATA[0] + 0x10, self.SDK + DATA[0] + 0x20)],
                                'main': [(self.MAIN + 0x200, 0)]})
+
+    def test_code_in_data_is_read_to_its_first_return(self):
+        layout = fb.eden_layout(self.plain)
+        size = layout[0][3]
+        pc = self.MAIN + 0x100
+        self.poke('main', 0x100, self.bl(pc, self.MAIN + size + DATA[0] + 0x10))
+        self.poke('sdk', DATA[0] + 0x10, 0xD65F03C0)                                    # ret
+        self.poke('sdk', DATA[0] + 0x14, self.bl(self.SDK + DATA[0] + 0x14, self.SDK - size + 0x200))   # data after it
+        got = fb.mod_code_entries(self.plain, layout, {'main': [(0x100, 0x104)], 'sdk': [(DATA[0] + 0x10, DATA[0] + 0x20)]})
+        self.assertEqual(got, {'sdk': [(self.SDK + DATA[0] + 0x10, self.SDK + DATA[0] + 0x20)]})
 
     def test_own_text_branches_and_data_tables_add_nothing(self):
         layout = fb.eden_layout(self.plain)

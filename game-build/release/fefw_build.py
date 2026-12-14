@@ -958,9 +958,9 @@ def exefs_patch_stamp(patches, left_out=None, rules=None, bss=True, layout=True)
         return None
     h = hashlib.sha256()
     if not bss:
-        h.update(b'bss_patches off\0')
+        h.update(b'bss_patches off\0')   # [mods] bss_patches: whether .bss records are applied or leave their mod out
     if not layout:
-        h.update(b'eden_layout off\0')  # [mods] eden_layout: whether mod code is lifted for Eden's module layout   # [mods] bss_patches: whether .bss records are applied or leave their mod out
+        h.update(b'eden_layout off\0')   # [mods] eden_layout: whether mod code is lifted for Eden's module layout
     if isinstance(rules, dict):          # what apply_exefs_patches drops or cuts depends on each mod's rules
         for name in sorted({n for n, _, _ in patches} | set(left_out or {})):
             h.update(('patch_rules %s\0%s\0' % (name, rules.get(name, 'recomp'))).encode())
@@ -1747,8 +1747,9 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
                     now.setdefault(n, 'its %s patches: %s' % (mname, why))
             mod_applied.update(mapplied)
             plain_ranges[mname] = write_plain_ranges(os.path.join(build, 'mod_patched_%s.txt' % mname), mkeep, mapplied, mname)
-        # another pass only when a refused mod's bytes went in somewhere; only those mods stay out for it
-        again = {n: why for n, why in now.items() if n in applied or n in mod_applied}
+        # another pass only when a refused mod's bytes went in somewhere, or it grew a module's image; only those mods stay out for it
+        grown_by = {g for g, _ in (grows or {}).values()}
+        again = {n: why for n, why in now.items() if n in applied or n in mod_applied or n in grown_by}
         if not again:
             drop.update(now)
             break
@@ -1836,7 +1837,7 @@ def pcrel_targets(w, pc, next_words=()):
         for x in next_words:
             if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
                 return [('addr', page + ((x >> 10) & 0xFFF))]
-            if x & 0x9F000000 == 0x90000000 and x & 31 == rd:
+            if x & 31 == rd:              # anything else that may write the register (conservative: a store of it stops too)
                 break
     return []
 
@@ -1875,7 +1876,7 @@ def mod_code_entries(plain, layout, ranges):
 
     def in_text(name, a):
         base, _, segs, _ = mods[name]
-        return segs[0][1] <= a - base < segs[0][1] + segs[0][2] + ((-segs[0][2]) % PAGE)   # text and its cave padding
+        return segs[0][1] <= a - base < segs[0][1] + segs[0][2]   # text (Set up has grown it over every cave a mod wrote)
 
     todo = []                             # (module, lo, hi) stretches of mod code to scan
     for name, (base, mem, segs, merged) in mods.items():
@@ -1889,8 +1890,12 @@ def mod_code_entries(plain, layout, ranges):
             continue
         seen.add((name, lo))
         base, mem = mods[name][0], mods[name][1]
+        data_code, stops = not in_text(name, lo), False
         for pc in range(lo, min(hi, base + len(mem) - 3), 4):
+            if data_code and stops:
+                break                     # code in .data is read from its entry to its first B / RET / BR, not into the data after it
             w = int.from_bytes(mem[pc - base:pc - base + 4], 'little')
+            stops = (w & 0xFC000000 == 0x14000000 or w & 0xFE1FFC1F == 0xD61F0000) and w & 0xFFFFFC1F != 0xD63F0000   # B, BR, RET
             nxt = [int.from_bytes(mem[q - base:q - base + 4], 'little') for q in range(pc + 4, min(pc + 36, base + len(mem) - 3), 4)]
             for kind, t in pcrel_targets(w, pc, nxt):
                 tm, a = eden_map(layout, base, pc, t)
