@@ -97,6 +97,13 @@ def main():
     relocs4 = [(0x20000, RELATIVE, mid_game)]
     got4 = program.mod_code_refs(FakeEnv(words4, relocs4, plain + [(hook, hook + 8)], ends))
     assert got4 == [BASE + mid_game, BASE + branch_code + 0x10], [hex(a) for a in got4]
+    # DT_RELA: the loader writes base + addend over the slot, so only an edited addend in the table retargets the pointer
+    e5 = FakeEnv({}, [(0x20000, RELATIVE, mid_game)], [(0x30010, 0x30018)], ends)
+    e5.img.dt = {7: 0x30000, 8: 24}
+    assert program.mod_code_refs(e5) == [BASE + mid_game], 'edited RELA addend'
+    e6 = FakeEnv({}, [(0x20000, RELATIVE, mid_game)], [(0x20000, 0x20008)], ends)
+    e6.img.dt = {7: 0x30000, 8: 24}
+    assert program.mod_code_refs(e6) == [], 'a write over a RELA slot does nothing'
     print('mod_code_refs_test: ok')
 
 

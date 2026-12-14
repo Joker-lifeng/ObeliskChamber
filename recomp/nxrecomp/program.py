@@ -585,11 +585,16 @@ def mod_code_refs(env):
     def take_any(t):
         if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known:
             out.add(t)
-    for off, info, addend in env.img.relocs():
+    # the pointer a mod wrote: for DT_RELR the value in the slot (the loader adds the base to it), for DT_RELA the addend in the table
+    # (the loader overwrites the slot); such a pointer counts wherever it points, even into the middle of a game function
+    dt = getattr(env.img, 'dt', {})
+    rela_at, n_rela = (env.base + dt[7], dt[8] // 24) if 7 in dt else (None, 0)
+    for i, (off, info, addend) in enumerate(env.img.relocs()):
         if (info & 0xffffffff) == 0x403:
             slot = env.base + off if off < env.base else off
-            if env.holds_plain(slot, slot + 8):
-                take_any(env.base + addend)               # a pointer the mod wrote: wherever it points, even into a game function
+            written = env.holds_plain(rela_at + 24 * i + 16, rela_at + 24 * i + 24) if i < n_rela else env.holds_plain(slot, slot + 8)
+            if written:
+                take_any(env.base + addend)
             else:
                 take(env.base + addend)
     for lo, hi in env.plain:
@@ -598,7 +603,7 @@ def mod_code_refs(env):
             w = env.word(a)
             if w & 0x7C000000 == 0x14000000:                  # B / BL into mod code: listed now so its jump tables get resolved
                 imm = w & 0x3FFFFFF
-                take(a + 4 * (imm - (1 << 26) if imm & (1 << 25) else imm))
+                take_code(a + 4 * (imm - (1 << 26) if imm & (1 << 25) else imm))
             elif w & 0x1F000000 == 0x10000000:                # ADR / ADRP
                 imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)
                 if imm & (1 << 20):
@@ -767,13 +772,22 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             env.ends[a] = env.extent(a)
     # mod code that funcs.analyse can't list (mod_code_refs; nothing without exefs patches): listed before the jump tables are resolved,
     # so a switch in it gets its table too, and lifted as discovery's found entries are (each ends at the next known entry)
+    # A seed inside a listed function is held back until after the jump tables are resolved: listed, it would take the function's later
+    # `br`s from it in jumptables.resolve (owner by bisect), and their tables would not resolve; it is added as a found entry instead
     seeds = mod_code_refs(env)
+    late = []
     if seeds:
-        order = sorted(set(env.ends) | set(seeds))
+        heads = sorted(env.ends)
+        early = []
         for a in seeds:
+            k = bisect.bisect_right(heads, a) - 1
+            (late if k >= 0 and a < env.ends[heads[k]] else early).append(a)
+        order = sorted(set(env.ends) | set(early))
+        for a in early:
             i = bisect.bisect_right(order, a)
             env.ends[a] = order[i] if i < len(order) else env.text_hi
-        log('mod code: %d entr%s from pointers, adr / adrp and branches in mod-patched bytes' % (len(seeds), 'y' if len(seeds) == 1 else 'ies'))
+        log('mod code: %d entr%s from pointers, adr / adrp and branches in mod-patched bytes (%d inside game functions)'
+            % (len(seeds), 'y' if len(seeds) == 1 else 'ies', len(late)))
     env.starts = sorted(env.ends)
     env.load_eh()
     from . import jumptables
@@ -795,6 +809,13 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
         found, listed = set(seeds), set()
+        if late:                           # seeds inside listed functions (see above): found entries from the first round
+            known |= set(late)
+            order = sorted(known)
+            for a in late:
+                i = bisect.bisect_right(order, a)
+                env.ends[a] = order[i] if i < len(order) else env.text_hi
+            pending = sorted(set(pending) | set(late))
         alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
         while pending:
             pending.sort()
