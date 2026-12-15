@@ -859,7 +859,7 @@ class LayeredExeFS(unittest.TestCase):
         fb.say = lambda *a: None
         try:
             applied, left = fb.apply_exefs_patches(main, out['main'] + [('a', 'a/exefs/x.ips', [(0x140, b'\xAA')])],
-                                                   (), {'a': 'eden', 'b': 'eden'})
+                                                   (), {'a': 'emulator', 'b': 'emulator'})
         finally:
             fb.site_addresses, fb.say = sites, say
         self.assertEqual((sorted(applied), left), (['a', 'b'], {}))
@@ -876,14 +876,14 @@ class LayeredExeFS(unittest.TestCase):
         fb.site_addresses = lambda module=0: {}
         fb.say = lambda *a: None
         try:
-            applied, left = fb.apply_exefs_patches(main, lay + ips, (), {'a': 'eden', 'b': 'eden'})
+            applied, left = fb.apply_exefs_patches(main, lay + ips, (), {'a': 'emulator', 'b': 'emulator'})
         finally:
             fb.site_addresses, fb.say = sites, say
         self.assertEqual((sorted(applied), left), (['a', 'b'], {}))
 
     def test_module_switch_changes_the_stamp_of_a_whole_sdk(self):
         self.put('a', 'sdk', self.changed_main())
-        picks = fb.layered_picks(self.game, {'a': 'eden'})
+        picks = fb.layered_picks(self.game, {'a': 'emulator'})
         self.assertNotEqual(fb.layered_stamp(picks, True), fb.layered_stamp(picks, False))
 
     def test_refusal_in_one_group_takes_the_whole_file_out_again(self):
@@ -895,7 +895,7 @@ class LayeredExeFS(unittest.TestCase):
         fb.site_addresses = lambda module=0: {0x160: 'patch'}
         fb.say = lambda *a: None
         try:
-            applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, lay + ips, {}, {'a': 'eden', 'b': 'eden'}, {}, (), [],
+            applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, lay + ips, {}, {'a': 'emulator', 'b': 'emulator'}, {}, (), [],
                                                     False)
         finally:
             fb.site_addresses, fb.say = sites, say
@@ -966,7 +966,7 @@ class LayeredExeFS(unittest.TestCase):
         self.assertEqual(out, {})
         self.assertIn('module_patches', left['a'])
         self.put('c', 'main.npdm', b'META')
-        self.assertNotIn('c', [m for m, _, _ in fb.layered_stamp(fb.layered_picks(self.game, {'c': 'eden', 'a': 'eden'}))])
+        self.assertNotIn('c', [m for m, _, _ in fb.layered_stamp(fb.layered_picks(self.game, {'c': 'emulator', 'a': 'emulator'}))])
 
     def test_broken_compressed_file_leaves_the_mod_out(self):
         bad = bytearray(make_nso())

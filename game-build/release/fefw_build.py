@@ -1619,7 +1619,7 @@ def layered_picks(game, rules_by_mod):
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex) or not mod_exefs_on(d):
             continue
-        if rules_by_mod.get(name, mod_patch_rules(d, patch_rules(game))[0]) != 'eden':
+        if rules_by_mod.get(name, mod_patch_rules(d, patch_rules(game))[0]) != 'emulator':
             continue
         try:
             entries = sorted(os.listdir(ex))
@@ -2231,7 +2231,7 @@ def main():
             for mname, recs in lmods.items():
                 if mname != 'main':
                     mp, mleft, mrules = modules.get(mname, ([], {}, {}))
-                    modules[mname] = (recs + mp, mleft, dict(mrules, **{m: 'eden' for m, _, _ in recs}))
+                    modules[mname] = (recs + mp, mleft, dict(mrules, **{m: 'emulator' for m, _, _ in recs}))
         applied, left_out_all, plain_ranges = apply_mod_patches(a.exefs, plain, build, patches, left_out, rules_by_mod, modules,
                                                                 mod_sites, patch_notes, bss_patches(game), image_ends)
         unused = [n for n in unused if n not in applied and n not in left_out_all]
