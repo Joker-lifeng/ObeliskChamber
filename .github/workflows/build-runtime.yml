@@ -167,6 +167,27 @@ jobs:
         shell: pwsh
         run: pwsh -File runtime/scripts/build.ps1 -Jobs 4
 
+      # The runners have the Vulkan loader but no GPU driver (vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER), so the gfx_* groups get
+      # Mesa's software Vulkan driver (lavapipe) from mesa-dist-win (pal1000, MIT): correctness only, timings there mean nothing.
+      - name: Software Vulkan driver (lavapipe)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/pal1000/mesa-dist-win/releases/latest' -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $asset = $rel.assets | Where-Object { $_.name -match '^mesa3d-.*-release-msvc\.7z$' } | Select-Object -First 1
+          if (-not $asset) { Write-Output "::error::no release-msvc .7z in mesa-dist-win $($rel.tag_name)"; exit 1 }
+          Write-Output "mesa-dist-win $($rel.tag_name): $($asset.name)"
+          $dir = Join-Path $env:RUNNER_TEMP 'mesa'
+          $arc = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $arc
+          7z x $arc "-o$dir" -y | Out-Null
+          $icd = Get-ChildItem -Path $dir -Recurse -Filter 'lvp_icd.x86_64.json' | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          if (-not $icd) { Write-Output "::error::lvp_icd.x86_64.json not found in $($asset.name)"; exit 1 }
+          Write-Output "lavapipe ICD: $($icd.FullName)"
+          Add-Content -Path $env:GITHUB_ENV -Value "VK_DRIVER_FILES=$($icd.FullName)"
+          Add-Content -Path $env:GITHUB_ENV -Value "VK_ICD_FILENAMES=$($icd.FullName)"
+
       - name: Run the tests (CTest)
         shell: cmd
         run: |
