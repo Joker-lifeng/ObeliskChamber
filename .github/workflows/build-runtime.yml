@@ -192,6 +192,23 @@ jobs:
           New-ItemProperty -Path $key -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
           Get-ItemProperty -Path $key | Format-List | Out-String | Write-Output
 
+      # Several gfx groups are validation oracles: they fail, by design, without the Khronos validation layer. It comes with LunarG's
+      # Vulkan SDK (core components only; the installer registers the layer for the whole machine).
+      - name: Vulkan SDK (validation layer)
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
+          Invoke-WebRequest -Uri 'https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe' -OutFile $exe
+          $p = Start-Process -FilePath $exe -ArgumentList '--root','C:\VulkanSDK','--accept-licenses','--default-answer','--confirm-command','install' -Wait -PassThru
+          Write-Output "Vulkan SDK installer exit code: $($p.ExitCode)"
+          $json = Get-ChildItem -Path 'C:\VulkanSDK' -Recurse -Filter 'VkLayer_khronos_validation.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $json) { Write-Output "::error::the Vulkan SDK left no VkLayer_khronos_validation.json"; exit 1 }
+          Write-Output "validation layer: $($json.FullName)"
+          # registered as an explicit layer, as the SDK installer does, in case this installer version left it out
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $json.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+
       - name: Run the tests (CTest)
         shell: cmd
         run: |
