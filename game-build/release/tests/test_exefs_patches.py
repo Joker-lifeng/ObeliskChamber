@@ -564,8 +564,8 @@ class EmulatorCollect(unittest.TestCase):
 
 
 class BssPatches(Base):
-    """[mods] bss_patches: under the eden rules a record in .bss (0x3080..0x30C0 here, image end 0x4000) gives it an initial value."""
-    def run_apply(self, patches, rules='eden', bss=True):
+    """[mods] bss_patches: under the emulator rules a record in .bss (0x3080..0x30C0 here, image end 0x4000) gives it an initial value."""
+    def run_apply(self, patches, rules='emulator', bss=True):
         applied, left = fb.apply_exefs_patches(self.main, patches, (), rules, None, bss)
         with open(self.main, 'rb') as f:
             data = f.read()
@@ -582,7 +582,7 @@ class BssPatches(Base):
         self.assertTrue(any('grows by' in n and '.bss' in n for n in self.notes))
         notes = []
         self.setUp()
-        fb.apply_exefs_patches(self.main, [('m', 'm/exefs/p.pchtxt', [(0x307E, b'\x01\x02\x03\x04')])], (), 'eden', notes, True)
+        fb.apply_exefs_patches(self.main, [('m', 'm/exefs/p.pchtxt', [(0x307E, b'\x01\x02\x03\x04')])], (), 'emulator', notes, True)
         self.assertEqual(notes, ['m/exefs/p.pchtxt writes 2 byte(s) of .bss: they start with its values, as on Eden'])
 
     def test_past_bss_up_to_the_page_and_later_mod_wins(self):
@@ -593,7 +593,7 @@ class BssPatches(Base):
         self.assertEqual(bss, 0)
 
     def test_off_or_recomp_rules_leave_the_mod_out(self):
-        for rules, bss in (('eden', False), ('recomp', True)):
+        for rules, bss in (('emulator', False), ('recomp', True)):
             self.setUp()
             applied, left, segs, size = self.run_apply([('m', 'm/exefs/p.pchtxt', [(0x30A0, b'\x01')])], rules, bss)
             self.assertEqual(list(left), ['m'], (rules, bss))
@@ -601,8 +601,8 @@ class BssPatches(Base):
 
     def test_stamp_names_the_switch_only_when_off(self):
         p = [('m', 'm/exefs/p.pchtxt', [(0x30A0, b'\x01')])]
-        self.assertEqual(fb.exefs_patch_stamp(p, {}, 'eden'), fb.exefs_patch_stamp(p, {}, 'eden', True))
-        self.assertNotEqual(fb.exefs_patch_stamp(p, {}, 'eden'), fb.exefs_patch_stamp(p, {}, 'eden', False))
+        self.assertEqual(fb.exefs_patch_stamp(p, {}, 'emulator'), fb.exefs_patch_stamp(p, {}, 'emulator', True))
+        self.assertNotEqual(fb.exefs_patch_stamp(p, {}, 'emulator'), fb.exefs_patch_stamp(p, {}, 'emulator', False))
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

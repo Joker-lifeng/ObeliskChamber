@@ -549,7 +549,7 @@ def exefs_order(game):
 
 
 def bss_patches(game):
-    """[mods] bss_patches (off switch, default on): under the eden patch rules a patch record in main's .bss (after data, up to the end
+    """[mods] bss_patches (off switch, default on): under the emulator patch rules a patch record in main's .bss (after data, up to the end
     of the image) gives those bytes an initial value, as on Eden (loader/nso.cpp LoadModule patches the image with bss included):
     Set up grows the data segment over them and shrinks .bss by as much. Off: such a record leaves the mod out, as before."""
     return game_setting(game, 'mods', 'bss_patches', 'true').lower() not in ('0', 'false', 'off', 'no')
@@ -1069,8 +1069,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
-    the cave's code. `rules`: eden / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
-    is read recomp). `bss`: [mods] bss_patches, a record in .bss is applied for a mod read with the eden rules (the data segment grows
+    the cave's code. `rules`: emulator / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
+    is read recomp). `bss`: [mods] bss_patches, a record in .bss is applied for a mod read with the emulator rules (the data segment grows
     over it). -> ([mod names applied], {mod name: why it was left out})."""
     if not patches:
         return [], {}
@@ -1107,7 +1107,7 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
                 left_out[name] = 'none of its patch records is inside main (%s)' % '; '.join(clip_notes)
                 continue
         plan, problem, mine = [], None, {}
-        data_limit = img_end if bss and mod_rules == 'eden' else None
+        data_limit = img_end if bss and mod_rules == 'emulator' else None
         for where, mem in files:
             for off, b in split_at_segments(mem, segs):
                 end = off + len(b)
