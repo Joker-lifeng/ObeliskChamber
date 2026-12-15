@@ -59,7 +59,7 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     d.overlay = true;
     d.overlay_visible_from_frame = 5;
     DWORD h_start = 0, h_end = 0;
-    double mb_start = 0, mb_end = 0;
+    double mb_start = 0, mb_mid = 0, mb_end = 0;
     auto private_mb = [] {
         PROCESS_MEMORY_COUNTERS_EX pm = {sizeof pm};
         GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof pm);
@@ -67,6 +67,7 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     };
     d.per_frame = [&](uint64_t frame, Renderer& r) {
         if (frame == 100) { h_start = handle_count(); mb_start = private_mb(); }
+        if (frame == 400) mb_mid = private_mb();
         if (frame == 699) { h_end = handle_count(); mb_end = private_mb(); }
         const PresentMode order[] = {PresentMode::Mailbox, PresentMode::Immediate, PresentMode::FifoRelaxed, PresentMode::Fifo};
         if (frame % 6 == 0) r.set_present_mode(order[(frame / 6) % 4]);
@@ -79,8 +80,9 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     const SceneRunResult r = run_scene(d);
     print_result("recreation soak", r);
     REQUIRE(r.ok);
-    std::printf("    %llu swapchains created; handles %lu -> %lu, private bytes %.2f -> %.2f MiB between frame 100 and 699\n",
-                static_cast<unsigned long long>(r.renderer.swapchain_creates), static_cast<unsigned long>(h_start), static_cast<unsigned long>(h_end), mb_start, mb_end);
+    std::printf("    %llu swapchains created; handles %lu -> %lu, private bytes %.2f -> %.2f -> %.2f MiB at frames 100, 400 and 699\n",
+                static_cast<unsigned long long>(r.renderer.swapchain_creates), static_cast<unsigned long>(h_start), static_cast<unsigned long>(h_end), mb_start, mb_mid,
+                mb_end);
     CHECK_EQ(r.validation.errors, 0ull);
     CHECK(r.renderer.swapchain_creates >= 200);
     CHECK_EQ(r.memory_end.allocations, 0ull);

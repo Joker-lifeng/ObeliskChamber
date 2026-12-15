@@ -598,7 +598,9 @@ NXTEST(queued_texture_is_transcoded_in_bands) {
 // ---- 4: the cache: the blocks are stored, and a texture with the same storage is served from the entry -------------------------
 NXTEST(encoded_blocks_reach_the_cache) {
     Rig r;
-    if (!bring_up(r, true)) {
+    // A budget the whole texture fits in: on a slow GPU (CI's software Vulkan measured about 200 ms per M texel in the tests before this
+    // one) the default 8 ms queues it for later presents, and run_frame_sync below pumps no presents, so it never reached the cache.
+    if (!bring_up(r, true, "1000")) {
         CHECK(false);
         return;
     }
