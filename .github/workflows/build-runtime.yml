@@ -226,11 +226,6 @@ jobs:
         run: |
           call runtime\scripts\env.cmd
           cd runtime\build\release
-          set CDB="C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
-          if exist %CDB% (%CDB% -lines -c "sxe av; g; .lastevent; .ecxr; kb 40; q" nxrt_gfx_tests.exe gfx_nvn_shaderint) else (echo no cdb at %CDB%)
-          set NXRT_LOG=%CD%\astc_test.log
-          nxrt_gfx_tests.exe gfx_nvn_astc_gpu
-          findstr /i "astc bc7 cache" astc_test.log
-          set NXRT_LOG=
-          for %%i in (1 2 3) do nxrt_gfx_tests.exe gfx_nvn_dlss
+          nxrt_gfx_tests.exe gfx_present | findstr /i "MiB SUMMARY FAILED"
+          for %%i in (1 2 3 4 5 6) do nxrt_gfx_tests.exe gfx_nvn_dlss | findstr /i "panning distance importable SUMMARY FAILED"
           exit /b 0
