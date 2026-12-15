@@ -217,3 +217,20 @@ jobs:
           rem pipe). Empty: none.
           set "EXCLUDE="
           if defined EXCLUDE (ctest --test-dir runtime\build\release --output-on-failure -E "%EXCLUDE%") else (ctest --test-dir runtime\build\release --output-on-failure)
+
+      # TEMPORARY (PR 410 investigation, removed before merge): a stack for the shaderint crash, the ASTC cache test's log, and 3 runs of
+      # the DLSS group.
+      - name: Investigate the failing graphics groups (temporary)
+        if: always()
+        shell: cmd
+        run: |
+          call runtime\scripts\env.cmd
+          cd runtime\build\release
+          set CDB="C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if exist %CDB% (%CDB% -lines -c "sxe av; g; .lastevent; .ecxr; kb 40; q" nxrt_gfx_tests.exe gfx_nvn_shaderint) else (echo no cdb at %CDB%)
+          set NXRT_LOG=%CD%\astc_test.log
+          nxrt_gfx_tests.exe gfx_nvn_astc_gpu
+          findstr /i "astc bc7 cache" astc_test.log
+          set NXRT_LOG=
+          for %%i in (1 2 3) do nxrt_gfx_tests.exe gfx_nvn_dlss
+          exit /b 0
