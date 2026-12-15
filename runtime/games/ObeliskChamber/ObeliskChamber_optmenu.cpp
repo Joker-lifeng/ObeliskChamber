@@ -521,8 +521,8 @@ const Row kRows[] = {
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
     INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
             kPresetNames, kPresetVals, preset_after),
-    INI_ROW(kPageGraphics, "FSR Version", "Used with the FSR 3 upscaler. Auto: FSR 4 on RX 9000 cards that support it, else 3.1. FSR 4 is AMD only and very slow "
-            "on older AMD cards. Applies at once.", "upscale", "fsr_version", "auto", kFsrVerNames, kFsrVerVals, fsr_version_after),
+    INI_ROW(kPageGraphics, "FSR Version", "Used with the FSR 3 upscaler on RX 9000 cards. Auto: FSR 4 when the driver has everything it needs, else 3.1. "
+            "Applies at once.", "upscale", "fsr_version", "auto", kFsrVerNames, kFsrVerVals, fsr_version_after),
     INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
     INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
@@ -1301,14 +1301,15 @@ void menu_help(::Ctx* c) {
     call(c, g_base + kSetText, {menu + kMenuLayout, g_base + kStrInfoTxt, ptr(text)});
     if (const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, g_base + kStrInfo})) call(c, g_base + kAlignUpdate, {align});
 }
-// Which rows the screen shows: the three that belong to one upscaler only when that one (or Auto) is chosen. Read when the screen opens.
+// Which rows the screen shows: the ones that belong to one upscaler only when that one (or Auto) is chosen; FSR Version also only on an
+// RDNA 4 GPU (FSR 4 is AMD's, and on older AMD cards it was a fraction of a frame a second: the ini key stays for those). Read when the screen opens.
 bool row_shown(const Row& r) {
     const bool fsr_ver = r.sec && !std::strcmp(r.sec, "upscale") && !std::strcmp(r.key, "fsr_version");
     if (!fsr_ver && (!r.sec || std::strcmp(r.sec, "dlss") != 0)) return true;
     std::string u = lower(ini("dlss", "upscaler", "taau"));
     if (u == "fsr") u = "fsr3";
+    if (fsr_ver) return (u == "fsr3" || u == "auto") && nxrt::extras::temporal_ffx_fsr4_gpu();
     if (u == "auto") return true;
-    if (fsr_ver) return u == "fsr3";
     if (!std::strcmp(r.key, "preset")) return u == "dlss";
     if (!std::strcmp(r.key, "sharpness")) return u == "fsr3";
     if (!std::strcmp(r.key, "history_weight")) return u == "taau";
