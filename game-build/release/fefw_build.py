@@ -1156,6 +1156,65 @@ def clip_patches_to_image_end(files, img_end, mname='main'):
     return out, notes
 
 
+def may_write_reg(x, r):
+    """Whether instruction word x may change general register r, or ends the run of code after an ADRP of it (when unsure, yes):
+    B / BL, BR / BLR / RET (a call may clobber it); SVC (results in x0..x7); outside loads and stores, an instruction whose Rd
+    (bits 0-4) is r. Loads and stores: a load whose destination (Rt, or Rt2 of a pair) is r; a base r written back (pre / post
+    index); the status register (Rs) of a store-exclusive; CAS / CASP's Rs (and Rs + 1), and the pair exclusives conservatively.
+    A store's source (`stp x0, x9, [sp]`) and a plain load or store off r (`ldr w0, [x8, :lo12:g]`) leave it alone. The ADRP + ADD
+    readers (recomp/nxrecomp/program.py adrp_add_targets, game-build/release/fefw_build.py address_targets and pcrel_targets) share it."""
+    if x & 0x7C000000 == 0x14000000 or x & 0xFF9FFC1F == 0xD61F0000 or x & 0xFFE0001F == 0xD4000001:
+        return True
+    rt, rn, rt2, rs = x & 31, (x >> 5) & 31, (x >> 10) & 31, (x >> 16) & 31
+    if x & 0x0A000000 != 0x08000000:     # not a load or store
+        return rt == r
+    gpr = not x & 0x04000000             # V clear: Rt / Rt2 are general registers
+    if x & 0x3F000000 == 0x08000000:     # exclusives, LDAR / STLR, CAS / CASP
+        if x & 0x00200000:               # o1: CAS, CASP, LDXP / STXP
+            return r in (rt, rt2, rs, (rs + 1) & 31)
+        return r == (rt if x & 0x00400000 else rs)          # L: the loaded register; else a store-exclusive's status
+    if x & 0x3A000000 == 0x28000000:     # LDP / STP (bit 22: load, bit 23: written back)
+        return (gpr and bool(x & 0x00400000) and r in (rt, rt2)) or (r == rn and bool(x & 0x00800000))
+    if x & 0x3B000000 == 0x18000000:     # load literal
+        return gpr and r == rt
+    if x & 0x3B200C00 == 0x38200000:     # atomic memory operations (LDADD, SWP, ...): Rt gets the old value
+        return gpr and r == rt
+    if x & 0x3A000000 == 0x38000000:     # single register: opc (bits 23-22) 00 is a store
+        load = gpr and bool(x & 0x00C00000) and r == rt
+        back = x & 0x3B200000 == 0x38000000 and bool(x & 0x400) and r == rn      # 9-bit offset, bits 11-10 01 post / 11 pre index
+        return load or back
+    if x & 0xBE000000 == 0x0C000000:     # SIMD LD1..LD4 / ST1..ST4 (bit 23: post index)
+        return r == rn and bool(x & 0x00800000)
+    return r in (rt, rn, rt2, rs)        # anything else: when unsure, yes
+
+
+def address_targets(text, ts, pc):
+    """The addresses an ADR at pc makes, or an ADRP at pc with each ADD (64-bit, immediate, unshifted) of the same register within the
+    next 8 instructions, up to where the register may stop holding the page (may_write_reg), as recomp/nxrecomp/program.py
+    adrp_add_targets reads them; text is the text segment's bytes from memory offset ts.
+    [] for anything else."""
+    w = int.from_bytes(text[pc - ts:pc - ts + 4], 'little')
+    if w & 0x1F000000 != 0x10000000:
+        return []
+    imm = sext(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2), 21)
+    if not w & 0x80000000:
+        return [pc + imm]
+    rd, page = w & 31, (pc & ~0xFFF) + (imm << 12)
+    out = []
+    for k in range(1, 9):
+        q = pc + 4 * k - ts
+        if q + 4 > len(text):
+            break
+        x = int.from_bytes(text[q:q + 4], 'little')
+        if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
+            out.append(page + ((x >> 10) & 0xFFF))
+            if x & 31 == rd:
+                break
+        elif may_write_reg(x, rd):
+            break
+    return out
+
+
 def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None, bss=False, module=0, written=None):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
@@ -1285,9 +1344,11 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
         if len(body[i]) > segs[i][2]:
             progress('verify', 0, 1, "%s's %s grows by %d bytes for a code cave (0x%x..0x%x)"
                      % (mname, name, len(body[i]) - segs[i][2], segs[i][1] + segs[i][2], segs[i][1] + len(body[i])))
-    # the lifter finds code by the B / BL that reach it (recomp/nxrecomp/funcs.py); a cave entered another way (a pointer in data, a
-    # conditional branch) may not run as the mod meant. Only the mods' own bytes can branch into a cave, so only those are read.
+    # the lifter finds code by the B / BL that reach it (recomp/nxrecomp/funcs.py, lift discovery) and by the pointers and ADR / ADRP + ADD
+    # in mod-patched bytes that point at it (recomp/nxrecomp/program.py mod_code_refs); a cave entered another way (an address computed
+    # at run time, only a conditional branch) may not run as the mod meant. Only the mods' own bytes can reach a cave, so only those are read.
     ts = segs[0][1]
+    ds = segs[2][1]
     for name, (lo, hi) in caves.items():
         kinds = set()
         for _, where, mem in patches:
@@ -1297,15 +1358,22 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
                 for a in range((off + 3) & ~3, off + len(b) - 3, 4):
                     if lo <= a < hi or not ts <= a < ts + len(body[0]):
                         continue
-                    k = branch_target(int.from_bytes(body[0][a - ts:a - ts + 4], 'little'), a)
+                    w = int.from_bytes(body[0][a - ts:a - ts + 4], 'little')
+                    k = branch_target(w, a)
                     if k and lo <= k[1] < hi:
                         kinds.add(k[0])
-        if not kinds & {'b', 'bl'}:
-            progress('verify', 0, 1, 'Note: %s has code after %s\'s code (0x%x..0x%x) that no B or BL of its patches reaches: if the '
-                     'game gets there another way, that path may crash. Tell the mod\'s author.' % (name, mname, lo, hi))
+                    if any(lo <= t < hi for t in address_targets(body[0], ts, a)):
+                        kinds.add('addr')
+                de = ds + segs[2][2]           # the dump's data only: a value written in .bss is no relocated pointer
+                for a in range(max(off & ~7, ds), min(off + len(b), de), 8):     # a pointer the mod wrote in data
+                    if a + 8 <= de and lo <= int.from_bytes(body[2][a - ds:a - ds + 8], 'little') < hi:
+                        kinds.add('ptr')
+        if not kinds & {'b', 'bl', 'addr', 'ptr'}:
+            progress('verify', 0, 1, 'Note: %s has code after %s\'s code (0x%x..0x%x) that no B or BL, pointer or ADR / ADRP of its patches '
+                     'reaches: if the game gets there another way, that path may crash. Tell the mod\'s author.' % (name, mname, lo, hi))
         elif 'cond' in kinds:
-            progress('verify', 0, 1, 'Note: %s branches into its code after %s\'s code with a conditional branch as well; only B and BL '
-                     'are sure to be lifted as entries.' % (name, mname))
+            progress('verify', 0, 1, 'Note: %s branches into its code after %s\'s code with a conditional branch as well; only B and BL, '
+                     'pointers and ADR / ADRP are sure to be lifted as entries.' % (name, mname))
     tmp = main_path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(out)
@@ -1875,38 +1943,6 @@ def map_cross_file_target(layout, base, pc, target):
         if off <= t < off + size:
             return name, b + (t - off)
     return None, target
-
-
-def may_write_reg(x, r):
-    """Whether instruction word x may change general register r, or ends the run of code after an ADRP of it (when unsure, yes):
-    B / BL, BR / BLR / RET (a call may clobber it); SVC (results in x0..x7); outside loads and stores, an instruction whose Rd
-    (bits 0-4) is r. Loads and stores: a load whose destination (Rt, or Rt2 of a pair) is r; a base r written back (pre / post
-    index); the status register (Rs) of a store-exclusive; CAS / CASP's Rs (and Rs + 1), and the pair exclusives conservatively.
-    A store's source (`stp x0, x9, [sp]`) and a plain load or store off r (`ldr w0, [x8, :lo12:g]`) leave it alone. The ADRP + ADD
-    readers (recomp/nxrecomp/program.py adrp_add_targets, game-build/release/fefw_build.py address_targets and pcrel_targets) share it."""
-    if x & 0x7C000000 == 0x14000000 or x & 0xFF9FFC1F == 0xD61F0000 or x & 0xFFE0001F == 0xD4000001:
-        return True
-    rt, rn, rt2, rs = x & 31, (x >> 5) & 31, (x >> 10) & 31, (x >> 16) & 31
-    if x & 0x0A000000 != 0x08000000:     # not a load or store
-        return rt == r
-    gpr = not x & 0x04000000             # V clear: Rt / Rt2 are general registers
-    if x & 0x3F000000 == 0x08000000:     # exclusives, LDAR / STLR, CAS / CASP
-        if x & 0x00200000:               # o1: CAS, CASP, LDXP / STXP
-            return r in (rt, rt2, rs, (rs + 1) & 31)
-        return r == (rt if x & 0x00400000 else rs)          # L: the loaded register; else a store-exclusive's status
-    if x & 0x3A000000 == 0x28000000:     # LDP / STP (bit 22: load, bit 23: written back)
-        return (gpr and bool(x & 0x00400000) and r in (rt, rt2)) or (r == rn and bool(x & 0x00800000))
-    if x & 0x3B000000 == 0x18000000:     # load literal
-        return gpr and r == rt
-    if x & 0x3B200C00 == 0x38200000:     # atomic memory operations (LDADD, SWP, ...): Rt gets the old value
-        return gpr and r == rt
-    if x & 0x3A000000 == 0x38000000:     # single register: opc (bits 23-22) 00 is a store
-        load = gpr and bool(x & 0x00C00000) and r == rt
-        back = x & 0x3B200000 == 0x38000000 and bool(x & 0x400) and r == rn      # 9-bit offset, bits 11-10 01 post / 11 pre index
-        return load or back
-    if x & 0xBE000000 == 0x0C000000:     # SIMD LD1..LD4 / ST1..ST4 (bit 23: post index)
-        return r == rn and bool(x & 0x00800000)
-    return r in (rt, rn, rt2, rs)        # anything else: when unsure, yes
 
 
 def pcrel_targets(w, pc, next_words=()):
