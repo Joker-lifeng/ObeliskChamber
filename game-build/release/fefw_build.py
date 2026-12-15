@@ -814,12 +814,14 @@ def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
             continue
         if emulator and val[:1] not in '"\'' and len(val.split()) > 1:
             joined += 1
-            if len(m.group(1)) != 8 and line[:2].lower() != '0x':
+            if len(m.group(1)) != 8 and line[:2].lower() != '0x' and not all(
+                    all(c in '0123456789abcdefABCDEF' for c in g) for g in val.split()):
                 # a title inside a block whose first word reads as hex and whose last group too ("Add Money 50"): Eden's
                 # IPSwitchCompiler takes every line in a block as a patch, so it writes this; so does Set up, with a note
-                note('%s:%d: "%s" looks like a title, but inside a block it is read as a patch, as on Eden: it writes %s at 0x%x. '
+                # (a short address with spaced hex bytes, "4A10 00 00 80 52", is a patch line and gets none)
+                note('line %d: "%s" looks like a title, but inside a block it is read as a patch, as on Eden: it writes %s at 0x%x. '
                      'If it is a title, put // before it (or move it above the block\'s @enabled)'
-                     % (where, ln, line, b.hex().upper(), int(m.group(1), 16) + shift))
+                     % (ln, line, b.hex().upper(), int(m.group(1), 16) + shift))
         out.append((int(m.group(1), 16) + shift, b))
     if bid is None:
         raise Fail('%s has no @nsobid line, so it cannot be matched to the game version' % where)
