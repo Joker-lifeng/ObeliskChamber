@@ -738,7 +738,8 @@ def pchtxt_bytes(val, little, emulator=False):
 
 def c_strtoll(text):
     """The number at the start of text as C's strtoll(text, nullptr, 0) reads it (Eden's @flag offset_shift): optional sign, then 0x
-    hex, a leading 0 octal, else decimal; reading stops at the first character that does not fit; nothing readable is 0."""
+    hex, a leading 0 octal, else decimal; reading stops at the first character that does not fit; nothing readable is 0; a value
+    past the signed 64-bit range is clamped to it, as strtoll does (ERANGE)."""
     t = text.lstrip(' \t')
     sign = 1
     if t[:1] in '+-' and t:
@@ -756,7 +757,7 @@ def c_strtoll(text):
         if d < 0:
             break
         n = n * base + d
-    return sign * n
+    return max(-(1 << 63), min((1 << 63) - 1, sign * n))
 
 
 def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
