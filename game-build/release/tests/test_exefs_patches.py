@@ -316,7 +316,7 @@ class ExefsOrder(Base):
         os.makedirs(os.path.join(self.game, 'mods', 'Zebra', 'exefs'))
         names = [n for n, _ in fb.find_mod_dirs(os.path.join(self.game, 'mods'))]
         self.assertLess(names.index('contents/%016X/Alpha' % fb.PROGRAM_ID), names.index('Zebra'))
-        os.environ['NXRT_MODS_EXEFS_ORDER'] = 'eden'
+        os.environ['NXRT_MODS_EXEFS_ORDER'] = 'case_sensitive'
         names = [n for n, _ in fb.find_mod_dirs(os.path.join(self.game, 'mods'))]
         self.assertLess(names.index('contents/%016X/Alpha' % fb.PROGRAM_ID), names.index('Zebra'))
 
