@@ -483,7 +483,7 @@ bool has_exefs_patches(const RomfsMod& m) {
 }
 
 // What the last Set up did with each mod's exefs patches: <[fs] exefs>/exefs_mods.txt (fefw_build.py write_exefs_record), lines
-// "applied<TAB>mod", "left out<TAB>mod<TAB>why", "not used<TAB>mod". Empty when the file is missing (no Set up since, or no patches).
+// "applied<TAB>mod[<TAB>notes]", "left out<TAB>mod<TAB>why", "not used<TAB>mod". Empty when the file is missing (no Set up since, or no patches).
 std::map<std::string, std::pair<std::string, std::string>> exefs_record() {
     std::map<std::string, std::pair<std::string, std::string>> out;
     const std::string dir = config_get_str("fs", "exefs", "");
@@ -511,10 +511,14 @@ void log_exefs_patches(const RomfsMod& m, const std::map<std::string, std::pair<
         NXLOG_I("mods", "%s: exefs files other than .ips / .ips32 / .pchtxt patches and DLLs are not used", m.name.c_str());
     else if (it == rec.end())
         NXLOG_W("mods", "%s: exefs patches are not in this build (Set up applies them, not the start-up): press Set up to apply them", m.name.c_str());
+    else if (it->second.first == "applied" && !it->second.second.empty())   // notes about lines read as Eden reads them ([mods] patch_rules)
+        NXLOG_W("mods", "%s: exefs patches applied by Set up, with notes: %s", m.name.c_str(), it->second.second.c_str());
     else if (it->second.first == "applied")
         NXLOG_I("mods", "%s: exefs patches applied by Set up", m.name.c_str());
     else if (it->second.first == "left out")
         NXLOG_W("mods", "%s: exefs patches left out by the last Set up: %s", m.name.c_str(), it->second.second.c_str());
+    else if (!it->second.second.empty())   // "not used" with notes: e.g. a pchtxt with no @enabled line, read as Eden reads it
+        NXLOG_W("mods", "%s: no exefs patch line applies to this main: %s", m.name.c_str(), it->second.second.c_str());
     else
         NXLOG_I("mods", "%s: exefs patches are for another version of the game (none for this main)", m.name.c_str());
 }

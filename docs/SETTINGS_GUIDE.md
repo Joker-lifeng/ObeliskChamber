@@ -54,9 +54,10 @@ The defaults handle mods made for Eden, yuzu, fefw-recomp and EmblemWeave the wa
 | `[fefw] mod_menu` | `true` | **DLC / Mods** on the title screen | `false` for the game's own DLC entry |
 | `[gfx] mods_key` | `F8` | Shows the Mods window, where code mods put their panels | Another mod uses F8 |
 | `[memory] unmapped_access` | `zero` | A mod that reads memory nothing is mapped at reads zeros, as on the emulators, instead of crashing | Leave it |
+| `[mods] patch_rules` | `emulator` | Code patches made for emulators (`.pchtxt`, `.ips`) patch the same bytes as on Eden | A patch made for fefw-recomp or EmblemWeave works there but not here: add `patch_rules = recomp` to that mod's `mod.ini` (or set `recomp` here for every mod), then run Set up |
 
 Being tested (off by default, for mods that behave differently here than on Eden): `[fs] mod_name_case = exact`,
-`[mods] exefs_order = eden` and `[memory] unmapped_eden = true`. CONFIG.md explains each one.
+`[mods] exefs_order = case_sensitive` and `[memory] unmapped_eden = true`. CONFIG.md explains each one.
 
 ## Graphics presets
 

@@ -343,8 +343,9 @@ def check(game, variant):
     try:
         load_tune(game, quiet=True)
         bid = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['main_build_id']
-        found, left_out, _ = collect_exefs_patches(game, bid)
-        patch_stamp = exefs_patch_stamp(found, left_out)
+        rules_by_mod = {}
+        found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
+        patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod)
         sites_stamp = mod_sites_stamp(collect_mod_sites(game, bid))
     except Fail as e:
         return False, str(e)
@@ -473,7 +474,7 @@ def find_mod_dirs(root, include_off=False):
 
     if os.path.isdir(root):
         walk(root, '', 0)
-    if exefs_order(os.path.dirname(os.path.abspath(root))) == 'eden':
+    if exefs_order(os.path.dirname(os.path.abspath(root))) == 'case_sensitive':
         return sorted(out, key=lambda t: t[0])     # name bytes (str order is code-point order, the UTF-8 byte order), as on Eden
     return sorted(out, key=lambda t: t[0].lower())
 
@@ -521,12 +522,61 @@ def game_setting(game, section, key, default):
 
 
 def exefs_order(game):
-    """[mods] exefs_order (A/B, default lower): the order the installed mods' exefs patches are applied in, the later winning where
-    two write the same bytes. `lower`: by name ignoring case (as before). `eden`: by name bytes, case first (`B` before `a`), as
-    Fortune's Eden 1.7.6.13 does (src/core/file_sys/patch_manager.cpp, PatchExeFS: patch_dirs sorted by GetName() <, applied in that
-    order), so a mod pack tested there gets the same bytes."""
-    v = game_setting(game, 'mods', 'exefs_order', 'lower').lower()
-    return 'eden' if v == 'eden' else 'lower'
+    """[mods] exefs_order (A/B, default ignore_case): the order the installed mods' exefs patches are applied in, the later winning
+    where two write the same bytes. `ignore_case`: by name ignoring case (as before). `case_sensitive`: by name bytes, capitals first
+    (`B` before `a`), as Fortune's Eden 1.7.6.13 does (src/core/file_sys/patch_manager.cpp, PatchExeFS: patch_dirs sorted by
+    GetName() <, applied in that order), so a mod pack tested there gets the same bytes. The values from before, `lower` and `eden`,
+    still mean ignore_case and case_sensitive."""
+    v = game_setting(game, 'mods', 'exefs_order', 'ignore_case').lower()
+    return 'case_sensitive' if v in ('case_sensitive', 'eden') else 'ignore_case'
+
+
+def patch_rules(game):
+    """[mods] patch_rules (default emulator): how Set up reads .pchtxt files and treats patch records outside main, so a mod writes the
+    bytes it writes on Eden (src/core/file_sys/ips_layer.cpp IPSwitchCompiler and PatchIPS, patch_manager.cpp PatchNSO, read in Eden
+    master and Eglantine 42c222fd; GPL-3.0-or-later, rules only, no code). `emulator`: offset_shift read as a C number (0x hex, leading 0
+    octal, else decimal), a spaced value writes only its last group of hex digits, lines before the first @enabled / @disabled are
+    passed over, '...' strings and Eden's escapes, a lone / starts a comment, the last @nsobid counts, and a record below 0x100 or past
+    the end of main's image (data + bss, to the page) is dropped (an IPS file with an offset past the end is dropped whole) instead of
+    leaving the mod out. `recomp`: the rules before (EmblemWeave's reading: every hex group joined, lines before a block applied,
+    offset_shift always hex, any such record leaves the mod out)."""
+    v = game_setting(game, 'mods', 'patch_rules', 'emulator').lower()
+    return 'recomp' if v == 'recomp' else 'emulator'
+
+
+# The values a mod's mod.ini may give patch_rules: emulator, or recomp (as the other recomps of this game read patches: EmblemWeave and
+# fefw-recomp)
+MOD_RULES = {'emulator': 'emulator', 'recomp': 'recomp'}
+
+
+def mod_ini_value(d, key):
+    """The value of `key` in the mod's mod.ini (lower case, comments after # or ; dropped), or None when the file or line is missing.
+    The last such line counts."""
+    out = None
+    try:
+        with open(os.path.join(d, 'mod.ini'), encoding='utf-8-sig', errors='replace') as f:
+            for line in f:
+                line = line.split('#')[0].split(';')[0]
+                if '=' not in line:
+                    continue
+                k, v = (x.strip().lower() for x in line.split('=', 1))
+                if k == key:
+                    out = v[1:-1].strip() if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'' else v
+    except OSError:
+        pass
+    return out
+
+
+def mod_patch_rules(d, default):
+    """The patch rules of one mod: the line "patch_rules = emulator | recomp" in its mod.ini (a mod made for another recomp of this game,
+    EmblemWeave or fefw-recomp, says recomp), else `default` ([mods] patch_rules). -> (rules, from mod.ini,
+    the value when it is not one of these)."""
+    v = mod_ini_value(d, 'patch_rules')
+    if v is None or v == '':
+        return default, False, None
+    if v in MOD_RULES:
+        return MOD_RULES[v], True, None
+    return default, False, v
 
 
 def bid_matches(text, build_id):
@@ -559,7 +609,7 @@ def parse_ips(data, where):
             if p + 3 > len(data):
                 raise Fail('%s: an RLE record is cut short' % where)
             count = int.from_bytes(data[p:p + 2], 'big')
-            out.append((off, bytes([data[p + 2]]) * count))
+            out.append((off, RleBytes(bytes([data[p + 2]]) * count)))
             p += 3
         else:
             if p + size > len(data):
@@ -568,66 +618,129 @@ def parse_ips(data, where):
             p += size
 
 
+class RleBytes(bytes):
+    """The bytes of an IPS RLE record: Eden cuts one that runs past the end of the image, where a plain record drops the file."""
+
+
 PCHTXT_LINE = re.compile(r'^(?:0[xX])?([0-9A-Fa-f]+)\s+(.+)$')
 
 
-def pchtxt_strip_comment(raw):
-    """The line without a // comment; a // inside a "string" (after a backslash-free quote) is part of the string."""
-    q = False
+def pchtxt_strip_comment(raw, emulator=False):
+    """The line without its comment: // (with emulator, a lone / or a #, as Eden's IPSwitchCompiler); a / or # inside a "string" (or,
+    with emulator, a 'string') is part of the string."""
+    q = None
     i = 0
     while i < len(raw):
         c = raw[i]
         if c == '\\' and q:
             i += 2
             continue
-        if c == '"':
-            q = not q
-        elif c == '/' and not q and raw[i + 1:i + 2] == '/':
+        if c == '"' or (emulator and c == "'"):
+            q = None if q == c else (q or c)
+        elif not q and c == '/' and (emulator or raw[i + 1:i + 2] == '/'):
+            return raw[:i].strip()
+        elif not q and emulator and c == '#' and i > 0:
             return raw[:i].strip()
         i += 1
     return raw.strip()
 
 
-def pchtxt_bytes(val, little):
-    """The value of a pchtxt patch line: "a string" (C escapes) or hex bytes, run together (IPSwitch) or two digits per token
-    (EmblemWeave's patches.rs) -> bytes, or None when it is neither."""
-    if val.startswith('"'):
-        if not val.endswith('"') or len(val) < 2:
+PCHTXT_ESCAPES = {'a': 7, 'b': 8, 'e': 27, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11, '?': 63}
+
+
+def unescape_pchtxt_text(body):
+    """A pchtxt string's bytes as Eden's EscapeStringSequences makes them: \\a \\b \\e \\f \\n \\r \\t \\v \\? are control codes, any
+    other escaped character is itself (so \\x41 writes x41, \\\\ a backslash)."""
+    raw = body.encode('utf-8')
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        if raw[i] == 0x5C and i + 1 < len(raw):
+            c = chr(raw[i + 1])
+            out.append(PCHTXT_ESCAPES.get(c, raw[i + 1]))
+            i += 2
+        else:
+            out.append(raw[i])
+            i += 1
+    return bytes(out)
+
+
+def pchtxt_bytes(val, little, emulator=False):
+    """The value of a pchtxt patch line: "a string" or hex bytes -> bytes, or None when it is neither. Hex: with emulator, only the last
+    group (Eden's IPSwitchCompiler takes the text after the last space), else every group run together (IPSwitch, EmblemWeave's
+    patches.rs). Strings: with emulator, '...' too and Eden's escapes, else C escapes."""
+    if val[:1] == '"' or (emulator and val[:1] == "'"):
+        if not val.endswith(val[0]) or len(val) < 2:
             return None
+        if emulator:
+            return unescape_pchtxt_text(val[1:-1])
         try:
             return val[1:-1].encode('utf-8').decode('unicode_escape').encode('latin-1')
         except (UnicodeDecodeError, UnicodeEncodeError):
             return None
-    hx = re.sub(r'\s+', '', val)
+    hx = val.split()[-1] if emulator else re.sub(r'\s+', '', val)
     if not hx or len(hx) % 2 or any(c not in '0123456789abcdefABCDEF' for c in hx):
         return None
     b = bytes.fromhex(hx)
     return b   # written as typed: @little-endian / @big-endian change nothing, as on Eden (common/hex_util.cpp), Ryujinx and EmblemWeave
 
 
-def parse_pchtxt(text, where, build_id):
-    """IPSwitch .pchtxt: @nsobid-<id>, @flag offset_shift <n>, @enabled / @disabled blocks, @stop, @little-endian / @big-endian,
-    `ADDR HEXBYTES` and `ADDR "string"` lines, // ; # comments. -> [(file offset, bytes)], or None when it is for another build.
+def c_strtoll(text):
+    """The number at the start of text as C's strtoll(text, nullptr, 0) reads it (Eden's @flag offset_shift): optional sign, then 0x
+    hex, a leading 0 octal, else decimal; reading stops at the first character that does not fit; nothing readable is 0; a value
+    past the signed 64-bit range is clamped to it, as strtoll does (ERANGE)."""
+    t = text.lstrip(' \t')
+    sign = 1
+    if t[:1] in '+-' and t:
+        sign = -1 if t[0] == '-' else 1
+        t = t[1:]
+    if t[:2].lower() == '0x' and t[2:3] and t[2].lower() in '0123456789abcdef':
+        base, t, digits = 16, t[2:], '0123456789abcdef'
+    elif t[:1] == '0':
+        base, digits = 8, '01234567'
+    else:
+        base, digits = 10, '0123456789'
+    n = 0
+    for c in t:
+        d = digits.find(c.lower())
+        if d < 0:
+            break
+        n = n * base + d
+    return max(-(1 << 63), min((1 << 63) - 1, sign * n))
 
-    Read as EmblemWeave reads it (apps/emblemweave/src/patches.rs), so a mod made for either applies the same here: lines before
-    the first @enabled / @disabled apply, ADDR may have any number of digits and a 0x, and the offset shift is hexadecimal with
-    or without 0x. Beyond that, a block's title line that is not an address and bytes ("Add 60 FPS") is passed over, where
-    EmblemWeave refuses the file."""
+
+def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
+    """IPSwitch .pchtxt: @nsobid-<id>, @flag offset_shift <n>, @enabled / @disabled blocks, @stop, @little-endian / @big-endian,
+    `ADDR HEXBYTES` and `ADDR "string"` lines, comments. -> [(file offset, bytes)], or None when it is for another build. Notes
+    about lines read differently from other readers go to `notes` (a list) when given.
+
+    rules = 'emulator' ([mods] patch_rules, the default for Set up): read as Eden's IPSwitchCompiler reads it (patch_rules says how), so
+    a mod tested there writes the same bytes. rules = 'recomp': read as EmblemWeave reads it (apps/emblemweave/src/patches.rs):
+    lines before the first @enabled / @disabled apply, every hex group of a value is joined, ADDR may have any number of digits and
+    a 0x, and the offset shift is hexadecimal with or without 0x. Either way a block's title line that is not an address and bytes
+    ("Add 60 FPS") is passed over, and ; lines are comments."""
+    emulator = rules == 'emulator'
     out = []
     shift = 0
-    enabled = True
+    enabled = None if emulator else True     # Eden: nothing applies before the first block
     little = False
     bid = None
+    skipped_pre = joined = 0
+    pending = []                         # emulator: notes and the first malformed line, kept until the last @nsobid is known
+    bad = None
+
+    def note(msg):
+        pending.append('%s: %s' % (where, msg))
     for ln, raw in enumerate(text.splitlines(), 1):
-        line = pchtxt_strip_comment(raw)
+        line = pchtxt_strip_comment(raw, emulator)
         if not line or line[0] in ';#':
             continue
         low = line.lower()
         if low.startswith('@nsobid-'):
             bid = line[8:].strip()
-            if not bid_matches(bid, build_id):
+            if not emulator and not bid_matches(bid, build_id):
                 return None
-            continue
+            continue                     # emulator: the last @nsobid counts (checked at the end)
         if low == '@stop':
             break
         if low == '@enabled':
@@ -646,6 +759,13 @@ def parse_pchtxt(text, where, build_id):
             parts = line.split()
             if len(parts) >= 3 and parts[1].lower() == 'offset_shift':
                 v = parts[2]
+                if emulator:
+                    shift = c_strtoll(v)
+                    body = v.lstrip('+-')
+                    if body[:2].lower() != '0x' and body.strip('0') and c_strtoll(v) != c_strtoll(('-0x' if v.startswith('-') else '0x') + body):
+                        note('line %d: @flag offset_shift %s is read as %s, as on Eden (write 0x%s for hexadecimal)'
+                             % (ln, v, shift, body))
+                    continue
                 neg = v.startswith('-')
                 body = v[1:] if neg else v
                 if body[:2].lower() == '0x':
@@ -662,34 +782,63 @@ def parse_pchtxt(text, where, build_id):
         if not m:
             continue                     # a title line between blocks ("Add 60 FPS")
         val = m.group(2).strip()
-        b = pchtxt_bytes(val, little)
+        b = pchtxt_bytes(val, little, emulator)
         if b is None:
             if len(m.group(1)) == 8 and not line[:2].lower() == '0x' and enabled:
-                raise Fail('%s:%d: %s is not hex bytes or a closed "string"' % (where, ln, val))
+                msg = '%s:%d: %s is not hex bytes or a closed "string"' % (where, ln, val)
+                if not emulator:
+                    raise Fail(msg)
+                bad = bad or msg             # raised only if the file turns out to be for this main
+                continue
             continue                     # a title that starts with a hex-looking word ("Add 60 FPS", "Fade in")
+        if enabled is None:
+            skipped_pre += 1
+            continue
         if not enabled:
             continue
-        out.append((int(m.group(1), 16) + shift, b))
+        raw_addr = int(m.group(1), 16) + shift
+        if emulator:
+            # Eden: strtoul (32-bit on Windows, so a longer address saturates to 0xFFFFFFFF) plus the shift, kept as a u32 record
+            # offset (ips_layer.cpp IPSwitchCompiler::Parse), so the sum wraps; an offset past the image is then skipped as usual
+            addr = (min(int(m.group(1), 16), 0xFFFFFFFF) + shift) & 0xFFFFFFFF
+            if addr != raw_addr:
+                note('line %d: the address %s%+d is read as 0x%x, as on Eden (32-bit offsets)' % (ln, m.group(1), shift, addr))
+        elif not 0 <= raw_addr < 1 << 32:
+            raise Fail('%s: line %d: the address 0x%x is not a 32-bit offset' % (where, ln, raw_addr))
+        else:
+            addr = raw_addr
+        if emulator and val[:1] not in '"\'' and len(val.split()) > 1:
+            joined += 1
+            if len(m.group(1)) != 8 and line[:2].lower() != '0x' and not all(
+                    all(c in '0123456789abcdefABCDEF' for c in g) for g in val.split()):
+                # a title inside a block whose first word reads as hex and whose last group too ("Add Money 50"): Eden's
+                # IPSwitchCompiler takes every line in a block as a patch, so it writes this; so does Set up, with a note
+                # (a short address with spaced hex bytes, "4A10 00 00 80 52", is a patch line and gets none)
+                note('line %d: "%s" looks like a title, but inside a block it is read as a patch, as on Eden: it writes %s at 0x%x. '
+                     'If it is a title, put // before it (or move it above the block\'s @enabled)'
+                     % (ln, line, b.hex().upper(), addr))
+        out.append((addr, b))
     if bid is None:
         raise Fail('%s has no @nsobid line, so it cannot be matched to the game version' % where)
+    if emulator and not bid_matches(bid, build_id):
+        return None                      # another version: its notes and malformed lines do not matter here
+    if bad:
+        raise Fail(bad)
+    if skipped_pre:
+        note('%d patch line(s) before the first @enabled or @disabled are not applied, as on Eden' % skipped_pre)
+    if joined:
+        note('%d value(s) written in spaced groups: only the last group of each is written, as on Eden (write the bytes '
+             'without spaces to patch them all)' % joined)
+    if notes is not None:
+        notes.extend(pending)
     return out
 
 
 def mod_exefs_on(d):
     """The exefs switch of the mod's mod.ini (the game's mod menu writes it; runtime/src/services/common.cpp read_mod_state): a line
     "exefs = off" (or 0, false, no) leaves the mod's exefs patches out. A missing file or line means on."""
-    try:
-        with open(os.path.join(d, 'mod.ini'), encoding='utf-8', errors='replace') as f:
-            for line in f:
-                line = line.split('#')[0].split(';')[0]
-                if '=' not in line:
-                    continue
-                k, v = (x.strip().lower() for x in line.split('=', 1))
-                if k == 'exefs':
-                    return v not in ('off', '0', 'false', 'no')
-    except OSError:
-        pass
-    return True
+    v = mod_ini_value(d, 'exefs')
+    return v is None or v not in ('off', '0', 'false', 'no')
 
 
 def exefs_files(ex):
@@ -705,22 +854,35 @@ def exefs_files(ex):
     return out
 
 
-def collect_exefs_patches(game, build_id):
+def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
     """The exefs patches of the installed mods for main: ([(mod name, file, [(memory offset, bytes)])] in the order they apply,
-    {mod name: why it is left out}, [mod names with patch files but none for this main]). IPS files count when their name is main's
-    build ID; pchtxt files when their @nsobid is. A mod with a patch file that cannot be read is left out whole (the others still
-    apply): half of a mod's patches could leave the game in a state its author never tried."""
+    {mod name: why it is left out}, [mod names with patch files but none for this main]). IPS files count when their name (up to
+    its first dot) is main's build ID; pchtxt files when their @nsobid is. A mod with a patch file that cannot be read is left out
+    whole (the others still apply): half of a mod's patches could leave the game in a state its author never tried. With
+    [mods] patch_rules = emulator (default), a record below offset 0x100 loses its bytes there, as on Eden (PatchNSO copies the header
+    back over them), with a note; with recomp it leaves the mod out. A mod's mod.ini line "patch_rules = emulator | recomp" sets the
+    rules for that mod alone (mod_patch_rules). Notes go to `notes` (a list) when given; each mod's rules go to `rules_by_mod` (a dict
+    of mod name -> emulator / recomp) when given."""
+    default = patch_rules(game)
     found, left_out, unused = [], {}, []
     for name, d in find_mod_dirs(os.path.join(game, 'mods')):
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex) or not mod_exefs_on(d):
             continue
+        rules, from_ini, bad_value = mod_patch_rules(d, default)
+        if rules_by_mod is not None:
+            rules_by_mod[name] = rules
         mine, any_file = [], False
+        mod_notes, read_notes = [], 0     # read_notes: notes about pchtxt lines Eden reads differently from EmblemWeave
+        if bad_value is not None:
+            mod_notes.append('%s/mod.ini: patch_rules = %s is not emulator or recomp, %s is used' % (name, bad_value, rules))
         try:
             for rel, p in exefs_files(ex):
                 f = os.path.basename(rel)
                 stem, ext = os.path.splitext(f)
                 ext = ext.lower()
+                if rules == 'emulator':
+                    stem = f.split('.', 1)[0]   # the build ID ends at the first dot, as on Eden
                 where = '%s/exefs/%s' % (name, rel)
                 if ext in ('.ips', '.ips32'):
                     any_file = True
@@ -729,7 +891,9 @@ def collect_exefs_patches(game, build_id):
                     recs = parse_ips(open(p, 'rb').read(), where)
                 elif ext == '.pchtxt':
                     any_file = True
-                    recs = parse_pchtxt(open(p, encoding='utf-8-sig', errors='replace').read(), where, build_id)
+                    before = len(mod_notes)
+                    recs = parse_pchtxt(open(p, encoding='utf-8-sig', errors='replace').read(), where, build_id, rules, mod_notes)
+                    read_notes += len(mod_notes) - before
                     if recs is None:
                         continue
                 else:
@@ -737,7 +901,12 @@ def collect_exefs_patches(game, build_id):
                 mem = []
                 for off, b in recs:
                     if off < NSO_HEADER:
-                        raise Fail('%s: offset 0x%x is inside the NSO header (patches start at 0x100)' % (where, off))
+                        if rules != 'emulator':
+                            raise Fail('%s: offset 0x%x is inside the NSO header (patches start at 0x100)' % (where, off))
+                        mod_notes.append('%s: the bytes at 0x%x..0x%x are in the NSO header and are not written, as on Eden '
+                                         '(patches start at 0x100)' % (where, off, min(off + len(b), NSO_HEADER)))
+                        b = b[NSO_HEADER - off:]
+                        off = NSO_HEADER
                     if b:
                         mem.append((off - NSO_HEADER, b))
                 if mem:
@@ -748,6 +917,14 @@ def collect_exefs_patches(game, build_id):
         except OSError as e:
             left_out[name] = 'cannot read %s/exefs: %s' % (name, e)
             continue
+        finally:
+            # a mod read the Eden way whose lines Eden reads differently was most likely made for EmblemWeave or fefw-recomp: say how
+            # to read it their way (only when its mod.ini does not choose already)
+            if rules == 'emulator' and not from_ini and read_notes:
+                mod_notes.append('%s: if this mod was made for another recomp (EmblemWeave, fefw-recomp), add the line "patch_rules = recomp" to '
+                                 '%s/mod.ini and run Set up again' % (name, name))
+            if notes is not None:
+                notes.extend(mod_notes)
         if mine:
             found += mine
         elif any_file:
@@ -755,16 +932,23 @@ def collect_exefs_patches(game, build_id):
     return found, left_out, unused
 
 
-def exefs_patch_stamp(patches, left_out=None):
-    """One hash over what the patches write, in order (a changed disabled block or comment does not build again), and the mods
-    left out with the reason, so fixing or removing one builds again."""
+def exefs_patch_stamp(patches, left_out=None, rules=None):
+    """One hash over what the patches write, in order (a changed disabled block or comment does not build again), the mods left
+    out with the reason, so fixing or removing one builds again, and the rules (one name, or {mod name: rules}), so changing
+    [mods] patch_rules or a mod's mod.ini patch_rules builds again."""
     if not patches and not left_out:
         return None
     h = hashlib.sha256()
-    for name, where, mem in patches:
+    if isinstance(rules, dict):          # what apply_exefs_patches drops or cuts depends on each mod's rules
+        for name in sorted({n for n, _, _ in patches} | set(left_out or {})):
+            h.update(('patch_rules %s\0%s\0' % (name, rules.get(name, 'recomp'))).encode())
+    elif rules:
+        h.update(('patch_rules %s\0' % rules).encode())
+    h.update(b'record kinds\0')          # each record says whether it is an IPS RLE record: the emulator rules cut one past the image
+    for name, where, mem in patches:     # and drop the file for a plain one, so the same bytes in the other kind build differently
         h.update(('%s\0' % where).encode())
         for off, b in mem:
-            h.update(off.to_bytes(8, 'little') + len(b).to_bytes(4, 'little') + b)
+            h.update((b'R' if isinstance(b, RleBytes) else b'P') + off.to_bytes(8, 'little') + len(b).to_bytes(4, 'little') + b)
     for name in sorted(left_out or {}):
         h.update(('left out %s\0%s\0' % (name, left_out[name])).encode())
     return h.hexdigest()
@@ -815,6 +999,45 @@ def branch_target(word, pc):
     if word & 0x7E000000 == 0x36000000:
         return 'cond', pc + sext((word >> 5) & 0x3FFF, 14) * 4
     return None
+
+
+def nso_image_end(data, segs):
+    """The end of the module image Eden patches (loader/nso.cpp LoadModule): data's end plus the bss size (header 0x3C), rounded up
+    to the page. Memory offset."""
+    bss = int.from_bytes(data[0x3C:0x40], 'little')
+    return (segs[2][1] + segs[2][2] + bss + PAGE - 1) & ~(PAGE - 1)
+
+
+def clip_patches_to_image_end(files, img_end):
+    """[(file, records)] with records past the end of the image handled as Eden does (file_sys/ips_layer.cpp): in an IPS file a
+    record that starts past the end, or a plain record that reaches past it, drops that whole file (PatchIPS returns nothing), an RLE
+    record is cut at the end; a pchtxt record that starts at or past the end is skipped and one running over it is cut.
+    -> (files, [notes])."""
+    out, notes = [], []
+    for where, mem in files:
+        ips = where.lower().endswith(('.ips', '.ips32'))
+        keep = []
+        for off, b in mem:
+            if ips and not isinstance(b, RleBytes) and off + len(b) > img_end:
+                notes.append('%s writes 0x%x..0x%x, past the end of main (0x%x), so the whole file is not applied, as on Eden'
+                             % (where, off, off + len(b), img_end))
+                keep = None
+                break
+            if off >= img_end:
+                if ips and off > img_end:
+                    notes.append('%s writes at 0x%x, past the end of main (0x%x), so the whole file is not applied, as on Eden'
+                                 % (where, off, img_end))
+                    keep = None
+                    break
+                notes.append('%s: the record at 0x%x is past the end of main (0x%x) and is skipped, as on Eden' % (where, off, img_end))
+                continue
+            if off + len(b) > img_end:
+                notes.append('%s: the record at 0x%x runs past the end of main (0x%x) and is cut there, as on Eden' % (where, off, img_end))
+                b = b[:img_end - off]
+            keep.append((off, b))
+        if keep:
+            out.append((where, keep))
+    return out, notes
 
 
 def may_write_reg(x, r):
@@ -876,12 +1099,15 @@ def address_targets(text, ts, pc):
     return out
 
 
-def apply_exefs_patches(main_path, patches, mod_sites=()):
+def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=None, written=None):
     """Write the patches into the plain main NSO (uncompressed segments) and fix its header. Mod by mod: a mod with a patch that
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
-    the cave's code. -> ([mod names applied], {mod name: why it was left out})."""
+    the cave's code. `rules`: emulator / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
+    is read recomp). `written` (a list, when given) gets the (memory offset, length) of each record as it was written: only applied
+    mods, after records past the image were cut or dropped (write_plain_ranges). -> ([mod names applied], {mod name: why it was left
+    out})."""
     if not patches:
         return [], {}
     with open(main_path, 'rb') as f:
@@ -903,7 +1129,18 @@ def apply_exefs_patches(main_path, patches, mod_sites=()):
             by_mod.append((name, []))
         by_mod[-1][1].append((where, mem))
     applied, left_out, records = [], {}, 0
+    img_end = nso_image_end(data, segs)
     for name, files in by_mod:
+        mod_rules = rules.get(name, 'recomp') if isinstance(rules, dict) else rules
+        if mod_rules == 'emulator':          # [mods] patch_rules: records past main's image are dropped or cut, not a reason to leave the mod out
+            files, clip_notes = clip_patches_to_image_end(files, img_end)
+            for n in clip_notes:
+                progress('verify', 0, 1, 'Note: %s' % n)
+            if notes is not None:
+                notes.extend(clip_notes)
+            if not files:
+                left_out[name] = 'none of its patch records is inside main (%s)' % '; '.join(clip_notes)
+                continue
         plan, problem, mine = [], None, {}
         for where, mem in files:
             for off, b in mem:
@@ -942,6 +1179,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=()):
             if off + len(b) - mo > len(body[seg]):
                 body[seg].extend(bytes(off + len(b) - mo - len(body[seg])))
             body[seg][off - mo:off - mo + len(b)] = b
+            if written is not None and b:
+                written.append((off, len(b)))
             if seg == 0 and off + len(b) > segs[0][1] + segs[0][2]:
                 lo, hi = caves.get(name, (off + len(b), 0))
                 caves[name] = (min(lo, max(off, segs[0][1] + segs[0][2])), max(hi, off + len(b)))
@@ -1009,12 +1248,22 @@ def apply_exefs_patches(main_path, patches, mod_sites=()):
 EXEFS_RECORD = 'exefs_mods.txt'
 
 
-def write_exefs_record(exefs, applied, left_out, unused):
+def write_exefs_record(exefs, applied, left_out, unused, notes=()):
     """<game>/exefs/exefs_mods.txt: what the last Set up did with each mod's exefs patches, for the runtime's start-up log
-    (runtime/src/services/fs.cpp). Lines: applied<TAB>mod, left out<TAB>mod<TAB>why, not used<TAB>mod (none for this main)."""
+    (runtime/src/services/fs.cpp). Lines: applied<TAB>mod[<TAB>notes], left out<TAB>mod<TAB>why, not used<TAB>mod (none for this
+    main), each with the mod's notes after a tab ("; " after the why). The notes are Set up's notes about lines read as Eden reads them ([mods] patch_rules), joined by "; "."""
     dst = os.path.join(exefs, EXEFS_RECORD)
-    rows = [('applied', n, '') for n in applied] + [('left out', n, left_out[n]) for n in sorted(left_out)] + \
-           [('not used', n, '') for n in unused]
+    by_mod = {}
+    names = sorted(set(applied) | set(left_out) | set(unused), key=len, reverse=True)
+    for n in notes or ():               # a note starts with its mod's name, then / or : (the longest name that fits: mods nest)
+        mod = next((m for m in names if n.startswith(m) and n[len(m):len(m) + 1] in ('/', ':')), None)
+        if mod is not None:
+            by_mod.setdefault(mod, []).append(n)
+    # every row carries its mod's notes: a pchtxt read the Eden way with no @enabled line applies nothing ("not used"), and its note
+    # (lines before the first block, made for EmblemWeave?) is the one the player needs
+    rows = [('applied', n, '; '.join(by_mod.get(n, []))) for n in applied] + \
+           [('left out', n, '; '.join([left_out[n]] + by_mod.get(n, []))) for n in sorted(left_out)] + \
+           [('not used', n, '; '.join(by_mod.get(n, []))) for n in unused]
     if not rows:
         if os.path.isfile(dst):
             os.remove(dst)
@@ -1295,12 +1544,14 @@ class Runner:
         return rc, '\n'.join(tail)
 
 
-def write_plain_ranges(path, patches, applied):
+def write_plain_ranges(path, written):
     """The bytes the applied mods patched in main, as merged word-aligned `lo hi` memory offsets (hex), for the lifter's --plain: the
     functions holding them are lifted without the flags and tregs optimizations (recomp/nxrecomp/program.py Env.plain), because
     hand-written mod code need not keep the AAPCS64 those assume (a stub reached by BL that takes x9..x11 or returns in w16, a loop
-    split over two stubs with its flags live across the B). -> the path, or None when no mod patched main (the file is removed)."""
-    rs = sorted((off & ~3, (off + len(b) + 3) & ~3) for name, _, mem in patches if name in applied for off, b in mem if b)
+    split over two stubs with its flags live across the B). `written`: [(memory offset, length)] as apply_exefs_patches wrote them,
+    so a record that was not written (its IPS file dropped, past the image, its mod left out) is not counted. -> the path, or None
+    when no mod patched main (the file is removed)."""
+    rs = sorted((off & ~3, (off + n + 3) & ~3) for off, n in written if n)
     merged = []
     for lo, hi in rs:
         if merged and lo <= merged[-1][1]:
@@ -1677,16 +1928,21 @@ def main():
         # cancelled or failed build leaves the old ObeliskChamber.exe with the main it was built from (upstream 5cf14f7)
         plain = os.path.join(build, 'exefs')
         write_exefs(a.exefs, plain)
-        patches, left_out, unused = collect_exefs_patches(game, want['main_build_id'])
+        patch_notes = []
+        rules_by_mod = {}
+        patches, left_out, unused = collect_exefs_patches(game, want['main_build_id'], patch_notes, rules_by_mod)
+        for n in patch_notes:
+            progress('verify', 0, 1, 'Note: %s' % n)
         for name in sorted(left_out):
             progress('verify', 0, 1, 'Note: %s left out: %s' % (name, left_out[name]))
         mod_sites = collect_mod_sites(game, want['main_build_id'])
-        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites)
+        written = []
+        applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), patches, mod_sites, rules_by_mod, patch_notes, written)
         left_out_all = dict(left_out, **refused)
-        plain_ranges = write_plain_ranges(os.path.join(build, 'mod_patched.txt'), patches, applied)
+        plain_ranges = write_plain_ranges(os.path.join(build, 'mod_patched.txt'), written)
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
         stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],
-                 'tools': tool_stamp(variant, exefs_patch_stamp(patches, left_out), mod_sites_stamp(mod_sites))}
+                 'tools': tool_stamp(variant, exefs_patch_stamp(patches, left_out, rules_by_mod), mod_sites_stamp(mod_sites))}
         state_p = os.path.join(build, 'state.json')
         # another dump or another release (or no readable state): start over. Removing lift/ drops the modules' .lifted
         # markers too, so a changed lifter or main.sites lifts everything again, not only recompiles
@@ -1716,7 +1972,7 @@ def main():
         for n in EXEFS_FILES:
             if os.path.isfile(os.path.join(plain, n)):
                 replace_retry(os.path.join(plain, n), os.path.join(live, n))
-        write_exefs_record(live, applied, left_out_all, unused)
+        write_exefs_record(live, applied, left_out_all, unused, patch_notes)
         write_lifted_sites(game, sites, want['main_build_id'])
         times['link'] = round(time.time() - t, 1)
         if not a.keep:

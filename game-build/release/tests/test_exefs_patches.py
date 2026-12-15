@@ -307,8 +307,8 @@ class ModSites(unittest.TestCase):
 
 
 class ExefsOrder(Base):
-    """[mods] exefs_order: with `eden`, mods are applied in name-byte order as on Fortune's Eden (patch_manager.cpp PatchExeFS), so
-    of mods `B` and `a` writing the same byte, `a` (applied last) wins; by default (`lower`) `B` wins."""
+    """[mods] exefs_order: with `case_sensitive`, mods are applied in name-byte order as on Fortune's Eden (patch_manager.cpp
+    PatchExeFS), so of mods `B` and `a` writing the same byte, `a` (applied last) wins; by default (`ignore_case`) `B` wins."""
     def setUp(self):
         super().setUp()
         self.game = tempfile.mkdtemp()
@@ -337,8 +337,8 @@ class ExefsOrder(Base):
         self.assertEqual([n for n, _ in fb.find_mod_dirs(os.path.join(self.game, 'mods'))], ['a', 'B'])
         self.assertEqual(self.winner(), 0x0B)
 
-    def test_eden_is_name_bytes(self):
-        os.environ['NXRT_MODS_EXEFS_ORDER'] = 'eden'
+    def test_case_sensitive_is_name_bytes(self):
+        os.environ['NXRT_MODS_EXEFS_ORDER'] = 'case_sensitive'
         self.assertEqual([n for n, _ in fb.find_mod_dirs(os.path.join(self.game, 'mods'))], ['B', 'a'])
         self.assertEqual(self.winner(), 0x0A)
 
@@ -346,23 +346,28 @@ class ExefsOrder(Base):
         with open(os.path.join(self.game, 'ObeliskChamber.ini'), 'w', encoding='utf-8') as f:
             f.write(text)
 
-    def test_eden_from_the_ini(self):
-        self.write_ini('[mods]\nexefs_order = eden ; as Eden\n')
+    def test_case_sensitive_from_the_ini(self):
+        self.write_ini('[mods]\nexefs_order = case_sensitive ; as Eden\n')
         self.assertEqual([n for n, _ in fb.find_mod_dirs(os.path.join(self.game, 'mods'))], ['B', 'a'])
         self.assertEqual(self.winner(), 0x0A)
 
     def test_ini_read_as_the_runtime_reads_it(self):
-        for text in ('\ufeff[Mods]\nExefs_Order = eden\n', 'stray line\nx = 1\n[mods]\nexefs_order = "eden"\n',
-                     '[mods]\nexefs_order = lower\nexefs_order = eden # the last wins\n'):
+        for text in ('\ufeff[Mods]\nExefs_Order = case_sensitive\n', 'stray line\nx = 1\n[mods]\nexefs_order = "case_sensitive"\n',
+                     '[mods]\nexefs_order = ignore_case\nexefs_order = case_sensitive # the last wins\n'):
             self.write_ini(text)
-            self.assertEqual(fb.exefs_order(self.game), 'eden', text)
-        self.write_ini('[fs]\nexefs_order = eden\n')                  # another section
-        self.assertEqual(fb.exefs_order(self.game), 'lower')
+            self.assertEqual(fb.exefs_order(self.game), 'case_sensitive', text)
+        self.write_ini('[fs]\nexefs_order = case_sensitive\n')                  # another section
+        self.assertEqual(fb.exefs_order(self.game), 'ignore_case')
+
+    def test_values_from_before_still_work(self):
+        for old, now in (('eden', 'case_sensitive'), ('lower', 'ignore_case'), ('EDEN', 'case_sensitive')):
+            self.write_ini('[mods]\nexefs_order = %s\n' % old)
+            self.assertEqual(fb.exefs_order(self.game), now, old)
 
     def test_environment_beats_the_ini(self):
-        self.write_ini('[mods]\nexefs_order = eden\n')
-        os.environ['NXRT_MODS_EXEFS_ORDER'] = 'lower'
-        self.assertEqual(fb.exefs_order(self.game), 'lower')
+        self.write_ini('[mods]\nexefs_order = case_sensitive\n')
+        os.environ['NXRT_MODS_EXEFS_ORDER'] = 'ignore_case'
+        self.assertEqual(fb.exefs_order(self.game), 'ignore_case')
 
 
 class PchtxtBytes(unittest.TestCase):
@@ -373,19 +378,241 @@ class PchtxtBytes(unittest.TestCase):
 
 
 class PlainRanges(unittest.TestCase):
-    def test_merged_word_aligned_ranges_of_applied_mods(self):
+    def test_merged_word_aligned_ranges_of_what_was_written(self):
         d = tempfile.mkdtemp()
         p = os.path.join(d, 'mod_patched.txt')
-        patches = [('a', 'a/exefs/x.ips', [(0x101, b'\x01\x02'), (0x104, b'\x00' * 4)]),
-                   ('b', 'b/exefs/x.ips', [(0x200, b'\x00' * 8)]),
-                   ('off', 'off/exefs/x.ips', [(0x300, b'\x00' * 4)])]
-        self.assertEqual(fb.write_plain_ranges(p, patches, ['a', 'b']), p)
+        written = [(0x101, 2), (0x104, 4), (0x200, 8), (0x300, 0)]
+        self.assertEqual(fb.write_plain_ranges(p, written), p)
         lines = [l for l in open(p).read().splitlines() if not l.startswith('#')]
         self.assertEqual(lines, ['100 108', '200 208'])
-        self.assertIsNone(fb.write_plain_ranges(p, patches, []))
+        self.assertIsNone(fb.write_plain_ranges(p, []))
         self.assertFalse(os.path.exists(p))
         shutil.rmtree(d)
 
+
+class EmulatorPatchRules(Base):
+    """[mods] patch_rules = emulator (the default for Set up): pchtxt read as Eden's IPSwitchCompiler and records outside main handled as
+    Eden's PatchIPS / PatchNSO handle them (src/core/file_sys/ips_layer.cpp, patch_manager.cpp; rules only)."""
+    def parse(self, text, notes=None):
+        return fb.parse_pchtxt(text, 'm/exefs/p.pchtxt', BID, 'emulator', notes)
+
+    def test_offset_shift_is_a_c_number(self):
+        n = []
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift 100\n@enabled\n00001000 01\n' % BID, n), [(0x1000 + 100, b'\x01')])
+        self.assertTrue(any('read as 100' in x for x in n))
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift 0x100\n@enabled\n00001000 01\n' % BID), [(0x1100, b'\x01')])
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift 0100\n@enabled\n00001000 01\n' % BID), [(0x1000 + 0o100, b'\x01')])
+        self.assertEqual(self.parse('@nsobid-%s\n@flag offset_shift -0x100\n@enabled\n00001000 01\n' % BID), [(0xF00, b'\x01')])
+
+    def test_spaced_value_writes_its_last_group(self):
+        n = []
+        self.assertEqual(self.parse('@nsobid-%s\n@enabled\n00001000 1F 20 03 D5\n00002000 1F2003D5\n' % BID, n),
+                         [(0x1000, b'\xD5'), (0x2000, bytes.fromhex('1F2003D5'))])
+        self.assertTrue(any('last group' in x for x in n))
+
+    def test_lines_before_any_block_are_not_applied(self):
+        n = []
+        self.assertEqual(self.parse('@nsobid-%s\n00001000 00\n@disabled\n00002000 11\n@enabled\n00003000 22\n' % BID, n),
+                         [(0x3000, b'\x22')])
+        self.assertTrue(any('before the first @enabled' in x for x in n))
+
+    def test_strings_comments_and_escapes(self):
+        recs = self.parse('@nsobid-%s\n@enabled\n00001000 \'a\\x41\\e\' / tail\n00002000 "x#y/z" # c\n00003000 01 // c\n' % BID)
+        self.assertEqual(recs, [(0x1000, b'ax41\x1b'), (0x2000, b'x#y/z'), (0x3000, b'\x01')])
+
+    def test_last_nsobid_counts(self):
+        self.assertEqual(self.parse('@nsobid-%s\n@nsobid-%s\n@enabled\n1000 01\n' % ('cd' * 20, BID)), [(0x1000, b'\x01')])
+        self.assertIsNone(self.parse('@nsobid-%s\n@nsobid-%s\n@enabled\n1000 01\n' % (BID, 'cd' * 20)))
+
+    def test_title_lines_are_still_passed_over(self):
+        recs = self.parse('@nsobid-%s\n@enabled\nAdd 60 FPS\n00001000 1F2003D5\n' % BID)
+        self.assertEqual(recs, [(0x1000, bytes.fromhex('1F2003D5'))])
+
+    def test_record_past_the_image_is_skipped_or_drops_its_ips_file(self):
+        # image end = data end 0x3080 + bss 0x40, to the page = 0x4000
+        applied, left, segs = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')]),
+                                          ('m', 'm/exefs/y.pchtxt', [(0x14, b'\x66'), (0x5000, b'\x00')])], rules='emulator')
+        self.assertEqual((applied, left), (['m'], {}))
+        self.assertEqual(segs[0][1][0x10], 0x11)          # the IPS file is dropped whole
+        self.assertEqual(segs[0][1][0x14], 0x66)          # the pchtxt record before it still applies
+        self.assertTrue(any('whole file is not applied' in x for x in self.notes))
+
+    def test_only_written_records_count_as_mod_bytes(self):
+        # the dropped IPS file (0x10) and the skipped pchtxt record (0x5000) were never written, so they are not mod bytes for the
+        # lifter (--plain): only the pchtxt record at 0x14 is
+        written = []
+        self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')]),
+                    ('m', 'm/exefs/y.pchtxt', [(0x14, b'\x66'), (0x5000, b'\x00\x00\x00\x00')])], rules='emulator', written=written)
+        self.assertEqual(written, [(0x14, 1)])
+        d = tempfile.mkdtemp()
+        p = fb.write_plain_ranges(os.path.join(d, 'r.txt'), written)
+        self.assertEqual([l for l in open(p).read().splitlines() if not l.startswith('#')], ['14 18'])
+        shutil.rmtree(d)
+        # a mod left out writes nothing either
+        written = []
+        self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')])], rules='recomp', written=written)
+        self.assertEqual(written, [])
+
+    def test_rle_and_plain_records_stamp_apart(self):
+        plain = [('m', 'm/exefs/x.ips', [(0x3FFF, b'\xAA\xAA')])]
+        rle = [('m', 'm/exefs/x.ips', [(0x3FFF, fb.RleBytes(b'\xAA\xAA'))])]
+        self.assertNotEqual(fb.exefs_patch_stamp(plain, {}, 'emulator'), fb.exefs_patch_stamp(rle, {}, 'emulator'))
+
+
+    def test_long_or_wrapping_address_is_read_as_eden_on_windows(self):
+        # Eden: strtoul (32-bit unsigned long on Windows: saturates) + offset_shift, kept as a u32 (wraps)
+        n = []
+        out = self.parse('@nsobid-%s\n@flag offset_shift 0x100\n@enabled\n10000000000000100 AA\nFFFFFF80 BB\n00001000 CC\n' % BID, n)
+        self.assertEqual(out, [(0xFF, b'\xAA'), (0x80, b'\xBB'), (0x1100, b'\xCC')])
+        self.assertEqual(len([x for x in n if 'as on Eden (32-bit offsets)' in x]), 2, n)
+        self.assertTrue(fb.exefs_patch_stamp([('m', 'm/exefs/p.pchtxt', out)], {}, 'emulator'))   # no OverflowError
+        with self.assertRaises(fb.Fail):
+            fb.parse_pchtxt('@nsobid-%s\n@enabled\n10000000000000100 AA\n' % BID, 'm/exefs/p.pchtxt', BID, 'recomp')
+
+    def test_offset_shift_past_64_bits_is_clamped_as_strtoll(self):
+        out = self.parse('@nsobid-%s\n@flag offset_shift 0x8000000000000000\n@enabled\n00000200 AA\n' % BID)
+        self.assertEqual(out, [(0x1FF, b'\xAA')])               # LLONG_MAX + 0x200, as a u32
+        self.assertEqual(fb.c_strtoll('-0x9000000000000000'), -(1 << 63))
+
+    def test_title_ending_in_hex_is_written_with_a_note(self):
+        # Eden's IPSwitchCompiler reads every line in a block as a patch (strtoul of the line, the last group as the value)
+        n = []
+        out = self.parse('@nsobid-%s\n@enabled\n00001000 1F2003D5\nAdd Money 50\nAdd 60 FPS\n' % BID, n)
+        self.assertEqual(out, [(0x1000, bytes.fromhex('1F2003D5')), (0xADD, b'\x50')])
+        self.assertEqual(len([x for x in n if 'looks like a title' in x and 'Add Money 50' in x]), 1, n)
+        self.assertFalse([x for x in n if 'm/exefs/p.pchtxt: m/exefs' in x], n)       # the file is named once
+        n = []
+        self.parse('@nsobid-%s\n@enabled\n4A10 00 00 80 52\n' % BID, n)       # a short address with spaced bytes is a patch line
+        self.assertFalse([x for x in n if 'looks like a title' in x], n)
+
+    def test_other_version_is_never_refused(self):
+        n = []
+        self.assertIsNone(self.parse('@nsobid-%s\n@flag offset_shift 100\n@enabled\n00001000 1F2003ZZ\n' % ('cd' * 20), n))
+        self.assertEqual(n, [])
+        with self.assertRaises(fb.Fail):
+            self.parse('@nsobid-%s\n@enabled\n00001000 1F2003ZZ\n' % BID)
+
+    def test_plain_ips_record_over_the_end_drops_the_file_rle_is_cut(self):
+        _, _, segs = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x3FFF, b'\x00\x00')])], rules='emulator')
+        self.assertEqual(segs[0][1][0x10], 0x11)
+        files, notes = fb.clip_patches_to_image_end([('n/exefs/y.ips', [(0x14, b'\x66'), (0x3FFF, fb.RleBytes(b'\x00\x00'))])], 0x4000)
+        self.assertEqual(files, [('n/exefs/y.ips', [(0x14, b'\x66'), (0x3FFF, b'\x00')])])
+        self.assertEqual(len(notes), 1)
+
+    def test_lenient_still_leaves_the_mod_out(self):
+        applied, left, _ = self.apply([('m', 'm/exefs/x.ips', [(0x10, b'\x77'), (0x5000, b'\x00')])], rules='recomp')
+        self.assertEqual((applied, list(left)), ([], ['m']))
+
+    def apply(self, patches, mod_sites=(), rules='recomp', written=None):
+        applied, left = fb.apply_exefs_patches(self.main, patches, mod_sites, rules, None, written)
+        with open(self.main, 'rb') as f:
+            return applied, left, read_nso(f.read())
+
+
+class EmulatorCollect(unittest.TestCase):
+    def setUp(self):
+        self.game = tempfile.mkdtemp()
+        self.env = os.environ.pop('NXRT_MODS_PATCH_RULES', None)
+
+    def tearDown(self):
+        shutil.rmtree(self.game, ignore_errors=True)
+        os.environ.pop('NXRT_MODS_PATCH_RULES', None)
+        if self.env is not None:
+            os.environ['NXRT_MODS_PATCH_RULES'] = self.env
+
+    def mod(self, name, fname, data):
+        d = os.path.join(self.game, 'mods', name, 'exefs')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, fname), 'wb') as f:
+            f.write(data)
+
+    def test_ips_name_ends_at_the_first_dot(self):
+        self.mod('a', BID + '.v2.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual((found, left), ([('a', 'a/exefs/%s.v2.ips' % BID, [(0x10, b'\xAA')])], {}))
+
+    def test_header_bytes_are_dropped_with_a_note(self):
+        self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')     # 0xFE..0x102
+        notes = []
+        found, left, _ = fb.collect_exefs_patches(self.game, BID, notes)
+        self.assertEqual((found, left), ([('a', 'a/exefs/%s.ips' % BID, [(0x0, b'\x03\x04')])], {}))
+        self.assertTrue(notes)
+
+    def test_lenient_from_the_environment(self):
+        os.environ['NXRT_MODS_PATCH_RULES'] = 'recomp'
+        self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
+        self.mod('b', 'p.pchtxt', ('@nsobid-%s\n1000 01\n' % BID).encode())
+        found, left, _ = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual(list(left), ['a'])
+        self.assertEqual(found, [('b', 'b/exefs/p.pchtxt', [(0x1000 - 0x100, b'\x01')])])
+        self.assertNotEqual(fb.exefs_patch_stamp(found, left, 'recomp'), fb.exefs_patch_stamp(found, left, 'emulator'))
+
+    def test_lenient_name_ends_at_the_last_dot(self):
+        os.environ['NXRT_MODS_PATCH_RULES'] = 'recomp'
+        self.mod('a', BID + '.v2.ips', b'PATCH\x00\x01\x10\x00\x01\xAAEOF')
+        found, left, unused = fb.collect_exefs_patches(self.game, BID)
+        self.assertEqual((found, left, unused), ([], {}, ['a']))
+
+    def test_notes_reach_the_record(self):
+        fb.write_exefs_record(self.game, ['a', 'b'], {}, [], ['a/exefs/p.pchtxt: note one', 'a/exefs/q.pchtxt: note two'])
+        with open(os.path.join(self.game, fb.EXEFS_RECORD), encoding='utf-8') as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith('#')]
+        self.assertEqual(lines, ['applied\ta\ta/exefs/p.pchtxt: note one; a/exefs/q.pchtxt: note two', 'applied\tb'])
+
+    def ini(self, name, text):
+        with open(os.path.join(self.game, 'mods', name, 'mod.ini'), 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def test_mod_ini_chooses_the_rules_for_that_mod_alone(self):
+        spaced = ('@nsobid-%s\n1000 01\n@enabled\n1004 AA BB\n' % BID).encode()
+        self.mod('a', 'p.pchtxt', spaced)
+        self.mod('b', 'p.pchtxt', spaced)
+        self.ini('a', 'romfs = on\nexefs = on\npatch_rules = Recomp   # made for EmblemWeave\n')
+        notes, rules = [], {}
+        found, left, _ = fb.collect_exefs_patches(self.game, BID, notes, rules)
+        self.assertEqual(rules, {'a': 'recomp', 'b': 'emulator'})
+        self.assertEqual(found, [('a', 'a/exefs/p.pchtxt', [(0xF00, b'\x01'), (0xF04, b'\xAA\xBB')]),
+                                 ('b', 'b/exefs/p.pchtxt', [(0xF04, b'\xBB')])])
+        hint = [n for n in notes if 'patch_rules = recomp' in n]
+        self.assertEqual(len(hint), 1)
+        self.assertTrue(hint[0].startswith('b:'))
+        # changing the line in mod.ini builds again (the build record's stamp changes)
+        stamp = fb.exefs_patch_stamp(found, left, rules)
+        self.ini('a', 'patch_rules = emulator\n')
+        rules2 = {}
+        found2, left2, _ = fb.collect_exefs_patches(self.game, BID, None, rules2)
+        self.assertNotEqual(fb.exefs_patch_stamp(found2, left2, rules2), stamp)
+
+    def test_mod_ini_eden_beats_a_lenient_default_and_bad_values_are_noted(self):
+        os.environ['NXRT_MODS_PATCH_RULES'] = 'recomp'
+        self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
+        self.mod('b', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
+        self.ini('a', 'patch_rules = emulator\n')
+        self.ini('b', 'patch_rules = yuzu\n')
+        self.ini('a', 'patch_rules = "emulator"\n')
+        notes, rules = [], {}
+        found, left, _ = fb.collect_exefs_patches(self.game, BID, notes, rules)
+        self.assertEqual(rules, {'a': 'emulator', 'b': 'recomp'})
+        self.assertEqual(list(left), ['b'])
+        self.assertEqual(found, [('a', 'a/exefs/%s.ips' % BID, [(0x0, b'\x03\x04')])])
+        self.assertTrue(any(n.startswith('b/mod.ini: patch_rules = yuzu') for n in notes))
+
+    def test_a_pchtxt_with_no_block_is_unused_and_its_hint_reaches_the_record(self):
+        self.mod('a', 'p.pchtxt', ('@nsobid-%s\n1000 01\n' % BID).encode())
+        notes = []
+        found, left, unused = fb.collect_exefs_patches(self.game, BID, notes)
+        self.assertEqual((found, left, unused), ([], {}, ['a']))
+        fb.write_exefs_record(self.game, [], left, unused, notes)
+        with open(os.path.join(self.game, fb.EXEFS_RECORD), encoding='utf-8') as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith('#')]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('not used\ta\t') and 'patch_rules = recomp' in lines[0], lines)
+
+    def test_notes_of_nested_mods_reach_their_own_line(self):
+        fb.write_exefs_record(self.game, ['Pack', 'Pack/A'], {}, [], ['Pack/A: hint', 'Pack/mod.ini: bad', 'Pack/A/exefs/p.pchtxt: n'])
+        with open(os.path.join(self.game, fb.EXEFS_RECORD), encoding='utf-8') as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith('#')]
+        self.assertEqual(lines, ['applied\tPack\tPack/mod.ini: bad', 'applied\tPack/A\tPack/A: hint; Pack/A/exefs/p.pchtxt: n'])
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)

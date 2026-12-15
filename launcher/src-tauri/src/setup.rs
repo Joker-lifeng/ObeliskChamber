@@ -344,23 +344,37 @@ fn lift_sites_file(p: &Paths) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// The mods' exefs files (names, sizes, times): part of the release package's check key, so installing, updating or removing a code
-/// mod while the launcher runs asks fefw_build.py --check again.
+/// The mods' exefs files and mod.ini files (names, sizes, times), in mod folders up to four levels below mods/ as Set up finds them
+/// (packs too): part of the release package's check key, so installing, updating or removing a code mod, or changing its mod.ini
+/// (exefs on / off, patch_rules: Set up reads both), while the launcher runs asks fefw_build.py --check again.
 fn mods_exefs_stamp(p: &Paths) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    if let Ok(rd) = fs::read_dir(p.mods()) {
-        let mut files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
+    let mut files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
+    let mut stack = vec![(p.mods(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
         for d in rd.flatten() {
-            for f in fs::read_dir(d.path().join("exefs")).into_iter().flatten().flatten() {
-                if let Ok(m) = f.metadata() {
-                    files.push((f.path(), m.len(), m.modified().ok()));
+            if !d.file_type().is_ok_and(|t| t.is_dir()) || d.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let dp = d.path();
+            if let Ok(m) = fs::metadata(dp.join("mod.ini")) {
+                files.push((dp.join("mod.ini"), m.len(), m.modified().ok()));
+            }
+            if dp.join("exefs").is_dir() || dp.join("romfs").is_dir() {
+                for f in fs::read_dir(dp.join("exefs")).into_iter().flatten().flatten() {
+                    if let Ok(m) = f.metadata() {
+                        files.push((f.path(), m.len(), m.modified().ok()));
+                    }
                 }
+            } else if depth < 3 {
+                stack.push((dp, depth + 1));
             }
         }
-        files.sort();
-        files.hash(&mut h);
     }
+    files.sort();
+    files.hash(&mut h);
     h.finish()
 }
 
