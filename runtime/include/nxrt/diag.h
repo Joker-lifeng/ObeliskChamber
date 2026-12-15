@@ -116,7 +116,7 @@ bool minidump_enabled();
 // The dump path without ".dmp": report_path without its extension, or, when report_path is empty, the exe path without its extension
 // followed by exe_suffix ("_crash", "_freeze").
 std::string minidump_base(const std::string& report_path, const char* exe_suffix);
-// Writes <base>.dmp (earlier ones move to <base>.1.dmp and <base>.2.dmp) from a helper thread, waiting up to 20 s. exception_pointers
+// Writes <base>.dmp (earlier ones move to <base>.1.dmp and <base>.2.dmp) from a helper thread, waiting up to 15 s. exception_pointers
 // (EXCEPTION_POINTERS*) and tid name the faulting thread; null and 0 for a freeze. Logs the outcome under log_tag. Does nothing when the
 // switch is off or another dump is being written. True when a dump was written.
 bool minidump_write(const char* base, void* exception_pointers, unsigned long tid, const char* log_tag);

@@ -171,6 +171,7 @@ jobs:
         shell: cmd
         run: |
           call runtime\scripts\env.cmd
-          rem Excluded entries, each with its reason (a regular expression over CTest names; empty: none).
-          set EXCLUDE=
+          rem Excluded entries, each with its reason: a regular expression over CTest names, quoted as set "EXCLUDE=a|b" (cmd reads a bare | as a
+          rem pipe). Empty: none.
+          set "EXCLUDE="
           if defined EXCLUDE (ctest --test-dir runtime\build\release --output-on-failure -E "%EXCLUDE%") else (ctest --test-dir runtime\build\release --output-on-failure)

@@ -23,12 +23,15 @@
 namespace nxrt {
 namespace {
 
-constexpr DWORD kWriteWaitMs = 20000;   // below the stack-overflow path's 30 s wait (crash.cpp), so the dump is done before it gives up
+// Well below the stack-overflow path's 30 s wait (crash.cpp), which also covers building the text report (normally well under a second).
+constexpr DWORD kWriteWaitMs = 15000;
 constexpr int kKeep = 3;                 // <base>.dmp, <base>.1.dmp, <base>.2.dmp
 
 std::once_flag g_mode_once;
 bool g_on = false;
-std::atomic<bool> g_busy{false};         // one dump at a time (dbghelp is not thread safe); a second asker gets none
+// One dump at a time (dbghelp is not thread safe); a second asker gets none, with a log line. symbols.cpp's g_dbghelp_mu is not taken on
+// purpose: the crashing thread may hold it, and the dump suspends every other thread while it runs.
+std::atomic<bool> g_busy{false};
 
 struct Job {
     const char* base;
@@ -39,18 +42,14 @@ struct Job {
     char path[MAX_PATH * 2];
 };
 
-// Older dumps move up one place (the oldest is dropped), then the new one is written. No allocation: this runs in a crash.
+// The dump goes to <base>.dmp.tmp first; only a finished one moves the older dumps up one place (the oldest is dropped) and takes the name
+// <base>.dmp, so a writer cut short by the process ending leaves a .tmp, never a broken newest dump. No allocation: this runs in a crash.
 DWORD WINAPI write_job(LPVOID arg) {
     Job* j = static_cast<Job*>(arg);
-    char older[MAX_PATH * 2], newer[MAX_PATH * 2];
-    for (int i = kKeep - 1; i >= 1; --i) {
-        std::snprintf(older, sizeof older, "%s.%d.dmp", j->base, i);
-        if (i == 1) std::snprintf(newer, sizeof newer, "%s.dmp", j->base);
-        else std::snprintf(newer, sizeof newer, "%s.%d.dmp", j->base, i - 1);
-        MoveFileExA(newer, older, MOVEFILE_REPLACE_EXISTING);
-    }
+    char tmp[MAX_PATH * 2];
+    std::snprintf(tmp, sizeof tmp, "%s.dmp.tmp", j->base);
     std::snprintf(j->path, sizeof j->path, "%s.dmp", j->base);
-    HANDLE h = CreateFileA(j->path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         j->err = GetLastError();
         return 0;
@@ -65,7 +64,21 @@ DWORD WINAPI write_job(LPVOID arg) {
     j->ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), h, type, j->ep ? &mei : nullptr, nullptr, nullptr);
     if (!j->ok) j->err = GetLastError();
     CloseHandle(h);
-    if (!j->ok) DeleteFileA(j->path);
+    if (!j->ok) {
+        DeleteFileA(tmp);
+        return 0;
+    }
+    char older[MAX_PATH * 2], newer[MAX_PATH * 2];
+    for (int i = kKeep - 1; i >= 1; --i) {
+        std::snprintf(older, sizeof older, "%s.%d.dmp", j->base, i);
+        if (i == 1) std::snprintf(newer, sizeof newer, "%s.dmp", j->base);
+        else std::snprintf(newer, sizeof newer, "%s.%d.dmp", j->base, i - 1);
+        MoveFileExA(newer, older, MOVEFILE_REPLACE_EXISTING);
+    }
+    if (!MoveFileExA(tmp, j->path, MOVEFILE_REPLACE_EXISTING)) {
+        j->err = GetLastError();
+        j->ok = FALSE;
+    }
     return 0;
 }
 
@@ -105,7 +118,11 @@ std::string minidump_base(const std::string& report_path, const char* exe_suffix
 bool minidump_write(const char* base, void* exception_pointers, unsigned long tid, const char* log_tag) {
     if (!base || !*base || !minidump_enabled()) return false;
     bool expected = false;
-    if (!g_busy.compare_exchange_strong(expected, true)) return false;
+    if (!g_busy.compare_exchange_strong(expected, true)) {
+        NXLOG_E(log_tag ? log_tag : "crash", "minidump: skipped (%s.dmp): another dump is being written or did not finish", base);
+        log_flush();
+        return false;
+    }
     static Job job;   // static: the helper may outlive a wait that timed out
     job = Job{};
     job.base = base;
