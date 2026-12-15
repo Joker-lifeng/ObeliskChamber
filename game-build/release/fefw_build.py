@@ -798,6 +798,17 @@ def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
             continue
         if not enabled:
             continue
+        raw_addr = int(m.group(1), 16) + shift
+        if emulator:
+            # Eden: strtoul (32-bit on Windows, so a longer address saturates to 0xFFFFFFFF) plus the shift, kept as a u32 record
+            # offset (ips_layer.cpp IPSwitchCompiler::Parse), so the sum wraps; an offset past the image is then skipped as usual
+            addr = (min(int(m.group(1), 16), 0xFFFFFFFF) + shift) & 0xFFFFFFFF
+            if addr != raw_addr:
+                note('line %d: the address %s%+d is read as 0x%x, as on Eden (32-bit offsets)' % (ln, m.group(1), shift, addr))
+        elif not 0 <= raw_addr < 1 << 32:
+            raise Fail('%s: line %d: the address 0x%x is not a 32-bit offset' % (where, ln, raw_addr))
+        else:
+            addr = raw_addr
         if emulator and val[:1] not in '"\'' and len(val.split()) > 1:
             joined += 1
             if len(m.group(1)) != 8 and line[:2].lower() != '0x' and not all(
@@ -807,17 +818,7 @@ def parse_pchtxt(text, where, build_id, rules='recomp', notes=None):
                 # (a short address with spaced hex bytes, "4A10 00 00 80 52", is a patch line and gets none)
                 note('line %d: "%s" looks like a title, but inside a block it is read as a patch, as on Eden: it writes %s at 0x%x. '
                      'If it is a title, put // before it (or move it above the block\'s @enabled)'
-                     % (ln, line, b.hex().upper(), int(m.group(1), 16) + shift))
-        addr = int(m.group(1), 16) + shift
-        if not 0 <= addr < 1 << 32:
-            # Eden keeps a record's offset as 32 bits (records keyed by u32; strtoul saturates), so such an address is never inside
-            # the module: skipped there, refused under the recomp rules (it can't be in main either)
-            msg = 'line %d: the address 0x%x is not a 32-bit offset' % (ln, addr) if addr >= 0 else \
-                'line %d: the address is below 0 (offset_shift %d)' % (ln, shift)
-            if not emulator:
-                raise Fail('%s: %s' % (where, msg))
-            note('%s and is skipped, as on Eden' % msg)
-            continue
+                     % (ln, line, b.hex().upper(), addr))
         out.append((addr, b))
     if bid is None:
         raise Fail('%s has no @nsobid line, so it cannot be matched to the game version' % where)
