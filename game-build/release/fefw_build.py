@@ -352,7 +352,7 @@ def check(game, variant):
                 rules_by_mod.update(mrules)
         if layered_exefs(game):          # as main(): the whole files themselves are stamped
             found = found + layered_stamp(layered_picks(game, rules_by_mod), module_patches(game))
-        patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod, bss_patches(game), eden_layout_on(game))
+        patch_stamp = exefs_patch_stamp(found, left_out, rules_by_mod, bss_patches(game), cross_file_jumps_on(game))
         sites_stamp = mod_sites_stamp(collect_mod_sites(game, bid))
     except Fail as e:
         return False, str(e)
@@ -975,7 +975,7 @@ def exefs_patch_stamp(patches, left_out=None, rules=None, bss=True, layout=True)
     if not bss:
         h.update(b'bss_patches off\0')   # [mods] bss_patches: whether .bss records are applied or leave their mod out
     if not layout:
-        h.update(b'eden_layout off\0')   # [mods] eden_layout: whether mod code is lifted for Eden's module layout
+        h.update(b'cross_file_jumps off\0')   # [mods] cross_file_jumps: whether mod code is lifted for Eden's module layout
     if isinstance(rules, dict):          # what apply_exefs_patches drops or cuts depends on each mod's rules
         for name in sorted({n for n, _, _ in patches} | set(left_out or {})):
             h.update(('patch_rules %s\0%s\0' % (name, rules.get(name, 'recomp'))).encode())
@@ -1797,27 +1797,27 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
     return applied, drop, plain_ranges
 
 
-# ---- Eden's module layout for mod code ([mods] eden_layout) ----------------------------------------------------------------------
+# ---- Eden's module layout for mod code ([mods] cross_file_jumps) ----------------------------------------------------------------------
 # Eden loads the code files back to back: rtld, main, subsdk0..9, sdk, each at the previous one's end (loader/
 # deconstructed_rom_directory.cpp; the size is data's end + .bss, page-aligned: loader/nso.cpp LoadModule; read in Eglantine, rules only),
 # so a mod made on an emulator can branch, or build an address with ADR / ADRP, from one file into the next by a PC-relative offset.
 # Here each module has its own far base (MODULES). Set up writes that layout for the lifter, which maps such targets in mod-patched
 # code onto these bases (recomp/nxrecomp/program.py Env.pcrel), and lists the entries mod code reaches in other modules and in .data
 # (an emulator runs code anywhere; the lifter lifts .text and the entries it is given), so each module's lift knows them.
-EDEN_ORDER = ['rtld', 'main', 'subsdk0', 'subsdk1', 'subsdk2', 'sdk']   # the load order, for the modules this game has
+EMULATOR_LOAD_ORDER = ['rtld', 'main', 'subsdk0', 'subsdk1', 'subsdk2', 'sdk']   # the load order, for the modules this game has
 
 
-def eden_layout_on(game):
-    """[mods] eden_layout (off switch, default on): mod code is lifted for Eden's module layout, as described above. Off: PC-relative
+def cross_file_jumps_on(game):
+    """[mods] cross_file_jumps (off switch, default on): mod code is lifted for Eden's module layout, as described above. Off: PC-relative
     targets in mod code stay as they are (a branch out of its module traps) and no entries are found in other modules or in .data."""
-    return game_setting(game, 'mods', 'eden_layout', 'true').lower() not in ('0', 'false', 'off', 'no')
+    return game_setting(game, 'mods', 'cross_file_jumps', 'true').lower() not in ('0', 'false', 'off', 'no')
 
 
-def eden_layout(plain):
+def emulator_file_layout(plain):
     """[(module name, our base, Eden offset, image size)] for the patched NSOs in `plain`, in Eden's load order. Offsets are from rtld's
     start: only the distances between modules matter for PC-relative code."""
     out, off = [], 0
-    for name in EDEN_ORDER:
+    for name in EMULATOR_LOAD_ORDER:
         m = next(m for m in MODULES if m[0] == name)
         path = os.path.join(plain, m[1])
         if not os.path.isfile(path):
@@ -1830,14 +1830,14 @@ def eden_layout(plain):
     return out
 
 
-def write_eden_layout(path, layout):
+def write_emulator_file_layout(path, layout):
     with open(path, 'w', encoding='utf-8') as f:
         f.write("# Eden's module layout (name, our base, Eden offset, image size), written by Set up for the lifter's --layout\n")
         f.writelines('%s %x %x %x\n' % m for m in layout)
     return path
 
 
-def eden_map(layout, base, pc, target):
+def map_cross_file_target(layout, base, pc, target):
     """recomp/nxrecomp/program.py Env.pcrel for Set up: `target` of the instruction at `pc` in the module at `base`, mapped onto our
     bases when it leaves that module in Eden's layout. -> (module name, address) or (None, target) when no module holds it."""
     me = next((m for m in layout if m[1] == base), None)
@@ -1878,7 +1878,7 @@ def pcrel_targets(w, pc, next_words=()):
 
 
 def mod_code_entries(plain, layout, ranges):
-    """The function entries mod code reaches that each module's lift must list ([mods] eden_layout): {module name: [(entry, end)]}
+    """The function entries mod code reaches that each module's lift must list ([mods] cross_file_jumps): {module name: [(entry, end)]}
     (absolute addresses; end 0 for an entry in .text, where the lifter finds its end). `ranges`: {module name: [(lo, hi)]} the bytes
     the applied mods patched (memory offsets, write_plain_ranges). Scanned: every patched word in .text, then the code a branch reaches
     in a patched range of .data (an emulator runs it; here it becomes a code range ending where that patched range ends). Kept: a
@@ -1928,7 +1928,7 @@ def mod_code_entries(plain, layout, ranges):
             return pc + 4 < pc + imm <= pc + 4 + 64
         if after & 0xFC000000 != 0x14000000:                           # not B
             return False
-        mname, a = eden_map(layout, base, pc + 4, pc + 4 + sext(after & 0x3FFFFFF, 26) * 4)
+        mname, a = map_cross_file_target(layout, base, pc + 4, pc + 4 + sext(after & 0x3FFFFFF, 26) * 4)
         for _ in range(5):
             if mname is None:
                 return False
@@ -1948,7 +1948,7 @@ def mod_code_entries(plain, layout, ranges):
                 if x & 0xFFFFFC1F == 0xD65F0000:                       # RET
                     return False
                 if x & 0xFC000000 == 0x14000000:                       # B: follow it
-                    mname, a = eden_map(layout, mods[mname][0], a, a + sext(x & 0x3FFFFFF, 26) * 4)
+                    mname, a = map_cross_file_target(layout, mods[mname][0], a, a + sext(x & 0x3FFFFFF, 26) * 4)
                     break
                 a, prev = a + 4, x
             else:
@@ -1979,7 +1979,7 @@ def mod_code_entries(plain, layout, ranges):
             for kind, t in pcrel_targets(w, pc, nxt):
                 if hand_call:
                     kind = 'branch'
-                tm, a = eden_map(layout, base, pc, t)
+                tm, a = map_cross_file_target(layout, base, pc, t)
                 if tm is None or a & 3:
                     continue
                 if in_text(tm, a):
@@ -2008,7 +2008,7 @@ def read_plain_ranges(path):
 
 def write_mod_entries(path, entries, module):
     with open(path, 'w', encoding='utf-8') as f:
-        f.write('# entries mod code reaches in %s (entry [end]; Eden layout, [mods] eden_layout), written by Set up for --entries\n' % module)
+        f.write('# entries mod code reaches in %s (entry [end]; Eden layout, [mods] cross_file_jumps), written by Set up for --entries\n' % module)
         f.writelines(('%x %x\n' % (a, e)) if e else ('%x\n' % a) for a, e in entries)
     return path
 
@@ -2053,7 +2053,7 @@ def write_plain_ranges(path, patches, applied, module='main'):
 def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entries=None):
     """One lifter process per module (the lifter itself runs `jobs` worker processes); main with the site list `sites`; each module
     with the ranges the mods patched in it (`plain_ranges`: {module name: path} from write_plain_ranges, or main's path alone), and
-    with [mods] eden_layout Eden's module layout (`layout`: path, write_eden_layout) and the entries found in mod code (`entries`:
+    with [mods] cross_file_jumps Eden's module layout (`layout`: path, write_emulator_file_layout) and the entries found in mod code (`entries`:
     {module name: path}, write_mod_entries) when there are any."""
     if not isinstance(plain_ranges, dict):
         plain_ranges = {'main': plain_ranges} if plain_ranges else {}
@@ -2071,7 +2071,7 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         if (entries or {}).get(name):
             args += ['--entries', entries[name]]
         # the marker holds what the module was lifted from: the arguments, with each input file's contents hashed (the Set up stamp
-        # does not cover the files Set up itself writes, such as the mod entries of [mods] eden_layout); any change lifts it again
+        # does not cover the files Set up itself writes, such as the mod entries of [mods] cross_file_jumps); any change lifts it again
         key = json.dumps([sha256(a) if i and args[i - 1] in ('--sites', '--plain', '--layout', '--entries') and os.path.isfile(a) else a
                           for i, a in enumerate(args)])
         if os.path.isfile(marker):
@@ -2463,9 +2463,9 @@ def main():
                                                                 mod_sites, patch_notes, bss_patches(game), grows)
         unused = [n for n in unused if n not in applied and n not in left_out_all]
         layout_path, entry_paths = None, {}
-        if eden_layout_on(game) and any(plain_ranges.values()):      # mod code lifted for Eden's module layout
-            layout = eden_layout(plain)
-            layout_path = write_eden_layout(os.path.join(build, 'eden_layout.txt'), layout)
+        if cross_file_jumps_on(game) and any(plain_ranges.values()):      # mod code lifted for Eden's module layout
+            layout = emulator_file_layout(plain)
+            layout_path = write_emulator_file_layout(os.path.join(build, 'file_layout.txt'), layout)
             ranges = {m: read_plain_ranges(p) for m, p in plain_ranges.items() if p}
             for m, es in sorted(mod_code_entries(plain, layout, ranges).items()):
                 entry_paths[m] = write_mod_entries(os.path.join(build, 'mod_entries_%s.txt' % m), es, m)
@@ -2476,7 +2476,7 @@ def main():
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
         stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],
                  'tools': tool_stamp(variant, exefs_patch_stamp(stamp_patches, stamp_left, stamp_rules, bss_patches(game),
-                                                                eden_layout_on(game)),
+                                                                cross_file_jumps_on(game)),
                                      mod_sites_stamp(mod_sites))}
         state_p = os.path.join(build, 'state.json')
         # another dump or another release (or no readable state): start over. Removing lift/ drops the modules' .lifted

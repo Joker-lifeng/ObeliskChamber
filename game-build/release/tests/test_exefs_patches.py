@@ -534,7 +534,7 @@ class EmulatorCollect(unittest.TestCase):
         found2, left2, _ = fb.collect_exefs_patches(self.game, BID, None, rules2)
         self.assertNotEqual(fb.exefs_patch_stamp(found2, left2, rules2), stamp)
 
-    def test_mod_ini_eden_beats_a_lenient_default_and_bad_values_are_noted(self):
+    def test_mod_ini_emulator_beats_a_lenient_default_and_bad_values_are_noted(self):
         os.environ['NXRT_MODS_PATCH_RULES'] = 'recomp'
         self.mod('a', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
         self.mod('b', BID + '.ips', b'PATCH\x00\x00\xFE\x00\x04\x01\x02\x03\x04EOF')
@@ -959,7 +959,7 @@ class LayeredExeFS(unittest.TestCase):
         big[0x3C:0x40] = (0x2000).to_bytes(4, 'little')
         big = bytes(big[:segs[2][0] + DATA[1]]) + b'\x5A' * 0x80
         self.put('a', 'main', big)
-        out, left, _, grows = fb.collect_layered(self.game, self.dump, {'a': 'eden'}, [])
+        out, left, _, grows = fb.collect_layered(self.game, self.dump, {'a': 'emulator'}, [])
         self.assertEqual(left, {})
         self.assertEqual(grows, {'main': ('a', fb.nso_image_end(big, fb.nso_segments(big)))})
         self.assertEqual(out['main'][0][2], [(DATA[0] + DATA[1], b'\x5A' * 0x80)])
@@ -969,7 +969,7 @@ class LayeredExeFS(unittest.TestCase):
         fb.site_addresses = lambda module=0: {}
         fb.say = lambda *a: None
         try:
-            applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, out['main'], {}, {'a': 'eden'}, {}, (), [], True, grows)
+            applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, out['main'], {}, {'a': 'emulator'}, {}, (), [], True, grows)
         finally:
             fb.site_addresses, fb.say = sites, say
         self.assertEqual((applied, left), (['a'], {}))
@@ -986,7 +986,7 @@ class LayeredExeFS(unittest.TestCase):
         fb.say = lambda *a: None
         try:
             applied, left, _ = fb.apply_mod_patches(self.dump, plain, build, [('a', 'a/exefs/main', [(0x140, b'\xBB')])], {},
-                                                    {'a': 'eden'}, {}, (), [], True, grows)
+                                                    {'a': 'emulator'}, {}, (), [], True, grows)
         finally:
             fb.site_addresses, fb.say = sites, say
         self.assertEqual((applied, list(left)), ([], ['a']))
@@ -1020,8 +1020,8 @@ class LayeredExeFS(unittest.TestCase):
         self.assertIn('cannot be read', left['a'])
 
 
-class EdenLayout(unittest.TestCase):
-    """[mods] eden_layout: Eden's back-to-back module layout, and the entries mod code reaches across modules or in .data."""
+class CrossFileJumps(unittest.TestCase):
+    """[mods] cross_file_jumps: Eden's back-to-back module layout, and the entries mod code reaches across modules or in .data."""
     MAIN, SDK = 0x7100000000, 0x7500000000
 
     def setUp(self):
@@ -1049,10 +1049,10 @@ class EdenLayout(unittest.TestCase):
 
     def test_layout_is_back_to_back_in_load_order(self):
         size = fb.nso_image_end(make_nso(), fb.nso_segments(make_nso()))
-        self.assertEqual(fb.eden_layout(self.plain), [('main', self.MAIN, 0, size), ('sdk', self.SDK, size, size)])
+        self.assertEqual(fb.emulator_file_layout(self.plain), [('main', self.MAIN, 0, size), ('sdk', self.SDK, size, size)])
 
     def test_branch_into_another_module_and_into_mod_code_in_data(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         pc = self.MAIN + 0x100
         self.poke('main', 0x100, self.bl(pc, self.MAIN + size + 0x10))                 # Eden: sdk text +0x10
@@ -1064,7 +1064,7 @@ class EdenLayout(unittest.TestCase):
                                'main': [(self.MAIN + 0x200, 0)]})
 
     def test_code_in_data_is_read_to_its_first_return(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         pc = self.MAIN + 0x100
         self.poke('main', 0x100, self.bl(pc, self.MAIN + size + DATA[0] + 0x10))
@@ -1075,7 +1075,7 @@ class EdenLayout(unittest.TestCase):
 
     def test_return_point_of_a_hand_made_call_is_an_entry(self):
         # adr x15, ret_point; b routine ... routine: br x15 (the Chore-less mod's pattern): the return point is reached by a BR
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         self.poke('main', 0x100, self.bl(self.MAIN + 0x100, self.MAIN + size + d + 0x10))
@@ -1088,7 +1088,7 @@ class EdenLayout(unittest.TestCase):
         self.assertEqual(got, {'sdk': [(S + 0x10, S + 0x18), (S + 0x1c, S + 0x20), (S + 0x20, S + 0x24)]})
 
     def test_adr_not_followed_by_a_branch_adds_no_data_entry(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         self.poke('main', 0x100, self.bl(self.MAIN + 0x100, self.MAIN + size + d + 0x10))
@@ -1098,7 +1098,7 @@ class EdenLayout(unittest.TestCase):
         self.assertEqual(got, {'sdk': [(self.SDK + d + 0x10, self.SDK + d + 0x18)]})
 
     def test_return_point_of_a_br_call_is_an_entry(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         self.poke('main', 0x100, self.bl(self.MAIN + 0x100, self.MAIN + size + d + 0x10))
@@ -1111,7 +1111,7 @@ class EdenLayout(unittest.TestCase):
 
     def test_routine_with_an_inner_hand_made_call(self):
         # adr x15, r1; b routine ... routine: adr x13, r2; br x16; r2: br x15 (Chore-less sdk+0x1104108): r1 is still an entry
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         self.poke('main', 0x100, self.bl(self.MAIN + 0x100, self.MAIN + size + d + 0x10))
@@ -1127,7 +1127,7 @@ class EdenLayout(unittest.TestCase):
         self.assertIn((S + 0x28, S + 0x2c), got['sdk'])
 
     def test_inner_return_point_further_on_and_inner_call_reusing_rd(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         S = self.SDK + d
@@ -1146,7 +1146,7 @@ class EdenLayout(unittest.TestCase):
         self.assertNotIn(S + 0x1c, [a for a, _ in got['sdk']])
 
     def test_routine_ending_in_another_register_is_no_hand_call(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         self.poke('main', 0x100, self.bl(self.MAIN + 0x100, self.MAIN + size + d + 0x10))
@@ -1158,7 +1158,7 @@ class EdenLayout(unittest.TestCase):
         self.assertNotIn(self.SDK + d + 0x1c, [a for a, _ in got['sdk']])
 
     def test_tail_call_passing_an_address_adds_no_entry(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         size = layout[0][3]
         d = DATA[0]
         self.poke('main', 0x100, self.bl(self.MAIN + 0x100, self.MAIN + size + d + 0x10))
@@ -1170,7 +1170,7 @@ class EdenLayout(unittest.TestCase):
         self.assertEqual(got, {'sdk': [(S + 0x10, S + 0x18), (S + 0x20, S + 0x24)]})
 
     def test_return_point_in_the_same_text_is_an_entry(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         self.poke('main', 0x100, 0x1000006F)                                            # adr x15, +12 (-> 0x10c)
         self.poke('main', 0x104, 0x14000000 | ((0x200 - 0x104) >> 2))                  # b 0x200
         self.poke('main', 0x200, 0xD61F01E0)                                            # br x15
@@ -1181,7 +1181,7 @@ class EdenLayout(unittest.TestCase):
         self.assertEqual(fb.pcrel_targets(0x90000001, 0x1000, [0xD2800021, 0x91004021]), [])    # mov x1, #1 between: no pair
 
     def test_own_text_branches_and_data_tables_add_nothing(self):
-        layout = fb.eden_layout(self.plain)
+        layout = fb.emulator_file_layout(self.plain)
         pc = self.MAIN + 0x100
         self.poke('main', 0x100, self.bl(pc, self.MAIN + 0x400))                       # inside main: the lifter finds it
         self.poke('sdk', DATA[0] + 0x10, self.bl(self.SDK + DATA[0] + 0x10, self.SDK + 0x40))   # a .data word nothing branches to
@@ -1195,14 +1195,14 @@ class EdenLayout(unittest.TestCase):
         self.assertEqual(fb.pcrel_targets(0x10000080, pc), [('addr', pc + 16)])                   # adr x0, +16
         self.assertEqual(fb.pcrel_targets(0x90000001, pc, [0x91004021]), [('addr', 0x1010)])     # adrp x1 / add x1, x1, #0x10
         layout = [('main', self.MAIN, 0, 0x4000), ('sdk', self.SDK, 0x4000, 0x4000)]
-        self.assertEqual(fb.eden_map(layout, self.MAIN, self.MAIN, self.MAIN + 0x4008), ('sdk', self.SDK + 8))
-        self.assertEqual(fb.eden_map(layout, self.MAIN, self.MAIN, self.MAIN + 0x10), ('main', self.MAIN + 0x10))
-        self.assertEqual(fb.eden_map(layout, self.MAIN, self.MAIN, self.MAIN + 0x9000), (None, self.MAIN + 0x9000))
+        self.assertEqual(fb.map_cross_file_target(layout, self.MAIN, self.MAIN, self.MAIN + 0x4008), ('sdk', self.SDK + 8))
+        self.assertEqual(fb.map_cross_file_target(layout, self.MAIN, self.MAIN, self.MAIN + 0x10), ('main', self.MAIN + 0x10))
+        self.assertEqual(fb.map_cross_file_target(layout, self.MAIN, self.MAIN, self.MAIN + 0x9000), (None, self.MAIN + 0x9000))
 
     def test_stamp_names_the_switch_only_when_off(self):
         p = [('m', 'm/exefs/p.ips', [(0x10, b'\x01')])]
-        self.assertEqual(fb.exefs_patch_stamp(p, {}, 'eden'), fb.exefs_patch_stamp(p, {}, 'eden', True, True))
-        self.assertNotEqual(fb.exefs_patch_stamp(p, {}, 'eden'), fb.exefs_patch_stamp(p, {}, 'eden', True, False))
+        self.assertEqual(fb.exefs_patch_stamp(p, {}, 'emulator'), fb.exefs_patch_stamp(p, {}, 'emulator', True, True))
+        self.assertNotEqual(fb.exefs_patch_stamp(p, {}, 'emulator'), fb.exefs_patch_stamp(p, {}, 'emulator', True, False))
 
 
 if __name__ == '__main__':
