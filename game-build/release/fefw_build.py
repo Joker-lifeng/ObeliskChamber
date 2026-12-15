@@ -1614,7 +1614,7 @@ def layered_picks(game, rules_by_mod):
     patch main by IPS / pchtxt only) are skipped."""
     picks = {}
     lower = {n.lower(): n for n in LAYERED_FILES}  # the first mod by name (code-point order, the UTF-8 byte order Eden sorts by) wins
-    for name, d in sorted(find_mod_dirs(os.path.join(game, 'mods')), key=lambda t: t[0]):   # name bytes, as Eden, whatever exefs_order
+    for name, d in sorted(find_mod_dirs(os.path.join(game, 'mods')), key=lambda t: mod_sort_key(t[0])):   # name bytes, as Eden, whatever exefs_order
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex) or not mod_exefs_on(d):
             continue
@@ -1759,6 +1759,9 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
                 progress('verify', 0, 1, 'Note: %s left out: %s' % (n, drop[n]))
     while True:
         write_exefs(exefs, plain)
+        for mname, (mod, end) in sorted((image_ends or {}).items()):   # a whole file with a smaller .bss: the module ends where it
+            if mod not in drop:                                          # does, before patching (a .bss record past it is outside)
+                set_image_end(os.path.join(plain, next(m[1] for m in MODULES if m[0] == mname)), end)
         notes_now = list(notes)
         keep = [p for p in patches if p[0] not in drop]
         applied, refused = apply_exefs_patches(os.path.join(plain, 'main'), keep, mod_sites, rules_by_mod, notes_now, bss)
@@ -1788,15 +1791,13 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
                      'the notes above about it no longer apply' % (n, again[n]))
     notes[:] = notes_now
     applied = [n for n in applied if n not in drop] + sorted(n for n in mod_applied if n not in drop and n not in applied)
-    for mname, (mod, end) in sorted((image_ends or {}).items()):   # a whole file with a smaller .bss: the module ends where it does
-        if mod not in drop:
-            set_image_end(os.path.join(plain, next(m[1] for m in MODULES if m[0] == mname)), end)
     return applied, drop, plain_ranges
 
 
 def set_image_end(path, end):
     """Shrinks a plain NSO's .bss (header 0x3C) so its image ends at `end` (nso_image_end), as a whole exefs file with a smaller
-    .bss does on Eden. Never below data's end: .bss bytes a mod's patch gave initial values are part of data by then."""
+    .bss does on Eden. Done before the patches are applied, so .bss records are clipped at the new end; never below data's end
+    (layered_records refuses a shorter data segment)."""
     with open(path, 'rb') as f:
         data = bytearray(f.read())
     segs = nso_segments(data)
@@ -1804,8 +1805,10 @@ def set_image_end(path, end):
     if nso_image_end(data, segs) <= end:
         return
     data[0x3C:0x40] = max(0, end - data_end).to_bytes(4, 'little')
-    with open(path, 'wb') as f:
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
         f.write(data)
+    os.replace(tmp, path)
 
 
 def write_plain_ranges(path, patches, applied, module='main'):
