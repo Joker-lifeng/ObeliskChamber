@@ -147,6 +147,7 @@ SceneRunResult run_scene(const SceneRunDesc& desc) {
         }
         const uint64_t t1 = FrameLimiter::now_ns();
         rend->wait_idle();
+        wait_screenshot_writes();   // the PNG is written on a worker: a caller reads the file as soon as run_scene returns
 
         if (d.boost_priority) {
             SetThreadPriority(GetCurrentThread(), old_prio);

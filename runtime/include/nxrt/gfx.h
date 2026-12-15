@@ -441,6 +441,8 @@ private:
 
 // ---- image helpers (PNG through SDL3, no extra dependency) --------------------------------------------------------------
 bool save_png_rgba(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h);
+// Waits (at most 15 s) until every screenshot requested with Renderer::request_screenshot is on disk (they are written on a worker).
+void wait_screenshot_writes();
 bool load_png_rgba(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* w, uint32_t* h);
 struct ImageDiff {
     uint32_t width = 0, height = 0;
