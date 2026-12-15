@@ -143,7 +143,7 @@ Patches go in `exefs/`, as for an emulator.
   ```ini
   patch_rules = recomp
   ```
-  `eden` reads the mod as Eden even when the player set `[mods] patch_rules = recomp` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
+  `patch_rules = emulator` reads the mod as the emulators do even when the player set `[mods] patch_rules = recomp` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
   it. When Set up reads a mod the Eden way and finds lines Eden reads differently, its note suggests this line. Ship it in your
   mod's folder; emulators ignore `mod.ini`. Patches are built into the game by Set up, so after adding or changing the line run
   **Set up** again (the launcher asks for it, as for any changed patch).
@@ -414,8 +414,8 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[fs] dlc_mods` | `true` | Lay mods in a DLC's data ID folder over that DLC's files, as Eden does (see [3](#3-data-mods-romfs)). `false`: DLC files as dumped |
 | `[fs] romfs_ext` | `true` | Read mods' `romfslite/` and `romfs_ext/` folders as Eden does (see [3](#3-data-mods-romfs)). `false`: leave them out |
 | `[fs] mod_status` | `true` | Write `ObeliskChamber_mods.json` for the launcher's Mods page |
-| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `recomp`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
-| `[mods] exefs_order` | `lower` | Being tested. Order of code patches: by name ignoring case. `eden`: by name bytes, as Eden. Read by Set up |
+| `[mods] patch_rules` | `emulator` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `recomp`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
+| `[mods] exefs_order` | `ignore_case` | Being tested. Order of code patches: by name ignoring case. `case_sensitive`: by name bytes, as Eden. Read by Set up |
 | `[fefw] mod_menu` | `true` | The title screen's **DLC / Mods** menu |
 | `[gfx] mods_key` | `F8` | Key for the Mods window. Until a mod adds a panel, the key goes to the game and to mods that poll it |
 | `[memory] unmapped_access` | `zero` | Reads of unmapped low memory return 0 and writes are dropped, as on the emulators. `crash` crashes as on the console |
