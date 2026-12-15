@@ -5944,6 +5944,7 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
         // overwrite the zeros and the unset-attribute defaults every unbound vertex stream reads (and the dummy has no transfer usage:
         // VUID-vkCmdCopyImageToBuffer-dstBuffer-00191). The game cannot read the copy back from there either, so nothing is lost.
         tev(t, "copy_texture_to_buffer_skipped", p.address, 0);
+        return;   // no copy recorded: no barrier, and the copy counter stays as it was
     } else {
         tex_ensure_exact(t, *F);
         tex_transition(t, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
