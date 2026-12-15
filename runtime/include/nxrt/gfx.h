@@ -142,6 +142,10 @@ struct DeviceFeatures {
     bool gpu_checkpoints = false;             // VK_NV_device_diagnostic_checkpoints, enabled by [gfx] gpu_checkpoints (nvn_checkpoints.cpp)
     bool buffer_marker_amd = false;           // VK_AMD_buffer_marker, enabled by [gfx] gpu_checkpoints where the NVIDIA extension is missing (#157)
     bool buffer_float32_atomic_add = false;   // VK_EXT_shader_atomic_float: shaderBufferFloat32AtomicAdd (OpAtomicFAddEXT on storage buffers)
+    // AMD only (vk_device.cpp): the features FSR 4's shaders declare are enabled: cooperativeMatrix, shaderFloat8 and
+    // shaderFloat8CooperativeMatrix, and cooperativeMatrixConversions where the driver lists VK_NV_cooperative_matrix2. [upscale]
+    // fsr_version = auto asks for FSR 4 only with this (temporal_ffx.cpp).
+    bool fsr4_shader_features = false;
     bool debug_labels = false;            // VK_EXT_debug_utils is enabled on the instance (command buffer labels)
     bool occlusion_query = false, occlusion_query_precise = false, pipeline_statistics_query = false;
     bool sparse_binding = false, sparse_residency_image2d = false, sparse_residency_image3d = false, sparse_residency_aliased = false;
