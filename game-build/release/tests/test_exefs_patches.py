@@ -460,6 +460,10 @@ class EmulatorPatchRules(Base):
         out = self.parse('@nsobid-%s\n@enabled\n00001000 1F2003D5\nAdd Money 50\nAdd 60 FPS\n' % BID, n)
         self.assertEqual(out, [(0x1000, bytes.fromhex('1F2003D5')), (0xADD, b'\x50')])
         self.assertEqual(len([x for x in n if 'looks like a title' in x and 'Add Money 50' in x]), 1, n)
+        self.assertFalse([x for x in n if 'm/exefs/p.pchtxt: m/exefs' in x], n)       # the file is named once
+        n = []
+        self.parse('@nsobid-%s\n@enabled\n4A10 00 00 80 52\n' % BID, n)       # a short address with spaced bytes is a patch line
+        self.assertFalse([x for x in n if 'looks like a title' in x], n)
 
     def test_other_version_is_never_refused(self):
         n = []
