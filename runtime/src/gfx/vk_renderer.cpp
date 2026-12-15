@@ -219,6 +219,10 @@ void barrier(VkCommandBuffer cmd, VkImage img, const ImageState& from, const Ima
 }
 
 const ImageState kUndefined = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0};
+// [gfx] validation_fixes: a swapchain image just acquired. Its layout change must wait at the stage the acquire semaphore is waited on
+// (COLOR_ATTACHMENT_OUTPUT, end_frame's submit), or it can run before the presentation engine has finished reading the image
+// (SyncVal SYNC-HAZARD-WRITE-AFTER-READ; the fix the Vulkan synchronization examples give for swapchain acquire).
+const ImageState kAcquired = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0};
 const ImageState kColorAtt = {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT};
 const ImageState kTransferSrc = {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
@@ -347,6 +351,7 @@ struct Renderer::Impl {
     Device* dev = nullptr;
     RendererDesc desc;
     bool headless = false;
+    bool validation_fixes = false;   // [gfx] validation_fixes (read at create)
 
     PresentMode requested = PresentMode::Fifo, active = PresentMode::Fifo;
     std::vector<VkPresentModeKHR> supported_modes;
@@ -883,6 +888,8 @@ std::unique_ptr<Renderer> Renderer::create(Device& dev, const RendererDesc& desc
     if (!cfg_pm.empty() && !parse_present_mode(cfg_pm.c_str(), &pm)) NXLOG_W(kTag, "unknown [gfx] present_mode '%s'", cfg_pm.c_str());
     s.requested = pm;
     s.headless = dev.headless();
+    s.validation_fixes = config_get_bool("gfx", "validation_fixes", false);
+    if (s.validation_fixes) NXLOG_I(kTag, "[gfx] validation_fixes on: acquired swapchain images wait at colour output; copies to unresolved addresses are skipped");
     s.headless_w = desc_in.headless_width;
     s.headless_h = desc_in.headless_height;
     s.decide_output();
@@ -998,7 +1005,7 @@ bool Renderer::begin_frame(FrameInfo* out) {
         vkCmdWriteTimestamp2(slot.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, slot.queries, 0);
     }
     Impl::Target& t = s.targets[idx];
-    barrier(slot.cmd, t.image, kUndefined, kColorAtt);
+    barrier(slot.cmd, t.image, s.validation_fixes && !s.headless ? kAcquired : kUndefined, kColorAtt);
 
     s.cur_image = idx;
     s.info = FrameInfo{slot.cmd, t.image, t.view, s.format, s.extent, s.cur_slot, idx, s.frame_number, s.kind != extras::OutputKind::Sdr8};
