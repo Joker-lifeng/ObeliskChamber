@@ -112,8 +112,14 @@ Patches go in `exefs/`, as for an emulator.
 - **pchtxt syntax** (IPSwitch): `@nsobid-<id>`, `@flag offset_shift`, `@enabled` / `@disabled` blocks, `@stop`,
   `@little-endian` / `@big-endian` (accepted, but bytes are written as typed, as on Eden), values as quoted strings or hex. Lines before the first `@enabled` / `@disabled` apply.
 - **Code caves:** a patch may write into the padding after main's code or read-only data, up to the next 4 KiB page. Set up grows
-  the segment so the new code is compiled in. Reach the cave with a `B` or `BL` from your patch: the translator finds code by the
-  branches that lead to it. Two mods can't use the same padding.
+  the segment so the new code is compiled in. Two mods can't use the same padding.
+- **Finding your code:** new code in main's code segment (a cave after it, or the zero padding between the game's functions) is
+  compiled when your patch leads to it: a `B` or `BL`; a pointer in main pointing at it (for example a virtual function or callback
+  pointer you edited); an `ADR`, or an `ADRP` followed within 8 instructions by an `ADD` of the same register, that makes its
+  address; or an `LDR` of an 8-byte literal holding its address or its offset in main (`ldr x16, =target` then `br x16`). For the
+  last two the address must start your code or follow a `ret`, `br` or `b`. Code reached only another way (an `ADRP` + `LDR`, an
+  address computed at run time) is not compiled, and calling it stops the game with "indirect call to an address that is not a known
+  function". The padding after read-only data is for data only: code there is never compiled.
 
 A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
 - touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/main.sites`, or one another mod adds),

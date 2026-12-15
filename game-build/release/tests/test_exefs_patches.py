@@ -108,6 +108,39 @@ class Segments(Base):
         self.assertEqual(applied, ['cave'])
         self.assertTrue([n for n in self.notes if 'no B or BL' in n], self.notes)
 
+    def test_cave_reached_by_a_pointer_in_data(self):
+        cave = TEXT[1] + 0x10                       # the lifter takes it from the relocated pointer (program.mod_code_refs)
+        self.apply([('cave', 'cave/exefs/c.ips', [(cave, bytes.fromhex('c0035fd6')), (DATA[0] + 8, cave.to_bytes(8, 'little'))])])
+        self.assertFalse([n for n in self.notes if 'no B or BL' in n], self.notes)
+
+    def test_cave_reached_by_adrp_add(self):
+        cave = TEXT[1] + 0x10
+        adrp = 0x90000002 | ((((cave & ~0xFFF) - (0x100 & ~0xFFF)) >> 12 & 3) << 29) | ((((cave & ~0xFFF) - (0x100 & ~0xFFF)) >> 14) << 5)
+        add = 0x91000042 | ((cave & 0xFFF) << 10)   # add x2, x2, #lo12
+        self.apply([('cave', 'cave/exefs/c.ips', [(0x100, adrp.to_bytes(4, 'little') + add.to_bytes(4, 'little')),
+                                                   (cave, bytes.fromhex('c0035fd6'))])])
+        self.assertFalse([n for n in self.notes if 'no B or BL' in n], self.notes)
+
+    def test_address_targets_reads_every_add_of_one_adrp(self):
+        # adrp x9, page 1; add x0, x9, #0x10; add x1, x9, #0x40; add x9, x9, #0x80 (x9 no longer the page); add x2, x9, #0x20
+        adrp = 0x90000009 | (1 << 29)
+        words = [adrp, 0x91000000 | (0x10 << 10) | (9 << 5), 0x91000001 | (0x40 << 10) | (9 << 5),
+                 0x91000129 | (0x80 << 10), 0x91000002 | (0x20 << 10) | (9 << 5)]
+        text = b''.join(w.to_bytes(4, 'little') for w in words)
+        self.assertEqual(fb.address_targets(text, 0, 0), [0x1010, 0x1040, 0x1080])
+        self.assertEqual(fb.address_targets(text, 0, 4), [])
+        # ldr x9, [x9] (the usual ADRP + LDR) or a ret ends it too
+        for stop in (0xF9400129, 0xD65F03C0, 0xA94027E0, 0xF8408D20):     # ... ldp x0, x9, [sp] / ldr x0, [x9, #8]!
+            t2 = text[:8] + stop.to_bytes(4, 'little') + text[8:]
+            self.assertEqual(fb.address_targets(t2, 0, 0), [0x1010], hex(stop))
+        t3 = text[:8] + (0xB9401122).to_bytes(4, 'little') + text[8:]       # ldr w2, [x9, #0x10]: x9 still the page
+        self.assertEqual(fb.address_targets(t3, 0, 0), [0x1010, 0x1040, 0x1080])
+        self.assertTrue(fb.may_write_reg(0x48287C40, 9) and fb.may_write_reg(0xD4000001, 0))   # casp x8, x9 / svc
+        # the same words as recomp/tests/mod_code_refs_test.py, so the lifter's copy and this one stay alike
+        for w, want in ((0xA90027E0, False), (0xF90007E9, False), (0xB9401122, False), (0xF9000120, False), (0xF94007E9, True),
+                        (0xA94027E0, True), (0xC85F7C49, True), (0xC8097C40, True), (0xAA0003E9, True), (0xF8408D20, True)):
+            self.assertEqual(fb.may_write_reg(w, 9), want, hex(w))
+
     def test_cave_reached_by_a_tail_branch(self):
         cave = TEXT[1]
         self.apply([('cave', 'cave/exefs/c.ips', [(0x80, b(0x80, cave)), (cave, bytes(8))])])
