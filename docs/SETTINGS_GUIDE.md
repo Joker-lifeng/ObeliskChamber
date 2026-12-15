@@ -53,6 +53,8 @@ The defaults handle mods made for Eden, yuzu, fefw-recomp and EmblemWeave the wa
 | `[fs] dlc_mods` | `true` | Mods in a folder named after a DLC's ID change that DLC's files, as on Eden | `false` if a mod breaks a DLC and you want to rule this out |
 | `[fs] romfs_ext` | `true` | Mods' `romfslite/` folders and `romfs_ext/` file removals and patches are used, as on Eden | `false` to rule them out while hunting a problem |
 | `[fs] dll_mods` | `true` | Code mods (`*.dll` in a mod's `exefs/`) are loaded | `false` to rule out code mods while hunting a crash |
+| `[fs] sd_card` | `true` | The game sees an SD card: the `sdmc` folder next to the game (`[fs] sd_card_dir`), as on Eden. Mods that save their own files there (saved looks, presets) keep them | `false` for no SD card, as before |
+| `[fs] sd_card_dir` | `sdmc` | The folder used as the SD card | Another folder, for example to share one with Eden |
 | `[fefw] mod_menu` | `true` | **DLC / Mods** on the title screen | `false` for the game's own DLC entry |
 | `[gfx] mods_key` | `F8` | Shows the Mods window, where code mods put their panels | Another mod uses F8 |
 | `[memory] unmapped_access` | `zero` | A mod that reads memory nothing is mapped at reads zeros, as on the emulators, instead of crashing | Leave it |
@@ -60,6 +62,7 @@ The defaults handle mods made for Eden, yuzu, fefw-recomp and EmblemWeave the wa
 | `[mods] module_patches` | `true` | Code patches made for the game's system code files (`sdk`, `subsdk`, `rtld`) are used, as on Eden, not only patches for the game's main code | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
 | `[mods] layered_exefs` | `true` | A mod may ship whole game code files (`main`, `sdk`, ...) instead of patches, as on Eden; they're used when they match your game's version | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
 | `[mods] cross_file_jumps` | `true` | Code mods made for emulators that jump between the game's code files work as they do on Eden | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
+| `[mods] interp_fallback` | `true` | Mod code the game wasn't built for in advance still runs (slower), instead of the game stopping with "not a known function" | `false` only to see where a mod reaches such code (the game then stops there) |
 | `[mods] patch_rules` | `emulator` | Code patches made for emulators (`.pchtxt`, `.ips`) patch the same bytes as on Eden | A patch made for fefw-recomp or EmblemWeave works there but not here: add `patch_rules = recomp` to that mod's `mod.ini` (or set `recomp` here for every mod), then run Set up |
 
 Being tested (off by default, for mods that behave differently here than on Eden): `[fs] mod_name_case = exact`,
