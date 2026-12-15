@@ -139,7 +139,22 @@ private:
             std::string want = nxrt::config_get_str("upscale", "fsr_version", "auto");
             const VkPhysicalDeviceProperties& pp = dev_->properties();
             const bool rdna4 = pp.vendorID == 0x1002 && (pp.deviceID & 0xFF00) == 0x7500;   // Navi 44 / 48 (RX 9060 / 9070)
-            if (want.empty() || want == "auto") want = rdna4 ? "" : "3.1";
+            // auto on RDNA 4 also needs every feature FSR 4's shaders declare enabled on the device (DeviceFeatures::fsr4_shader_features):
+            // under Proton (GE-Proton11-14) winevulkan passes VK_NV_cooperative_matrix2 through without cooperativeMatrixConversions, so its
+            // shaders would run with a feature the device was created without (VUID-VkShaderModuleCreateInfo-pCode-08740, PR 384's runs).
+            // Then auto asks for 3.1; fsr_version = 4 still asks for FSR 4.
+            if (want.empty() || want == "auto") {
+                const bool fsr4_ok = rdna4 && dev_->features().fsr4_shader_features;
+                if (rdna4 && !fsr4_ok) {
+                    static bool said = false;
+                    if (!said) {
+                        said = true;
+                        NXLOG_W(kTag, "RDNA 4, but the device lacks a feature FSR 4's shaders need (see the 'FSR 4 shader features' line): "
+                                      "[upscale] fsr_version = auto asks for 3.1; set it to 4 to ask for FSR 4 anyway");
+                    }
+                }
+                want = fsr4_ok ? "" : "3.1";
+            }
             if (!want.empty()) {
                 ffxQueryDescGetVersions qv = {};
                 qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
