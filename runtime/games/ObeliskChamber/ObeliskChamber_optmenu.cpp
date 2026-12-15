@@ -42,6 +42,7 @@
 
 #include "ObeliskChamber_game.h"
 #include "ObeliskChamber_presets.h"
+#include "extras/temporal.h"   // temporal_ffx_version_changed (FSR Version)
 #include "nxrt/abi.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
@@ -310,6 +311,8 @@ constexpr const char* kPresetNames[] = {"Default", "K", "J", "L", "M", "E", "F"}
 constexpr const char* kPresetVals[] = {"default", "k", "j", "l", "m", "e", "f"};
 constexpr const char* kRateNames[] = {"Off", "2x1", "1x2", "2x2"};
 constexpr const char* kRateVals[] = {"off", "scene:2x1", "scene:1x2", "scene:2x2"};
+constexpr const char* kFsrVerNames[] = {"Auto", "FSR 3.1", "FSR 4"};
+constexpr const char* kFsrVerVals[] = {"auto", "3.1", "4"};
 constexpr const char* kSharpNames[] = {"Off", "0.25", "0.5", "0.75", "1"};
 constexpr const char* kSharpVals[] = {"0", "0.25", "0.5", "0.75", "1"};
 constexpr const char* kHistoryNames[] = {"6", "8", "12", "16", "24"};
@@ -337,6 +340,7 @@ void smooth_after() {
 void frame_fixes_after() { frame_set_enabled(norm(ini("fefw", "frame_fixes", "1")) != "0"); }
 void upscaler_after() { nxrt::nvn::backend_set_upscaler(ini("dlss", "upscaler", "taau").c_str()); }
 void preset_after() { nxrt::extras::set_dlss_preset_override(std::max(0, nxrt::extras::dlss_preset_from_word(lower(ini("dlss", "preset", "default"))))); }
+void fsr_version_after() { nxrt::extras::temporal_ffx_version_changed(); }
 void rate_after() { nxrt::nvn::backend_set_shading_rate(lower(ini("nvn", "shading_rate", "off")).c_str()); }
 // Output Size: the shared list (ObeliskChamber_presets.h kOutputChoices), then "Monitor WxH" (the display the window is on) when known.
 // Names are short for the narrow value box: the shape first, so the ultrawide sizes read as such.
@@ -517,6 +521,8 @@ const Row kRows[] = {
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
     INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
             kPresetNames, kPresetVals, preset_after),
+    INI_ROW(kPageGraphics, "FSR Version", "Used with the FSR 3 upscaler. Auto: FSR 4 on RX 9000 cards that support it, else 3.1. FSR 4 is AMD only and very slow "
+            "on older AMD cards. Applies at once.", "upscale", "fsr_version", "auto", kFsrVerNames, kFsrVerVals, fsr_version_after),
     INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
     INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
@@ -1297,10 +1303,12 @@ void menu_help(::Ctx* c) {
 }
 // Which rows the screen shows: the three that belong to one upscaler only when that one (or Auto) is chosen. Read when the screen opens.
 bool row_shown(const Row& r) {
-    if (!r.sec || std::strcmp(r.sec, "dlss") != 0) return true;
+    const bool fsr_ver = r.sec && !std::strcmp(r.sec, "upscale") && !std::strcmp(r.key, "fsr_version");
+    if (!fsr_ver && (!r.sec || std::strcmp(r.sec, "dlss") != 0)) return true;
     std::string u = lower(ini("dlss", "upscaler", "taau"));
     if (u == "fsr") u = "fsr3";
     if (u == "auto") return true;
+    if (fsr_ver) return u == "fsr3";
     if (!std::strcmp(r.key, "preset")) return u == "dlss";
     if (!std::strcmp(r.key, "sharpness")) return u == "fsr3";
     if (!std::strcmp(r.key, "history_weight")) return u == "taau";

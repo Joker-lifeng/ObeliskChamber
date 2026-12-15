@@ -4,6 +4,7 @@
 // signed by AMD). The upscaler version is the newest the DLL offers for this GPU (FSR 3.1.x; FSR 4 where AMD supports it).
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <string>
 
@@ -23,6 +24,8 @@ namespace nxrt::extras {
 namespace {
 
 constexpr const char* kTag = "fsr3";
+// Bumped by temporal_ffx_version_changed (Recomp Options, FSR Version): the context is made again, with the new [upscale] fsr_version.
+std::atomic<uint32_t> g_version_gen{0};
 
 void on_message(uint32_t type, const wchar_t* msg) {
     char buf[512];
@@ -80,8 +83,15 @@ public:
     }
 
     bool evaluate(VkCommandBuffer cb, const TemporalFrame& f) override {
+        const uint32_t gen = g_version_gen.load(std::memory_order_relaxed);
+        if (gen != made_gen_) {   // a new fsr_version: made again below, and a context that failed gets another try
+            made_gen_ = gen;
+            failed_ = false;
+            remake_ = true;
+        }
         if (failed_) return false;
-        if (!ctx_ || f.render.width > max_render_.width || f.render.height > max_render_.height || f.out.width != max_out_.width || f.out.height != max_out_.height) {
+        if (remake_ || !ctx_ || f.render.width > max_render_.width || f.render.height > max_render_.height || f.out.width != max_out_.width || f.out.height != max_out_.height) {
+            remake_ = false;
             if (!make(f.render, f.out)) {
                 failed_ = true;
                 return false;
@@ -228,11 +238,15 @@ private:
     VkExtent2D max_render_ = {}, max_out_ = {};
     std::string version_;
     bool failed_ = false;
+    bool remake_ = false;
+    uint32_t made_gen_ = 0;
 };
 
 }  // namespace
 
 bool temporal_ffx_available() { return !ffx_find_upscaler().dll.empty(); }
+
+void temporal_ffx_version_changed() { g_version_gen.fetch_add(1, std::memory_order_relaxed); }
 
 TemporalBackend* temporal_ffx(void* gfx_device) {
     static Ffx* inst = nullptr;
