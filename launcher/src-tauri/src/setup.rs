@@ -46,6 +46,12 @@ pub const PACKAGE_STEPS: [(&str, &str); 3] = [
 /// The game's program ID (as Set up's fefw_build.py PROGRAM_ID): a mods/ folder named after another title's ID is skipped.
 pub const PROGRAM_ID: u64 = 0x04007EF01F8AE000;
 
+/// Whether `id` is the data id of one of the game's add-on contents (program ID + 0x1000 + index 1..0xFFF): mods in a folder named by
+/// it are laid over that DLC's files, as on Eden (runtime common.cpp mods_list).
+pub fn is_dlc_id(id: u64) -> bool {
+    id & !0xFFF == PROGRAM_ID + 0x1000 && id & 0xFFF != 0
+}
+
 /// Every path the setup and Play use, derived from the checkout (or the release package), the dump and the run folder.
 #[derive(Clone)]
 pub struct Paths {
@@ -362,7 +368,7 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
             if let Ok(m) = fs::metadata(dp.join("mod.ini")) {
                 files.push((dp.join("mod.ini"), m.len(), m.modified().ok()));
             }
-            if dp.join("exefs").is_dir() || dp.join("romfs").is_dir() {
+            if ["romfs", "romfslite", "romfs_ext", "exefs"].iter().any(|k| dp.join(k).is_dir()) {
                 for f in fs::read_dir(dp.join("exefs")).into_iter().flatten().flatten() {
                     if let Ok(m) = f.metadata() {
                         files.push((f.path(), m.len(), m.modified().ok()));
