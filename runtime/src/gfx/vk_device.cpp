@@ -1116,8 +1116,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.ubo_robustness = (x_prb && aprb.pipelineRobustness) ? (rba2 ? 2 : 1) : 0;   // robustBufferAccess itself is a required feature
     if (x_acm && acm.deviceCoherentMemory)
         NXLOG_I(kTag, "device coherent memory enabled, so FSR 3 does not allocate in protected memory ([gfx] amd_coherent_memory)");
-    features_.fsr4_shader_features = x_cmx && acmx.cooperativeMatrix && x_f8 && af8.shaderFloat8CooperativeMatrix && x_cmx2 &&
-                                     acmx2.cooperativeMatrixConversions;
+    // the conversions are required only where the driver lists VK_NV_cooperative_matrix2: RADV does (and Proton then drops the feature
+    // bit); a driver without the extension (AMD's Windows driver, untested) is not held to it
+    features_.fsr4_shader_features = x_cmx && acmx.cooperativeMatrix && x_f8 && af8.shaderFloat8 && af8.shaderFloat8CooperativeMatrix &&
+                                     (!x_cmx2 || acmx2.cooperativeMatrixConversions);
     if (props_.vendorID == 0x1002)
         NXLOG_I(kTag, "FSR 4 shader features: cooperative matrix %s, float8 cooperative matrix %s, cooperative matrix 2 conversions %s",
                 x_cmx && acmx.cooperativeMatrix ? "on" : "off", x_f8 && af8.shaderFloat8CooperativeMatrix ? "on" : "off",
