@@ -584,7 +584,7 @@ class BssPatches(Base):
         self.assertTrue(any('grows by' in n and '.bss' in n for n in self.notes))
         notes = []
         self.tearDown(); self.setUp()
-        fb.apply_exefs_patches(self.main, [('m', 'm/exefs/p.pchtxt', [(0x307E, b'\x01\x02\x03\x04')])], (), 'eden', notes, True)
+        fb.apply_exefs_patches(self.main, [('m', 'm/exefs/p.pchtxt', [(0x307E, b'\x01\x02\x03\x04')])], (), 'emulator', notes, True)
         self.assertEqual(notes, ['m/exefs/p.pchtxt writes 2 byte(s) of .bss: they start with its values, as on Eden'])
 
     def test_past_bss_up_to_the_page_and_later_mod_wins(self):
@@ -595,7 +595,7 @@ class BssPatches(Base):
         self.assertEqual(bss, 0)
 
     def test_off_or_recomp_rules_leave_the_mod_out(self):
-        for rules, bss in (('eden', False), ('recomp', True)):
+        for rules, bss in (('emulator', False), ('recomp', True)):
             self.tearDown(); self.setUp()
             applied, left, segs, size = self.run_apply([('m', 'm/exefs/p.pchtxt', [(0x30A0, b'\x01')])], rules, bss)
             self.assertEqual(list(left), ['m'], (rules, bss))
@@ -635,7 +635,7 @@ class ModulePatches(unittest.TestCase):
         got = fb.collect_module_patches(self.game, self.exefs)
         self.assertEqual(list(got), ['sdk'])
         found, left, rules = got['sdk']
-        self.assertEqual((found, left, rules), ([('a', 'a/exefs/%s.ips' % self.sdk_bid, [(0x10, b'\xAA')])], {}, {'a': 'eden'}))
+        self.assertEqual((found, left, rules), ([('a', 'a/exefs/%s.ips' % self.sdk_bid, [(0x10, b'\xAA')])], {}, {'a': 'emulator'}))
         main_found, _, _ = fb.collect_exefs_patches(self.game, BID)
         self.assertEqual(main_found, [('a', 'a/exefs/%s.ips' % BID, [(0x20, b'\xBB')])])
 
@@ -696,8 +696,8 @@ class ModulePatches(unittest.TestCase):
         fb.say = lambda *a: None
         try:
             notes = []
-            applied, left, ranges = fb.apply_mod_patches(dump, plain, build, main_patch, {}, {'a': 'eden'},
-                                                         {'sdk': (sdk_patch, {}, {'a': 'eden'})}, (), notes, False)
+            applied, left, ranges = fb.apply_mod_patches(dump, plain, build, main_patch, {}, {'a': 'emulator'},
+                                                         {'sdk': (sdk_patch, {}, {'a': 'emulator'})}, (), notes, False)
         finally:
             fb.site_addresses, fb.say = sites, say
         self.assertEqual(applied, [])
@@ -720,7 +720,7 @@ class ModulePatches(unittest.TestCase):
         try:
             applied, left, ranges = fb.apply_mod_patches(
                 dump, plain, build, [('a', 'a/exefs/m.ips', [(0x140, b'\xBB')]), ('b', 'b/exefs/m.ips', [(0x150, b'\xCC')])],
-                {}, {'a': 'eden', 'b': 'eden'}, {'sdk': ([('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])], {}, {'a': 'eden'})},
+                {}, {'a': 'emulator', 'b': 'emulator'}, {'sdk': ([('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])], {}, {'a': 'emulator'})},
                 (), [], False)
         finally:
             fb.site_addresses, fb.say = sites, say
@@ -742,8 +742,8 @@ class ModulePatches(unittest.TestCase):
         fb.say = lambda *a: None
         try:
             applied, left, ranges = fb.apply_mod_patches(
-                dump, plain, build, [('a', 'a/exefs/m.ips', [(0x140, b'\xBB')])], {}, {'a': 'eden'},
-                {'sdk': ([('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])], {}, {'a': 'eden'})}, (), [], False)
+                dump, plain, build, [('a', 'a/exefs/m.ips', [(0x140, b'\xBB')])], {}, {'a': 'emulator'},
+                {'sdk': ([('a', 'a/exefs/s.ips', [(0x110, b'\xAA')])], {}, {'a': 'emulator'})}, (), [], False)
         finally:
             fb.site_addresses, fb.say = sites, say
         self.assertEqual((applied, left), (['a'], {}))

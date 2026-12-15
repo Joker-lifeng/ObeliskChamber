@@ -1020,7 +1020,7 @@ def collect_module_patches(game, exefs, notes=None):
     module by its build ID (file_sys/patch_manager.cpp PatchExeFS / PatchNSO run for each NSO the title loads). `exefs`: the folder
     holding those NSOs (their headers give the build IDs). -> {module name: (patches, left out, rules by mod)} for modules with any
     patches or left-out mods; a mod's patch files for another module are not "unused" here (main's pass reports those). Only mods
-    read with the eden rules count: fefw-recomp and EmblemWeave patch main alone, so a mod read the recomp way keeps that. A note
+    read with the emulator rules count: fefw-recomp and EmblemWeave patch main alone, so a mod read the recomp way keeps that. A note
     already in `notes` (one about a mod's mod.ini, say) is not added again."""
     out = {}
     for name, nso, _, _, _ in MODULES[1:]:
@@ -1030,11 +1030,11 @@ def collect_module_patches(game, exefs, notes=None):
         rules = {}
         mine = []
         found, left, _ = collect_exefs_patches(game, bid, mine, rules)
-        eden = {m for m, r in rules.items() if r == 'eden'}
-        found = [p for p in found if p[0] in eden]
-        left = {m: why for m, why in left.items() if m in eden}
+        emulator = {m for m, r in rules.items() if r == 'emulator'}
+        found = [p for p in found if p[0] in emulator]
+        left = {m: why for m, why in left.items() if m in emulator}
         if found or left:
-            out[name] = (found, left, {m: r for m, r in rules.items() if m in eden})
+            out[name] = (found, left, {m: r for m, r in rules.items() if m in emulator})
             if notes is not None:
                 notes.extend(n for n in mine if n not in notes)
     return out
@@ -1099,7 +1099,7 @@ def nso_image_end(data, segs):
     return (segs[2][1] + segs[2][2] + bss + PAGE - 1) & ~(PAGE - 1)
 
 
-def eden_clip(files, img_end, mname='main'):
+def clip_patches_to_image_end(files, img_end, mname='main'):
     """[(file, records)] with records past the end of the image handled as Eden does (file_sys/ips_layer.cpp): in an IPS file a
     record that starts past the end, or a plain record that reaches past it, drops that whole file (PatchIPS returns nothing), an RLE
     record is cut at the end; a pchtxt record that starts at or past the end is skipped and one running over it is cut.
@@ -1136,8 +1136,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
     cannot be applied (outside main, on a main.sites site or one a mod adds, or in padding another mod already wrote) is left out whole
     with a note, and the rest apply. A patch in the padding after text or rodata (a code cave, segment_limit) grows that segment: the
     bytes go in after it, the later segments move up in the file, and the sizes and hashes in the header follow, so the lifter lifts
-    the cave's code. `rules`: eden / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
-    is read recomp). `bss`: [mods] bss_patches, a record in .bss is applied for a mod read with the eden rules (the data segment grows
+    the cave's code. `rules`: emulator / recomp for every mod, or {mod name: rules} (collect_exefs_patches rules_by_mod; a mod not in it
+    is read recomp). `bss`: [mods] bss_patches, a record in .bss is applied for a mod read with the emulator rules (the data segment grows
     over it). `module`: the index in MODULES of the NSO patched (its main.sites sites are checked). -> ([mod names applied], {mod name:
     why it was left out})."""
     mname = MODULES[module][0]
@@ -1166,8 +1166,8 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
     img_end = nso_image_end(data, segs)
     for name, files in by_mod:
         mod_rules = rules.get(name, 'recomp') if isinstance(rules, dict) else rules
-        if mod_rules == 'eden':          # [mods] patch_rules: records past main's image are dropped or cut, not a reason to leave the mod out
-            files, clip_notes = eden_clip(files, img_end, mname)
+        if mod_rules == 'emulator':          # [mods] patch_rules: records past main's image are dropped or cut, not a reason to leave the mod out
+            files, clip_notes = clip_patches_to_image_end(files, img_end, mname)
             for n in clip_notes:
                 progress('verify', 0, 1, 'Note: %s' % n)
             if notes is not None:
