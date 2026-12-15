@@ -166,7 +166,7 @@ Patches go in `exefs/`, as for an emulator.
   ```ini
   patch_rules = recomp
   ```
-  `eden` reads the mod as Eden even when the player set `[mods] patch_rules = recomp` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
+  `patch_rules = emulator` reads the mod as the emulators do even when the player set `[mods] patch_rules = recomp` for every mod. Nothing in a pchtxt or IPS file says which reader it was made for, so the line is the mod's way to say
   it. When Set up reads a mod the Eden way and finds lines Eden reads differently, its note suggests this line. Ship it in your
   mod's folder; emulators ignore `mod.ini`. Patches are built into the game by Set up, so after adding or changing the line run
   **Set up** again (the launcher asks for it, as for any changed patch).
@@ -446,8 +446,8 @@ These go in `ObeliskChamber.ini`. The defaults suit almost every mod.
 | `[mods] module_patches` | `true` | Patches for `sdk`, `subsdk0`..`subsdk2` and `rtld` (by their build IDs) are applied as for `main`, as on Eden (see [4](#4-code-patches-ips-and-pchtxt)). Read by Set up |
 | `[mods] layered_exefs` | `true` | Whole `main` / `sdk` / `subsdk*` / `rtld` files in a mod's `exefs/` are used when they are the same build as the game's (see [4](#4-code-patches-ips-and-pchtxt)). Read by Set up |
 | `[mods] eden_layout` | `true` | Jumps in mod code from one code file into another are read as Eden lays the files out, and mod code in a file's data is translated (see [4](#4-code-patches-ips-and-pchtxt)). Read by Set up |
-| `[mods] patch_rules` | `eden` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `recomp`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
-| `[mods] exefs_order` | `lower` | Being tested. Order of code patches: by name ignoring case. `eden`: by name bytes, as Eden. Read by Set up |
+| `[mods] patch_rules` | `emulator` | How code patches are read: as Eden (see [4](#4-code-patches-ips-and-pchtxt)). `recomp`: as fefw-recomp and EmblemWeave. A mod's own `mod.ini` line `patch_rules = ...` wins for that mod. Read by Set up |
+| `[mods] exefs_order` | `ignore_case` | Being tested. Order of code patches: by name ignoring case. `case_sensitive`: by name bytes, as Eden. Read by Set up |
 | `[fefw] mod_menu` | `true` | The title screen's **DLC / Mods** menu |
 | `[gfx] mods_key` | `F8` | Key for the Mods window. Until a mod adds a panel, the key goes to the game and to mods that poll it |
 | `[memory] unmapped_access` | `zero` | Reads of unmapped low memory return 0 and writes are dropped, as on the emulators. `crash` crashes as on the console |
