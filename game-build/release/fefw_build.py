@@ -980,6 +980,24 @@ def nso_segments(data):
     return [tuple(int.from_bytes(data[0x10 + 0x10 * i + k:0x14 + 0x10 * i + k], 'little') for k in (0, 4, 8)) for i in range(3)]
 
 
+def split_at_segments(mem, segs):
+    """Patch records cut where a segment starts: Eden patches the module as one image, so a record may run from one segment (or the
+    padding after it) into the next; here each segment is written on its own. Order kept, each piece in place of its record."""
+    starts = sorted(mo for _, mo, _ in segs)
+    out = []
+    for off, b in mem:
+        if not b:
+            out.append((off, b))
+            continue
+        cuts = [mo for mo in starts if off < mo < off + len(b)]
+        at = off
+        for c in cuts + [off + len(b)]:
+            if c > at:
+                out.append((at, b[at - off:c - off]))
+            at = c
+    return out
+
+
 def segment_limit(segs, i, data_limit=None):
     """Where segment i may be patched up to. Text and rodata: their end-of-page padding too, up to the next page boundary and never
     into the next segment (a "code cave": that padding is mapped with the segment on the console and in emulators). Data: its end,
@@ -1090,7 +1108,7 @@ def apply_exefs_patches(main_path, patches, mod_sites=(), rules='recomp', notes=
         plan, problem, mine = [], None, {}
         data_limit = img_end if bss and mod_rules == 'eden' else None
         for where, mem in files:
-            for off, b in mem:
+            for off, b in split_at_segments(mem, segs):
                 end = off + len(b)
                 seg = next((i for i, (_, mo, _) in enumerate(segs) if mo <= off and end <= segment_limit(segs, i, data_limit)), None)
                 if seg is None:

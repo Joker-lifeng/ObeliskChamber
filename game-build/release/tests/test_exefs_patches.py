@@ -92,6 +92,20 @@ class Segments(Base):
         self.assertEqual(len(segs[0][1]), TEXT[1])
         self.assertEqual(segs[1][1], b'\x22' * RO[1])
 
+    def test_record_across_a_segment_start_is_split(self):
+        # 0x1FFE..0x2002: two bytes at the end of the padding after text, two at the start of rodata. Eden patches one image, so
+        # all four apply; here the record is cut where rodata starts.
+        applied, left, segs = self.apply([('m', 'm/exefs/a.ips', [(0x40, b(0x40, 0x1FFC)), (RO[0] - 2, b'\xAA\xBB\xCC\xDD')])])
+        self.assertEqual((applied, left), (['m'], {}))
+        self.assertEqual(segs[0][1][RO[0] - 2 - TEXT[0]:RO[0] - TEXT[0]], b'\xAA\xBB')
+        self.assertEqual(segs[1][1][0:2], b'\xCC\xDD')
+        self.assertEqual(len(segs[1][1]), RO[1])
+
+    def test_split_keeps_order_and_empty_records(self):
+        segs = [(0, 0x0, 0x10), (0x10, 0x10, 0x10), (0x20, 0x20, 0x10)]
+        self.assertEqual(fb.split_at_segments([(0x0E, b'abcd'), (0x05, b''), (0x0F, bytes(0x13))], segs),
+                         [(0x0E, b'ab'), (0x10, b'cd'), (0x05, b''), (0x0F, bytes(1)), (0x10, bytes(0x10)), (0x20, bytes(2))])
+
     def test_code_cave_after_text_grows_it(self):
         cave = TEXT[1]                       # the first byte after main's code
         code = bytes(0x20)
@@ -113,8 +127,9 @@ class Segments(Base):
         self.apply([('cave', 'cave/exefs/c.ips', [(0x80, b(0x80, cave)), (cave, bytes(8))])])
         self.assertFalse([n for n in self.notes if 'no B or BL' in n], self.notes)
 
-    def test_past_the_page_is_left_out_and_others_apply(self):
-        applied, left, segs = self.apply([('a-bad', 'a-bad/exefs/x.ips', [(0x1FFE, b'\x00\x00\x00\x00')]),
+    def test_past_the_end_is_left_out_and_others_apply(self):
+        # (a record from text's padding into rodata is split and applies: test_record_across_a_segment_start_is_split)
+        applied, left, segs = self.apply([('a-bad', 'a-bad/exefs/x.ips', [(DATA[0] + DATA[1] - 2, b'\x00\x00\x00\x00')]),
                                           ('b-good', 'b-good/exefs/y.ips', [(0x20, b'\x55')])])
         self.assertEqual(applied, ['b-good'])
         self.assertIn('a-bad', left)
