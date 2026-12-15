@@ -1209,6 +1209,10 @@ class CrossFileJumps(unittest.TestCase):
 
     def test_adrp_pairing_stops_at_another_write(self):
         self.assertEqual(fb.pcrel_targets(0x90000001, 0x1000, [0xD2800021, 0x91004021]), [])    # mov x1, #1 between: no pair
+        # adrp x9, +1 page; add x0, x9, #0x10; add x1, x9, #0x40: both addresses; a ret ends the run
+        adds = [0x91000000 | (0x10 << 10) | (9 << 5), 0x91000001 | (0x40 << 10) | (9 << 5)]
+        self.assertEqual(fb.pcrel_targets(0x90000009 | (1 << 29), 0x1000, adds), [('addr', 0x2010), ('addr', 0x2040)])
+        self.assertEqual(fb.pcrel_targets(0x90000009 | (1 << 29), 0x1000, [adds[0], 0xD65F03C0, adds[1]]), [('addr', 0x2010)])
 
     def test_own_text_branches_and_data_tables_add_nothing(self):
         layout = fb.emulator_file_layout(self.plain)
