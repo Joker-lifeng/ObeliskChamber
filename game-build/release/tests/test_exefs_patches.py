@@ -899,6 +899,37 @@ class LayeredExeFS(unittest.TestCase):
             text = read_nso(f.read())[0][1]
         self.assertEqual((text[0x140], text[0x150]), (0x11, 0xAA))
 
+    def test_smaller_bss_gives_the_module_the_whole_files_end(self):
+        # the game's main has a big .bss (image end 0x7000); the mod's same-build main has a small one (0x4000): Eden loads the mod's
+        # file with its own size, so the patched NSO ends at 0x4000 too and later modules move up in Eden's layout
+        big = bytearray(make_nso())
+        big[0x3C:0x40] = (0x40 + 0x3000).to_bytes(4, 'little')
+        with open(os.path.join(self.dump, 'main'), 'wb') as f:
+            f.write(big)
+        self.put('a', 'main', make_nso())
+        rules, ends, notes = {}, {}, []
+        fb.collect_exefs_patches(self.game, BID, None, rules)
+        out, left, _ = fb.collect_layered(self.game, self.dump, rules, notes, image_ends=ends)
+        self.assertEqual((out, left), ({}, {}))                      # no changed bytes
+        self.assertEqual(ends, {'main': ('a', 0x4000)})
+        self.assertTrue(any('smaller .bss' in n for n in notes))
+        plain, build = os.path.join(self.game, 'plain'), os.path.join(self.game, 'build')
+        os.makedirs(build)
+        say = fb.say
+        fb.say = lambda *a: None
+        try:
+            fb.apply_mod_patches(self.dump, plain, build, [], {}, rules, {}, (), [], False, ends)
+            with open(os.path.join(plain, 'main'), 'rb') as f:
+                data = f.read()
+            self.assertEqual(fb.nso_image_end(data, fb.nso_segments(data)), 0x4000)
+            # a mod left out (here: by name) keeps the game's size
+            fb.apply_mod_patches(self.dump, plain, build, [], {'a': 'left out'}, rules, {}, (), [], False, ends)
+            with open(os.path.join(plain, 'main'), 'rb') as f:
+                data = f.read()
+            self.assertEqual(fb.nso_image_end(data, fb.nso_segments(data)), 0x7000)
+        finally:
+            fb.say = say
+
     def test_runs_split_at_an_unchanged_word(self):
         nso = bytearray(make_nso())
         nso[0x100 + 0x10] = 0x01

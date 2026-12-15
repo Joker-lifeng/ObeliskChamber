@@ -1688,10 +1688,13 @@ def layered_records(dump, mine):
     return recs, None
 
 
-def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True):
+def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True, image_ends=None):
     """The mods' whole exefs files ([mods] layered_exefs) against the dump's files in `dump_exefs`: ({module name: [(mod name, file,
     records)]}, {mod name: why it is left out}, stamp entries). main.npdm is noted, not used: the runtime takes those values from its
-    own [process] keys. `modules_on`: [mods] module_patches; off, a whole file other than main leaves its mod out."""
+    own [process] keys. `modules_on`: [mods] module_patches; off, a whole file other than main leaves its mod out. `image_ends`: a dict
+    that gets {module name: (mod name, image end)} for a whole file whose data and .bss end before the game's (a smaller .bss): Eden
+    loads that file with its own size, which moves every later module in its layout, so apply_mod_patches gives the patched NSO the
+    same end (set_image_end)."""
     picks = layered_picks(game, rules_by_mod)
     out, left = {}, {}
     for n, (mod, path) in sorted(picks.items()):
@@ -1724,8 +1727,14 @@ def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True)
         if recs is None:
             left.setdefault(mod, '%s: %s' % (where, why))
             continue
+        name = next(m[0] for m in MODULES if m[1] == n)
+        mine_end, dump_end = nso_image_end(mine, nso_segments(mine)), nso_image_end(dump, nso_segments(dump))
+        if mine_end < dump_end:
+            if image_ends is not None:
+                image_ends[name] = (mod, mine_end)
+            if notes is not None:
+                notes.append('%s has a smaller .bss than the game\'s %s: the module ends at 0x%x, not 0x%x, as on Eden' % (where, n, mine_end, dump_end))
         if recs:
-            name = next(m[0] for m in MODULES if m[1] == n)
             out.setdefault(name, []).append((mod, where, recs))
             if notes is not None:
                 notes.append('%s replaces %s (same build): its %d changed range(s) are applied as patches' % (where, n, len(recs)))
@@ -1734,7 +1743,7 @@ def collect_layered(game, dump_exefs, rules_by_mod, notes=None, modules_on=True)
     return out, left, layered_stamp(picks, modules_on)
 
 
-def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modules, mod_sites, notes, bss):
+def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modules, mod_sites, notes, bss, image_ends=None):
     """Writes the dump's NSOs (`exefs`) to `plain` and applies the mods' patches: main's (`patches`, `left_out`, `rules_by_mod` from
     collect_exefs_patches, `mod_sites`) and the other modules' (`modules`, collect_module_patches). A mod is applied whole or not at
     all across its modules, as for one module (a patch of a mod that goes wrong could leave the game in a state its author never
@@ -1779,7 +1788,24 @@ def apply_mod_patches(exefs, plain, build, patches, left_out, rules_by_mod, modu
                      'the notes above about it no longer apply' % (n, again[n]))
     notes[:] = notes_now
     applied = [n for n in applied if n not in drop] + sorted(n for n in mod_applied if n not in drop and n not in applied)
+    for mname, (mod, end) in sorted((image_ends or {}).items()):   # a whole file with a smaller .bss: the module ends where it does
+        if mod not in drop:
+            set_image_end(os.path.join(plain, next(m[1] for m in MODULES if m[0] == mname)), end)
     return applied, drop, plain_ranges
+
+
+def set_image_end(path, end):
+    """Shrinks a plain NSO's .bss (header 0x3C) so its image ends at `end` (nso_image_end), as a whole exefs file with a smaller
+    .bss does on Eden. Never below data's end: .bss bytes a mod's patch gave initial values are part of data by then."""
+    with open(path, 'rb') as f:
+        data = bytearray(f.read())
+    segs = nso_segments(data)
+    data_end = segs[2][1] + segs[2][2]
+    if nso_image_end(data, segs) <= end:
+        return
+    data[0x3C:0x40] = max(0, end - data_end).to_bytes(4, 'little')
+    with open(path, 'wb') as f:
+        f.write(data)
 
 
 def write_plain_ranges(path, patches, applied, module='main'):
@@ -2181,9 +2207,10 @@ def main():
             stamp_patches += mp
             stamp_left.update({'%s (%s)' % (n, mname): why for n, why in mleft.items()})
             stamp_rules.update(mrules)
+        image_ends = {}                  # whole files with a smaller .bss (collect_layered)
         if layered_exefs(game):          # whole exefs files ([mods] layered_exefs): their changed bytes become patch records
             seen = len(patch_notes)
-            lmods, lleft, lstamp = collect_layered(game, a.exefs, rules_by_mod, patch_notes, module_patches(game))
+            lmods, lleft, lstamp = collect_layered(game, a.exefs, rules_by_mod, patch_notes, module_patches(game), image_ends)
             for n in patch_notes[seen:]:
                 progress('verify', 0, 1, 'Note: %s' % n)
             stamp_patches += lstamp
@@ -2200,7 +2227,7 @@ def main():
                     mp, mleft, mrules = modules.get(mname, ([], {}, {}))
                     modules[mname] = (recs + mp, mleft, dict(mrules, **{m: 'eden' for m, _, _ in recs}))
         applied, left_out_all, plain_ranges = apply_mod_patches(a.exefs, plain, build, patches, left_out, rules_by_mod, modules,
-                                                                mod_sites, patch_notes, bss_patches(game))
+                                                                mod_sites, patch_notes, bss_patches(game), image_ends)
         unused = [n for n in unused if n not in applied and n not in left_out_all]
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
         stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],
