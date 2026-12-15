@@ -454,6 +454,15 @@ class EmulatorPatchRules(Base):
         self.assertNotEqual(fb.exefs_patch_stamp(plain, {}, 'emulator'), fb.exefs_patch_stamp(rle, {}, 'emulator'))
 
 
+    def test_address_past_32_bits_is_skipped_with_a_note(self):
+        n = []
+        out = self.parse('@nsobid-%s\n@enabled\n10000000000000100 AA\n00001000 BB\n' % BID, n)
+        self.assertEqual(out, [(0x1000, b'\xBB')])
+        self.assertTrue([x for x in n if 'not a 32-bit offset' in x], n)
+        self.assertTrue(fb.exefs_patch_stamp([('m', 'm/exefs/p.pchtxt', out)], {}, 'emulator'))
+        with self.assertRaises(fb.Fail):
+            fb.parse_pchtxt('@nsobid-%s\n@enabled\n10000000000000100 AA\n' % BID, 'm/exefs/p.pchtxt', BID, 'recomp')
+
     def test_title_ending_in_hex_is_written_with_a_note(self):
         # Eden's IPSwitchCompiler reads every line in a block as a patch (strtoul of the line, the last group as the value)
         n = []
