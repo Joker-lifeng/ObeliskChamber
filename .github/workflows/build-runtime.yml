@@ -185,8 +185,12 @@ jobs:
           $icd = Get-ChildItem -Path $dir -Recurse -Filter 'lvp_icd.x86_64.json' | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
           if (-not $icd) { Write-Output "::error::lvp_icd.x86_64.json not found in $($asset.name)"; exit 1 }
           Write-Output "lavapipe ICD: $($icd.FullName)"
-          Add-Content -Path $env:GITHUB_ENV -Value "VK_DRIVER_FILES=$($icd.FullName)"
-          Add-Content -Path $env:GITHUB_ENV -Value "VK_ICD_FILENAMES=$($icd.FullName)"
+          # The runner's processes are elevated, and the Vulkan loader ignores VK_DRIVER_FILES / VK_ICD_FILENAMES for elevated processes
+          # (the environment alone still gave VK_ERROR_INCOMPATIBLE_DRIVER), so the driver is registered where installed drivers are.
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+          Get-ItemProperty -Path $key | Format-List | Out-String | Write-Output
 
       - name: Run the tests (CTest)
         shell: cmd
