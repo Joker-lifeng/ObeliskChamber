@@ -148,6 +148,15 @@ class Env:
         # (a stub reached by BL that takes its input in x9..x11 or returns its result in w16; a loop whose `subs` and `b.ne` are in two
         # stubs joined by a B). Without them every register and the flags meet the context at each call and return, as on an emulator.
         self.plain = []
+        # --layout (Set up, [mods] cross_file_jumps): how Eden lays the modules out, back to back in load order (rtld, main, subsdk0..9, sdk;
+        # loader/deconstructed_rom_directory.cpp, each at the previous one's end, page-aligned data + bss: loader/nso.cpp LoadModule).
+        # [(name, our base, Eden offset, image size)]. Mods written for an emulator may branch, or form an ADR / ADRP address, from one
+        # module into the next by a PC-relative offset that only holds in that layout; here each module sits at its own far base, so
+        # such a target in mod-patched code is mapped through the layout (pcrel). Unmodded code never reaches outside its module.
+        self.layout = []
+        # --entries: extra function entries Set up found from mod code (another module's code reaching a cave here; code a mod wrote in
+        # .data and reached by a branch): [(lo, hi)] of those in data, kept as code ranges (is_code), sorted
+        self.code_extra = []
         self.pads = []                # sorted landing pad addresses
         self.catchers = set()         # entries of functions entered through nx_catch_call
         self.eh_starts = set()        # entries of functions that have an LSDA
@@ -245,11 +254,39 @@ class Env:
             return None
         return self.plt_info[self.plt_slot[target]]
 
+    # ---- code ranges and module layout
+    def is_code(self, addr):
+        """Whether addr is code of this module: .text, or a range of mod code in data that Set up listed (--entries)."""
+        if self.text_lo <= addr < self.text_hi:
+            return True
+        i = bisect.bisect_right(self.code_extra, (addr, 1 << 64)) - 1
+        return i >= 0 and self.code_extra[i][0] <= addr < self.code_extra[i][1]
+
+    @property
+    def code_hi(self):
+        """End of this module's code: .text, or past it the last range of mod code in data."""
+        return max([self.text_hi] + [hi for _, hi in self.code_extra])
+
+    def pcrel(self, pc, target):
+        """A PC-relative target (B, BL, B.cond, CBZ, TBZ, ADR, ADRP page, LDR literal) of the instruction at pc, mapped to this build's
+        module bases when it leaves this module from mod-patched code and lands in another module in Eden's layout (self.layout). Any
+        other target (every target of the game's own code) is returned as it is."""
+        if not self.layout or self.base <= target < self.img.end or not self.holds_plain(pc, pc + 4):
+            return target
+        me = next((m for m in self.layout if m[1] == self.base), None)
+        if me is None:
+            return target
+        t = me[2] + (pc - self.base) + (target - pc)       # the target as an offset in Eden's layout
+        for name, base, off, size in self.layout:
+            if off <= t < off + size:
+                return base + (t - off)
+        return target
+
     # ---- direct calls
     def call(self, target):
         if target in self.overrides:
             return 'h_%s(c);' % self.overrides[target]
-        if not (self.text_lo <= target < self.text_hi):
+        if not self.is_code(target):
             return 'call_indirect(c, 0x%xULL);' % target          # another module / not code of this one
         self.wanted.setdefault(target, None)
         return 'f_%x(c);' % target
@@ -281,7 +318,17 @@ class Env:
         if entry in self.ends:
             return self.ends[entry]
         i = bisect.bisect_right(self.starts, entry)
-        return self.starts[i] if i < len(self.starts) else self.text_hi
+        return min(self.starts[i] if i < len(self.starts) else self.code_hi, self.region_end(entry))
+
+    def region_end(self, addr):
+        """The end of the code range holding addr: .text's end for text, the range's end for mod code in data. Without code ranges
+        in data (every build without them) no bound at all, so function ends are as they always were."""
+        if not self.code_extra:
+            return 1 << 64
+        if self.text_lo <= addr < self.text_hi:
+            return self.text_hi
+        i = bisect.bisect_right(self.code_extra, (addr, 1 << 64)) - 1
+        return self.code_extra[i][1] if i >= 0 and addr < self.code_extra[i][1] else self.text_hi
 
     # ---- exception data
     def load_eh(self):
@@ -372,6 +419,38 @@ _LOOP_GOTO = re.compile(r'\bgoto L_([0-9a-f]+);')
 _LOOP_READ = re.compile(r'\brd(?:8|16|32|64|128)\(')
 _LOOP_SIDE = re.compile(r'\b(?:wr(?:8|16|32|64|128)|f_[0-9a-f]+|call_indirect|host_import|guest_svc|nx_spin_hint|nx_site_inline|nx_site_midhook|'
                         r'stx(?:p)?(?:8|16|32|64)|__atomic_\w+|guest_unimpl|guest_trap)\(')
+
+
+def add_entries(env, entries, log=print):
+    """--entries (Set up, [mods] cross_file_jumps): function entries found in mod code, as absolute (entry, end) pairs; end 0 = none known.
+    An entry in .text is returned, for lift_module to treat as a branch target discovery found (its end is the next known entry). An
+    entry outside .text (code a mod wrote in .data) needs its end: [entry, end) becomes a code range of this module (Env.code_extra)
+    and a listed function. Entries outside the image are dropped. -> [text entries not yet listed]."""
+    added, text = 0, []
+    for a, end in entries:
+        if env.text_lo <= a < env.text_hi:
+            if a not in env.ends and a & 3 == 0:
+                text.append(a)
+                added += 1
+        elif env.base <= a and end > a and end <= env.img.end:
+            env.code_extra.append((a, end))
+            env.ends[a] = end
+            added += 1
+    env.code_extra = merge_ranges(env.code_extra)
+    env.starts = sorted(env.ends)
+    if added:
+        log('mod entries from Set up: %d (%d code range(s) in data)' % (added, len(env.code_extra)))
+    return sorted(set(text))
+
+
+def merge_ranges(rs):
+    out = []
+    for lo, hi in sorted(rs):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
 
 
 def loop_barriers(lines):
@@ -529,7 +608,7 @@ def lift_function(env, entry):
     last = lines[-1][1]
     ends_open = not last.startswith(TAILS)
     listed = env.ends
-    if ends_open and end < env.text_hi and end in listed:
+    if ends_open and (env.is_code(end) if env.code_extra else end < env.text_hi) and end in listed:
         out.append('  f_%x(c); return;' % end)           # falls through into the next listed function
         env.wanted.setdefault(end, None)
     elif ends_open:
@@ -567,6 +646,140 @@ def lift_function(env, entry):
     return text, len(lines), bad, [(lp, entry) for lp in pads]
 
 
+# ---------------------------------------------------------------------------------------------------- mod code reached by address
+ADRP_ADD_WINDOW = 8                  # instructions after an ADRP searched for the ADD that completes the address
+
+
+def may_write_reg(x, r):
+    """Whether instruction word x may change general register r, or ends the run of code after an ADRP of it (when unsure, yes):
+    B / BL, BR / BLR / RET (a call may clobber it); SVC (results in x0..x7); outside loads and stores, an instruction whose Rd
+    (bits 0-4) is r. Loads and stores: a load whose destination (Rt, or Rt2 of a pair) is r; a base r written back (pre / post
+    index); the status register (Rs) of a store-exclusive; CAS / CASP's Rs (and Rs + 1), and the pair exclusives conservatively.
+    A store's source (`stp x0, x9, [sp]`) and a plain load or store off r (`ldr w0, [x8, :lo12:g]`) leave it alone. The ADRP + ADD
+    readers (recomp/nxrecomp/program.py adrp_add_targets, game-build/release/fefw_build.py address_targets and pcrel_targets) share it."""
+    if x & 0x7C000000 == 0x14000000 or x & 0xFF9FFC1F == 0xD61F0000 or x & 0xFFE0001F == 0xD4000001:
+        return True
+    rt, rn, rt2, rs = x & 31, (x >> 5) & 31, (x >> 10) & 31, (x >> 16) & 31
+    if x & 0x0A000000 != 0x08000000:     # not a load or store
+        return rt == r
+    gpr = not x & 0x04000000             # V clear: Rt / Rt2 are general registers
+    if x & 0x3F000000 == 0x08000000:     # exclusives, LDAR / STLR, CAS / CASP
+        if x & 0x00200000:               # o1: CAS, CASP, LDXP / STXP
+            return r in (rt, rt2, rs, (rs + 1) & 31)
+        return r == (rt if x & 0x00400000 else rs)          # L: the loaded register; else a store-exclusive's status
+    if x & 0x3A000000 == 0x28000000:     # LDP / STP (bit 22: load, bit 23: written back)
+        return (gpr and bool(x & 0x00400000) and r in (rt, rt2)) or (r == rn and bool(x & 0x00800000))
+    if x & 0x3B000000 == 0x18000000:     # load literal
+        return gpr and r == rt
+    if x & 0x3B200C00 == 0x38200000:     # atomic memory operations (LDADD, SWP, ...): Rt gets the old value
+        return gpr and r == rt
+    if x & 0x3A000000 == 0x38000000:     # single register: opc (bits 23-22) 00 is a store
+        load = gpr and bool(x & 0x00C00000) and r == rt
+        back = x & 0x3B200000 == 0x38000000 and bool(x & 0x400) and r == rn      # 9-bit offset, bits 11-10 01 post / 11 pre index
+        return load or back
+    if x & 0xBE000000 == 0x0C000000:     # SIMD LD1..LD4 / ST1..ST4 (bit 23: post index)
+        return r == rn and bool(x & 0x00800000)
+    return r in (rt, rn, rt2, rs)        # anything else: when unsure, yes
+
+
+def adrp_add_targets(word, a, rd, hi):
+    """The page offsets of the ADDs (64-bit, immediate, unshifted) that read rd after the ADRP at a, up to address hi: a mod may make
+    several addresses from one page (`adrp x9, p; add x0, x9, #f; add x1, x9, #g`). Stops where rd may stop holding the page
+    (may_write_reg: `ldr x9, [x9, #lo]`, `ldp x0, x9, [sp]`, a writeback of x9, a MOV, a branch, call or return)."""
+    out = []
+    b = a + 4
+    while b < hi:
+        x = word(b)
+        if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
+            out.append((x >> 10) & 0xFFF)
+            if x & 31 == rd:
+                break
+        elif may_write_reg(x, rd):
+            break
+        b += 4
+    return out
+
+
+def mod_code_refs(env):
+    """Entries into code that mods patched in (env.plain) that funcs.analyse does not list. Mostly code reached without a branch: the
+    game or the mod takes the code's address and calls it later through a register. Taken:
+      - a relocated pointer (R_AARCH64_RELATIVE in DT_RELA, or DT_RELR with the value in place) whose target a mod patched, or whose
+        slot a mod wrote (a mod that points a virtual function or a callback somewhere edits the pointer in data): then any target in text;
+      - an ADR, or an ADRP and an ADD of the same register a few instructions later, in bytes a mod patched, whose target is
+        mod-patched bytes where code can start;
+      - an LDR (literal, 64-bit) in mod-patched bytes whose 8-byte literal is the address of, or the offset in main of, mod-patched
+        bytes where code can start (a pointer the mod loads and calls through BR / BLR);
+      - a B or BL in mod-patched bytes to mod-patched bytes: discovery would find it anyway, but listed here its jump tables get resolved.
+    funcs.analyse can't see these for an NSO whose MOD0 record is far from the start (Fortune's Weave's main: in rodata), since
+    it counts everything up to the MOD0 record as header and drops heuristic starts there; lift discovery only follows branches.
+    Without these entries pointer-reached code is never lifted and the call traps ("indirect call to an address that is not a known
+    function"). A build without exefs patches gets nothing here and lifts as before.
+    -> sorted guest addresses that are not function entries yet."""
+    if not env.plain:
+        return []
+    known = env.ends
+    out = set()
+
+    def take(t):
+        if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known and env.holds_plain(t, t + 4):
+            out.add(t)
+
+    def take_code(t):
+        # an ADR / ADRP + ADD in mod code also makes the addresses of the mod's data (strings, tables) put in padding: take only an
+        # address where code can start, at the start of mod-patched bytes or after an instruction that never falls through
+        # (ret / br / b / brk / udf), and not a zero word; lifting data as a function would make discovery follow whatever its words decode to
+        if not (env.text_lo <= t < env.text_hi) or t % 4 or env.word(t) == 0:
+            return
+        p = env.word(t - 4) if t - 4 >= env.text_lo else 0
+        if not env.holds_plain(t - 4, t) or (p & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000) or p & 0xFC000000 == 0x14000000 \
+                or p & 0xFFE0001F == 0xD4200000 or p & 0xFFFF0000 == 0:
+            take(t)
+
+    def take_any(t):
+        if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known:
+            out.add(t)
+    # the pointer a mod wrote: for DT_RELR the value in the slot (the loader adds the base to it), for DT_RELA the addend in the table
+    # (the loader overwrites the slot); such a pointer counts wherever it points, even into the middle of a game function
+    dt = getattr(env.img, 'dt', {})
+    rela_at, n_rela = (env.base + dt[7], dt[8] // 24) if 7 in dt else (None, 0)
+    for i, (off, info, addend) in enumerate(env.img.relocs()):
+        if (info & 0xffffffff) == 0x403:
+            slot = env.base + off if off < env.base else off
+            written = env.holds_plain(rela_at + 24 * i + 16, rela_at + 24 * i + 24) if i < n_rela else env.holds_plain(slot, slot + 8)
+            if written:
+                take_any(env.base + addend)
+            else:
+                take(env.base + addend)
+    for lo, hi in env.plain:
+        a = max(lo & ~3, env.text_lo)
+        while a < min(hi, env.text_hi):
+            w = env.word(a)
+            if w & 0x7C000000 == 0x14000000:                  # B / BL into mod code: listed now so its jump tables get resolved
+                imm = w & 0x3FFFFFF
+                take_code(a + 4 * (imm - (1 << 26) if imm & (1 << 25) else imm))
+            elif w & 0xFF000000 == 0x58000000:                # LDR Xt, =literal: a pointer in a literal pool (`ldr x16, =f; br x16`)
+                imm = (w >> 5) & 0x7FFFF
+                lit = a + 4 * (imm - (1 << 19) if imm & (1 << 18) else imm)
+                if env.text_lo <= lit and lit + 8 <= env.text_hi:
+                    v = env.word(lit) | env.word(lit + 4) << 32
+                    take_code(v)                                # an address as main has it here (it is not relocated)
+                    if v < env.text_hi - env.text_lo:
+                        take_code(env.base + v)                 # or an offset in main the code adds the base to
+            elif w & 0x1F000000 == 0x10000000:                # ADR / ADRP
+                imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)
+                if imm & (1 << 20):
+                    imm -= 1 << 21
+                rd = w & 31
+                if not w & 0x80000000:                          # ADR
+                    take_code(a + imm)
+                else:                                           # ADRP: every ADD (64-bit, immediate, unshifted) of rd after it
+                    page = (a & ~0xFFF) + (imm << 12)
+                    for b in adrp_add_targets(env.word, a, rd, min(env.text_hi, a + 4 * (ADRP_ADD_WINDOW + 1))):
+                        take_code(page + b)
+            a += 4
+    return sorted(out)
+
+
 # ---------------------------------------------------------------------------------------------------- whole module
 def make_env(spec):
     """Rebuild an Env in a worker from a picklable spec."""
@@ -589,6 +802,8 @@ def make_env(spec):
     env.catchers = set(spec['catchers'])
     env.cfa_cs = set(spec.get('cfa_cs', ()))
     env.cs_alien = frozenset(spec.get('cs_alien', ()))
+    env.layout = [tuple(m) for m in spec.get('layout') or ()]
+    env.code_extra = [tuple(r) for r in spec.get('code_extra') or ()]
     env.full = True
     return env
 
@@ -704,17 +919,43 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     env.plain = [(img.base + lo, img.base + hi) for lo, hi in spec.get('plain', ())] if spec.get('plain') else []
     if env.plain:
         log('mod-patched bytes: %d range(s); the functions holding them are lifted without flags / tregs' % len(env.plain))
+    env.layout = [tuple(m) for m in spec.get('layout') or ()]
     env.compute_starts()
+    mod_entries = add_entries(env, spec.get('entries') or (), log)
+    if mod_entries:                       # each ends at the next entry, as a branch target discovery finds (and may shrink later)
+        order = sorted(set(env.starts) | set(mod_entries))
+        for a in mod_entries:
+            i = bisect.bisect_right(order, a)
+            env.ends[a] = min(order[i] if i < len(order) else env.text_hi, env.text_hi)
+        env.starts = sorted(env.ends)
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
+    # mod code that funcs.analyse can't list (mod_code_refs; nothing without exefs patches): listed before the jump tables are resolved,
+    # so a switch in it gets its table too, and lifted as discovery's found entries are (each ends at the next known entry)
+    # A seed inside a listed function is held back until after the jump tables are resolved: listed, it would take the function's later
+    # `br`s from it in jumptables.resolve (owner by bisect), and their tables would not resolve; it is added as a found entry instead
+    seeds = mod_code_refs(env)
+    late = []
+    if seeds:
+        heads = sorted(env.ends)
+        early = []
+        for a in seeds:
+            k = bisect.bisect_right(heads, a) - 1
+            (late if k >= 0 and a < env.ends[heads[k]] else early).append(a)
+        order = sorted(set(env.ends) | set(early))
+        for a in early:
+            i = bisect.bisect_right(order, a)
+            env.ends[a] = order[i] if i < len(order) else env.text_hi
+        log('mod code: %d entr%s from pointers, adr / adrp and branches in mod-patched bytes (%d inside game functions)'
+            % (len(seeds), 'y' if len(seeds) == 1 else 'ies', len(late)))
     env.starts = sorted(env.ends)
     env.load_eh()
     from . import jumptables
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
+    spec = dict(spec, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
@@ -728,7 +969,14 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # A found entry has no exact end (no FDE covers it): it ends at the next known entry and falls through into it. Each round can
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
-        found, listed = set(), set()
+        found, listed = set(seeds) | set(mod_entries), set()
+        if late:                           # seeds inside listed functions (see above): found entries from the first round
+            known |= set(late)
+            order = sorted(known)
+            for a in late:
+                i = bisect.bisect_right(order, a)
+                env.ends[a] = order[i] if i < len(order) else env.text_hi
+            pending = sorted(set(pending) | set(late))
         alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
         while pending:
             pending.sort()
@@ -738,7 +986,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                 total += n
                 bad += b
                 alien_of.update(al)
-                new.update(w for w in wanted if w not in known and env.text_lo <= w < env.text_hi)
+                new.update(w for w in wanted if w not in known and env.is_code(w))
             all_funcs += [a for a in pending if a not in listed]
             listed.update(pending)
             log('discovery: %d functions, %d extra branch targets  (%.1fs)' % (len(pending), len(new), time.time() - t0))
@@ -748,7 +996,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             again = []
             for a in found:
                 i = bisect.bisect_right(order, a)
-                end = order[i] if i < len(order) else env.text_hi
+                end = order[i] if i < len(order) else env.code_hi
+                end = min(end, env.region_end(a))
                 if env.ends.get(a) != end:
                     if a in env.ends and a not in new:
                         again.append(a)
@@ -888,7 +1137,7 @@ def write_module_files(env, outdir, all_funcs, resume, catchers):
     m.append('extern const uint32_t nxmod_%s_abi;' % name)
     m.append('const uint32_t nxmod_%s_abi = NXRECOMP_ABI_VERSION;' % name)
     m.append('const NxModule nxmod_%s = { "%s", %du, 0x%xULL, 0x%xULL, fns, %d, syms, %d, resume, %d, %s };'
-             % (name, img.name, env.module_index, env.base, env.text_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
+             % (name, img.name, env.module_index, env.base, env.code_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
     m.append('}')
     m.append('')
     _write_if_changed(os.path.join(outdir, 'module_%s.cpp' % name), '\n'.join(m))
