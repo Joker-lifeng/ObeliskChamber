@@ -1222,6 +1222,7 @@ class CrossFileJumps(unittest.TestCase):
         adds = [0x91000000 | (0x10 << 10) | (9 << 5), 0x91000001 | (0x40 << 10) | (9 << 5)]
         self.assertEqual(fb.pcrel_targets(0x90000009 | (1 << 29), 0x1000, adds), [('addr', 0x2010), ('addr', 0x2040)])
         self.assertEqual(fb.pcrel_targets(0x90000009 | (1 << 29), 0x1000, [adds[0], 0xD65F03C0, adds[1]]), [('addr', 0x2010)])
+        self.assertEqual(fb.pcrel_targets(0x90000009 | (1 << 29), 0x1000, [0xA94027E0, adds[1]]), [])   # ldp x0, x9, [sp]
 
     def test_own_text_branches_and_data_tables_add_nothing(self):
         layout = fb.emulator_file_layout(self.plain)

@@ -1875,11 +1875,23 @@ def map_cross_file_target(layout, base, pc, target):
     return None, target
 
 
+def may_write_reg(x, r):
+    """Whether instruction word x may change register r, or ends the run of code after an ADRP of it (conservative: when unsure,
+    yes). Yes for: any instruction whose Rd / Rt field (bits 0-4) is r; any load or store that names r in another register field
+    (Rt2 of LDP / STP, the base register, which writeback changes, or Rs of an exclusive or atomic); B / BL, BR / BLR / RET (a call
+    may clobber it). The ADRP + ADD readers (pcrel_targets here, recomp/nxrecomp/program.py adrp_add_targets) share this rule."""
+    if x & 31 == r or x & 0x7C000000 == 0x14000000 or x & 0xFF9FFC1F == 0xD61F0000:
+        return True
+    if x & 0x0A000000 == 0x08000000:     # loads and stores
+        return r in ((x >> 5) & 31, (x >> 10) & 31, (x >> 16) & 31)
+    return False
+
+
 def pcrel_targets(w, pc, next_words=()):
     """The PC-relative targets an instruction word at pc makes: [('branch', target)] for B, BL, B.cond, CBZ / CBNZ, TBZ / TBNZ;
     [('addr', target)] for ADR, and for ADRP for each ADD (64-bit, immediate) of the same register within `next_words` (the next
-    instructions, as words) up to where the register may stop holding the page (any other instruction whose Rd / Rt field is it, a
-    branch, call or return), as recomp/nxrecomp/program.py adrp_add_targets reads it."""
+    instructions, as words) up to where the register may stop holding the page (may_write_reg), as recomp/nxrecomp/program.py
+    adrp_add_targets reads it."""
     if w & 0x7C000000 == 0x14000000:                                   # B / BL
         return [('branch', pc + sext(w & 0x3FFFFFF, 26) * 4)]
     if w & 0xFF000010 == 0x54000000:                                   # B.cond
@@ -1899,8 +1911,8 @@ def pcrel_targets(w, pc, next_words=()):
                 out.append(('addr', page + ((x >> 10) & 0xFFF)))
                 if x & 31 == rd:
                     break
-            elif x & 31 == rd or x & 0x7C000000 == 0x14000000 or x & 0xFF9FFC1F == 0xD61F0000:
-                break                     # may write the register (conservative: a store of it stops too); B / BL; BR / BLR / RET
+            elif may_write_reg(x, rd):
+                break
         return out
     return []
 
