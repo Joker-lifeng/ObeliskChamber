@@ -505,6 +505,7 @@ LONG heap_corruption(EXCEPTION_POINTERS* ep) {
     if (!path.empty()) write_file(path, text);
     emit(text);
     // no minidump here: dbghelp allocates on the damaged process heap, and the text report is what this path must get out
+    if (g_dump_base[0]) NXLOG_E("crash", "minidump: skipped (heap corruption: writing one would use the damaged heap); the report above is all there is");
     if (g_terminate) TerminateProcess(GetCurrentProcess(), g_exit_code);
     leave_handler();
     return EXCEPTION_CONTINUE_SEARCH;
