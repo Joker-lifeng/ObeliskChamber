@@ -250,6 +250,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ini_merge.cpp` (245) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (419)
 - `memguard.cpp` (289)
+- `minidump.cpp` (148) [diag] minidump (declared in nxrt/diag.h): a Windows minidump of a crash (crash.cpp) or a freeze (watchdog.cpp) beside its text report.
 - `registry.cpp` (130) Thread registry and recent-file ring (declared in nxrt/diag.h).
 - `runlog.cpp` (741) Run record for tests (include/nxrt/runlog.h, docs/TESTING.md): the event file, the in-memory ring of the last events, the exit summary, machine telemetry, hitch stack captures a...
 - `sampler.cpp` (290) In-process sampling profiler (S34), for machines where no profiler can run without administrator rights.

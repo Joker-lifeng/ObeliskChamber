@@ -59,6 +59,14 @@
 
 namespace nxrt::nvn::be::gpu {
 namespace {
+// [gfx] validation_fixes (runtime/docs/config/frame-rate.md), read once
+bool validation_fixes() {
+    static const bool on = nxrt::config_get_bool("gfx", "validation_fixes", false);
+    return on;
+}
+}  // namespace
+
+namespace {
 
 constexpr const char* kTag = "nvn.replay";
 constexpr int kMaxDepth = 8;
@@ -5931,6 +5939,12 @@ void do_copy_buffer_texture(const P_CopyBufTex& p, bool to_texture) {
         for (uint32_t i = 0; i < c.imageSubresource.layerCount; ++i) tex_sparse_before_copy(t, c.imageSubresource.baseArrayLayer + i, s.level);
         tex_mark_gpu_written(t);
         vkCmdCopyBufferToImage(F->cb, br.buffer, tex_image(t), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    } else if (validation_fixes() && !br.ok && br.buffer == dummy_buffer()) {
+        // [gfx] validation_fixes: the address is in no pool, so resolve_buffer handed out the shared dummy buffer. Copying into it would
+        // overwrite the zeros and the unset-attribute defaults every unbound vertex stream reads (and the dummy has no transfer usage:
+        // VUID-vkCmdCopyImageToBuffer-dstBuffer-00191). The game cannot read the copy back from there either, so nothing is lost.
+        tev(t, "copy_texture_to_buffer_skipped", p.address, 0);
+        return;   // no copy recorded: no barrier, and the copy counter stays as it was
     } else {
         tex_ensure_exact(t, *F);
         tex_transition(t, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
