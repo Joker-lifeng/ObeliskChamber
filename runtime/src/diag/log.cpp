@@ -57,7 +57,7 @@ thread_local char t_name[64] = {};
 template <class T>
 union NoDestroy {
     T v;
-    NoDestroy() : v() {}
+    constexpr NoDestroy() : v() {}   // constant initialization where T allows it (std::mutex, std::vector), as before
     ~NoDestroy() {}
 };
 NoDestroy<std::recursive_mutex> g_fmu_store;
@@ -111,8 +111,11 @@ void writer_loop() {
             std::unique_lock<std::mutex> q(g_qmu);
             g_qcv.wait(q, [] { return !g_queue.empty(); });
         }
-        std::lock_guard<std::recursive_mutex> f(g_fmu);
-        if (g_exiting.load(std::memory_order_acquire)) return;   // log_at_exit has written the queue and owns the file now
+        std::unique_lock<std::recursive_mutex> f(g_fmu);
+        if (g_exiting.load(std::memory_order_acquire)) {   // log_at_exit has written the queue and owns the file now
+            f.unlock();
+            for (;;) Sleep(INFINITE);   // parked, not returning: no thread exit running beside the static destructors
+        }
         bool flush;
         {
             std::lock_guard<std::mutex> q(g_qmu);
@@ -138,9 +141,14 @@ void log_at_exit() {
         }
         return false;
     };
+    // g_mu first (the order logf takes them): a line that chose the queue before g_exiting is set is in it before the drain below
+    const bool have_log = try_for(g_mu);
     const bool have_file = try_for(g_fmu);
     g_exiting.store(true, std::memory_order_release);
-    if (!have_file) return;
+    if (!have_file) {   // the writer is stuck in a write for over a second: what it still had queued is lost
+        if (have_log) g_mu.unlock();
+        return;
+    }
     if (try_for(g_qmu)) {
         std::vector<std::string> batch;
         batch.swap(g_queue);
@@ -149,6 +157,7 @@ void log_at_exit() {
         write_lines_locked(batch, true);
     }
     g_fmu.unlock();
+    if (have_log) g_mu.unlock();
 }
 
 bool async_on() { return g_async > 0 && !g_exiting.load(std::memory_order_acquire); }   // g_mu held
