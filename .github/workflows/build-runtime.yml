@@ -219,17 +219,3 @@ jobs:
           rem then (one late frame failed each on PR 410's runs, which pass on the PCs). They run on the desktop and laptop, not here.
           set "EXCLUDE=^(gfx_pacing|gfx_limiter)$"
           if defined EXCLUDE (ctest --test-dir runtime\build\release --output-on-failure -E "%EXCLUDE%") else (ctest --test-dir runtime\build\release --output-on-failure)
-
-      # TEMPORARY (PR 410, removed before merge): does the present soak's memory growth level off? 2800 frames with and without the
-      # validation layer, private bytes every 100 frames.
-      - name: Present soak trace (temporary)
-        if: always()
-        shell: cmd
-        run: |
-          call runtime\scripts\env.cmd
-          cd runtime\build\release
-          set NXRT_TEST_SOAK_FRAMES=2800
-          nxrt_gfx_tests.exe gfx_present | findstr /i "soak MiB FAILED SUMMARY"
-          set NXRT_TEST_SOAK_NOVAL=1
-          nxrt_gfx_tests.exe gfx_present | findstr /i "soak MiB FAILED SUMMARY"
-          exit /b 0

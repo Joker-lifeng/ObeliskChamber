@@ -4,9 +4,6 @@
 #include <SDL3/SDL.h>
 
 #include "gfx_test_util.h"
-
-#include <algorithm>  // TEMPORARY soak trace (PR 410)
-#include <cstdlib>
 NXTEST_GROUP(gfx_present)
 
 using namespace gfxtest;
@@ -59,12 +56,6 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     d.width = 640;
     d.height = 360;
     d.frames = 700;
-    // TEMPORARY (PR 410, removed before merge): NXRT_TEST_SOAK_FRAMES runs longer and prints private bytes every 100 frames;
-    // NXRT_TEST_SOAK_NOVAL=1 runs it without the validation layer. Finds out whether the growth levels off or keeps going.
-    const char* soak_frames = std::getenv("NXRT_TEST_SOAK_FRAMES");
-    const bool trace = soak_frames != nullptr;
-    if (trace) d.frames = static_cast<uint32_t>(std::max(700, std::atoi(soak_frames)));
-    if (std::getenv("NXRT_TEST_SOAK_NOVAL")) d.validation = 0;
     d.overlay = true;
     d.overlay_visible_from_frame = 5;
     DWORD h_start = 0, h_end = 0;
@@ -77,14 +68,17 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     d.per_frame = [&](uint64_t frame, Renderer& r) {
         if (frame == 100) { h_start = handle_count(); mb_start = private_mb(); }
         if (frame == 400) mb_mid = private_mb();
-        if (trace && frame % 100 == 0) std::printf("    soak trace: frame %llu, %llu swapchains, private %.2f MiB\n", static_cast<unsigned long long>(frame),
-                                                   static_cast<unsigned long long>(r.stats().swapchain_creates), private_mb());
         if (frame == 699) { h_end = handle_count(); mb_end = private_mb(); }
         const PresentMode order[] = {PresentMode::Mailbox, PresentMode::Immediate, PresentMode::FifoRelaxed, PresentMode::Fifo};
         if (frame % 6 == 0) r.set_present_mode(order[(frame / 6) % 4]);
         if (frame % 6 == 3) {
-            const int w = 400 + static_cast<int>((frame * 41) % 500);
-            const int h = 240 + static_cast<int>((frame * 29) % 300);
+            // The samples are taken at one window size: swapchain and target memory scale with it, and with a software driver
+            // (lavapipe on CI) that memory is private bytes. Sampled at the sizes the resizes happened to leave (459x411 at frame 100,
+            // 813x537 at frame 699), the check read 6.8-8.6 MiB of "growth" on CI; a 2800-frame trace showed none, 900+ swapchains
+            // rising and falling with the size. The present mode at each sample is Mailbox in both cases (frames 96, 396 and 696).
+            const bool settle = (frame >= 90 && frame <= 100) || (frame >= 390 && frame <= 400) || frame >= 690;
+            const int w = settle ? 640 : 400 + static_cast<int>((frame * 41) % 500);
+            const int h = settle ? 360 : 240 + static_cast<int>((frame * 29) % 300);
             platform::set_window_size(w, h);
         }
     };
