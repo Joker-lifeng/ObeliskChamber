@@ -4,6 +4,9 @@
 #include <SDL3/SDL.h>
 
 #include "gfx_test_util.h"
+
+#include <algorithm>  // TEMPORARY soak trace (PR 410)
+#include <cstdlib>
 NXTEST_GROUP(gfx_present)
 
 using namespace gfxtest;
@@ -56,6 +59,12 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     d.width = 640;
     d.height = 360;
     d.frames = 700;
+    // TEMPORARY (PR 410, removed before merge): NXRT_TEST_SOAK_FRAMES runs longer and prints private bytes every 100 frames;
+    // NXRT_TEST_SOAK_NOVAL=1 runs it without the validation layer. Finds out whether the growth levels off or keeps going.
+    const char* soak_frames = std::getenv("NXRT_TEST_SOAK_FRAMES");
+    const bool trace = soak_frames != nullptr;
+    if (trace) d.frames = static_cast<uint32_t>(std::max(700, std::atoi(soak_frames)));
+    if (std::getenv("NXRT_TEST_SOAK_NOVAL")) d.validation = 0;
     d.overlay = true;
     d.overlay_visible_from_frame = 5;
     DWORD h_start = 0, h_end = 0;
@@ -68,6 +77,8 @@ NXTEST(no_handle_or_memory_growth_over_hundreds_of_swapchain_recreations) {
     d.per_frame = [&](uint64_t frame, Renderer& r) {
         if (frame == 100) { h_start = handle_count(); mb_start = private_mb(); }
         if (frame == 400) mb_mid = private_mb();
+        if (trace && frame % 100 == 0) std::printf("    soak trace: frame %llu, %llu swapchains, private %.2f MiB\n", static_cast<unsigned long long>(frame),
+                                                   static_cast<unsigned long long>(r.stats().swapchain_creates), private_mb());
         if (frame == 699) { h_end = handle_count(); mb_end = private_mb(); }
         const PresentMode order[] = {PresentMode::Mailbox, PresentMode::Immediate, PresentMode::FifoRelaxed, PresentMode::Fifo};
         if (frame % 6 == 0) r.set_present_mode(order[(frame / 6) % 4]);
