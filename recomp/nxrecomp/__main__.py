@@ -84,7 +84,7 @@ def main(argv=None):
         return 0
     from .config import load_game
     img = program.open_image(spec)
-    ok, bad, _ = program.cover(img, load_game(a.game))
+    ok, bad, _ = program.cover(img, load_game(a.game, spec))
     return 0 if not bad else 1
 
 

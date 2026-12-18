@@ -51,13 +51,27 @@ ZIG = os.path.join(HERE, 'zig', 'zig.exe' if WINDOWS else 'zig')
 FORMAT = 2          # bump when the build layout or the stamp changes: older builds (partial or done) are then started over
 # the lifter as game-build/scripts/make-release.ps1 ships it: paths under RECOMP, the same in the zip (tools/build/recomp/...)
 # and in the repo (recomp/...)
-LIFTER = ['nxrecomp', 'include/nxrecomp', 'games/fefw/CMakeLists.txt', 'games/fefw/config.py', 'games/fefw/hot.txt',
-          'games/fefw/inline.txt']
-SITES = 'games/fefw/main.sites'
+# builds/: each supported build's hook sites and hot lists (recomp/games/fefw/config.py BUILDS)
+LIFTER = ['nxrecomp', 'include/nxrecomp', 'games/fefw/CMakeLists.txt', 'games/fefw/config.py', 'games/fefw/builds']
+
+
+def dump_build():
+    """main's build ID in dump_hashes.json (the dump this release builds) as recomp/games/fefw/builds names its folder: the first 20
+    bytes, upper-case hex. 131072's when the file cannot be read (Set up then stops at its own check of the dump)."""
+    try:
+        return json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['main_build_id'][:40].upper()
+    except (OSError, ValueError, KeyError):
+        return 'DB93B0125F4850601D61C3EDDE012F8EB2ECFE77'
+
+
+MAIN_BUILD = dump_build()
+SITES = 'games/fefw/builds/%s/main.sites' % MAIN_BUILD
 # what the link takes from sdk/ besides the lifted objects and fefw_rt.lib (stamped on its own, as 'runtime')
-SDK_FILES = ['fefw_stub.cpp', 'fefw_rt_api.h', 'fefw_fma.c', 'fefw.rc', 'fefw.manifest', 'fefw.ico', 'fefw_hle.cpp', 'zstd']
-# fefw_hle.cpp: native routines the lifted code calls (GameConfig.inline_replace); zstd/: zstd 1.5.7's decoder sources (lib/zstd.h,
-# lib/common, lib/decompress; BSD), which fefw_hle.cpp uses. Both are compiled into fefw.exe at the link step.
+SDK_FILES = ['fefw_stub.cpp', 'fefw_rt_api.h', 'fefw_fma.c', 'fefw.rc', 'fefw.manifest', 'fefw.ico', 'fefw_hle.cpp', 'fefw_hle_build.h',
+             'zstd']
+# fefw_hle.cpp: native routines the lifted code calls (GameConfig.inline_replace), with the addresses of main per build in
+# fefw_hle_build.h; zstd/: zstd 1.5.7's decoder sources (lib/zstd.h, lib/common, lib/decompress; BSD), which fefw_hle.cpp uses. Both are
+# compiled into fefw.exe at the link step.
 
 # name, NSO file, guest base, NxModule.index, translation units (as recomp/games/fefw/CMakeLists.txt)
 MODULES = [
@@ -2431,7 +2445,7 @@ def link(runner, objects, obj, game, env, variant):
         cmd = [ZIG, lang, '-target', 'x86_64-windows-gnu', '-mcpu=' + CPU_VARIANTS[variant]['mcpu'], '-O2', '-g0', '-w', '-DZSTD_DISABLE_ASM',
                '-DZSTD_LEGACY_SUPPORT=0', '-I', zdir, '-I', os.path.join(RECOMP, 'include')]
         if lang == 'c++':
-            cmd += ['-std=c++20', '-fno-exceptions', '-fno-rtti']
+            cmd += ['-std=c++20', '-fno-exceptions', '-fno-rtti', '-DFEFW_BUILD_' + MAIN_BUILD]   # fefw_hle_build.h: main's addresses
             if variant == 'compat' and TUNE['fast_fma'] and not TUNE['cpu']:
                 cmd += ['-DNX_FAST_FMA']   # fefw_hle.cpp's culling tests: fused multiply-adds as the lifted code of this build does them
         rc, tail = runner.run(cmd + ['-c', src, '-o', o], env=env)
