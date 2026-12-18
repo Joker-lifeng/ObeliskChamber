@@ -168,6 +168,9 @@ set(FEFW_MAIN_BUILD "DB93B0125F4850601D61C3EDDE012F8EB2ECFE77")
 if(EXISTS "${FEFW_LIB_DIR}/main.build")
     file(STRINGS "${FEFW_LIB_DIR}/main.build" FEFW_MAIN_BUILD LIMIT_COUNT 1)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FEFW_LIB_DIR}/main.build")
+else()
+    message(WARNING "fefw: no ${FEFW_LIB_DIR}/main.build (libraries lifted before it existed, or not lifted yet): fefw_hle.cpp takes update "
+                    "131072's addresses. Configure again after a lift of another build.")
 endif()
 set_property(SOURCE src/fefw_hle.cpp APPEND PROPERTY COMPILE_DEFINITIONS "FEFW_BUILD_${FEFW_MAIN_BUILD}")
 # The target and this folder keep the name fefw (build scripts and build folders point at them); the program is ObeliskChamber.exe.

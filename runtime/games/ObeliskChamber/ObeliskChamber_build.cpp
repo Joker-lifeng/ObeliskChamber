@@ -553,6 +553,8 @@ constexpr BuildTable k120 = {
         },
 };
 
+static_assert(k131072.menu.kMenuSlots <= kMenuSlotsMax && k120.menu.kMenuSlots <= kMenuSlotsMax, "a build has more menu slots than kMenuSlotsMax");
+
 }  // namespace
 
 BuildTable g_build{};

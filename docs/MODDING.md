@@ -193,7 +193,7 @@ the game's log note each case. Malformed lines (a title line in a block, odd-len
 written as Eden would.
 
 A mod is **left out whole**, with a note in Set up's output and the game's log, when one of its patches:
-- touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/main.sites`, or one another mod adds),
+- touches an instruction Obelisk Chamber hooks (any site in `recomp/games/fefw/builds/<build ID>/main.sites` for the game's build, or one another mod adds),
 - writes inside a code file but outside its code, read-only data, data or cave padding (for example into its zeroed memory),
 - writes cave padding another mod already wrote,
 - or can't be read or parsed.
@@ -316,7 +316,7 @@ not answer them itself; Trinity, a plugin layer that runs on all of these ports,
 A **site** is an instruction in main where the compiled game calls into the runtime, so hooks can run there. You can only hook an
 address that is a site: a hook registered anywhere else never runs (the log warns, and the launcher shows it).
 
-Obelisk Chamber's own sites are in `recomp/games/fefw/main.sites`, with comments saying what each one is for. A mod that needs
+Obelisk Chamber's own sites are in `recomp/games/fefw/builds/<build ID>/main.sites` (one folder per supported build of main), with comments saying what each one is for. A mod that needs
 other places adds its own sites.
 
 ### 6.1 The three kinds

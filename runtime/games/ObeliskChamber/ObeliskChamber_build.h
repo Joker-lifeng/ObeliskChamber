@@ -248,6 +248,8 @@ struct BuildTable {
     } modmenu;
 };
 
+constexpr int kMenuSlotsMax = 144;   // the most menu.kMenuSlots of any build: ObeliskChamber_optmenu.cpp sizes its vtable copies by it
+
 extern BuildTable g_build;   // the running build's table; all zero until build_select() finds the build
 
 // Picks the table of the build in nxrt::game::main_build_id() and copies it into g_build. False (and g_build zero) for a build of main this
