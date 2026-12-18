@@ -5,7 +5,7 @@
 // save data. Here the save folder holds several such folders, "000", "001", ..., and the runtime's save path hook (services.h) hands the
 // game the one in use whenever it asks for "000". The game's save and load code is untouched.
 //
-// The slot is chosen in the game's own entries (main of update 131072; names after the community decompilation's, addresses this build's):
+// The slot is chosen in the game's own entries (main of update 131072, 1.2.0's in ObeliskChamber_build.h; names after the community decompilation's, addresses 131072's):
 //   title: Continue      vtable 0x20c2d78, ACall 0x16d4ae0 (asks, then loads "000/Auto")      left / right: the slot in use
 //   title: New Game      vtable 0x20c2b08, ACall 0x16d4810                                    starts in the next free folder
 //                        The title menu's builder (0x16d2d60) makes New Game selectable only without a save (item+0x51 = !exists,
@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 
 #include <zstd.h>
 
@@ -69,10 +70,20 @@ namespace {
 namespace stdfs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 constexpr const char* kTag = "fefw.saveslot";
-constexpr uint64_t kVtContinue = 0x20c2d78, kVtNewGame = 0x20c2b08, kVtDelete = 0x20c41e8, kVtContinueNew = 0x20c3168;
-constexpr uint64_t kVtSave[] = {0x212ab80, 0x20144e8, 0x214c8c0};
-constexpr uint64_t kGetText = 0x1718dc0, kContinueA = 0x16d4ae0, kNewGameA = 0x16d4810, kDeleteA = 0x16d6910, kSaveA = 0x188b880, kContinueNewA = 0x16d4ea0;
-constexpr uint64_t kBaseNext = 0x874dc0, kBasePrev = 0x874dd0, kBaseDecidable = 0x875210;
+const auto& kVtContinue = g_build.saveslot.kVtContinue;
+const auto& kVtNewGame = g_build.saveslot.kVtNewGame;
+const auto& kVtDelete = g_build.saveslot.kVtDelete;
+const auto& kVtContinueNew = g_build.saveslot.kVtContinueNew;
+const auto& kVtSave = g_build.saveslot.kVtSave;
+const auto& kGetText = g_build.saveslot.kGetText;
+const auto& kContinueA = g_build.saveslot.kContinueA;
+const auto& kNewGameA = g_build.saveslot.kNewGameA;
+const auto& kDeleteA = g_build.saveslot.kDeleteA;
+const auto& kSaveA = g_build.saveslot.kSaveA;
+const auto& kContinueNewA = g_build.saveslot.kContinueNewA;
+const auto& kBaseNext = g_build.saveslot.kBaseNext;
+const auto& kBasePrev = g_build.saveslot.kBasePrev;
+const auto& kBaseDecidable = g_build.saveslot.kBaseDecidable;
 constexpr int kSlotText = 2, kSlotDecidable = 6, kSlotACall = 25, kSlotNext = 39, kSlotPrev = 40, kSlotRedraw = 55;
 constexpr uint32_t kOpened = 9;                       // what an entry answers when it opened a screen
 constexpr auto kPrompt = std::chrono::minutes(30);    // and, once it was, for the save behind the game's prompt
@@ -607,7 +618,7 @@ void apply_pending() {
 // show it; a save from before the naming scene writes none. g_mu held.
 // After New Game the string may still hold the playthrough played before it (the game may clear it only at its naming scene): it is
 // trusted again once a save sees it empty or different from what it held at New Game, or after a Continue / Load.
-constexpr uint64_t kHeroName = 0x2243348;
+const auto& kHeroName = g_build.saveslot.kHeroName;
 bool g_hero_trusted = true;
 std::string g_hero_at_new_game;
 std::string hero_in_memory() {
@@ -654,7 +665,8 @@ constexpr size_t kPlayIdAt = 0x67;              // the playthrough id in every s
                                                 // the stream starting at 0x24 after the magic and its own header
 // The playthrough id the box compares with: u32 at +8 of the game-state object [0x220ab10] (written by New Game's reset, 0x719360, and by
 // the full load of Auto, 0x71d100; not by Global's read, nor by the prompt's own header read). Read from main of update 131072 (Dec 6).
-constexpr uint64_t kGameState = 0x220ab10, kGameStateId = 8;
+constexpr uint64_t kGameStateId = 8;
+const auto& kGameState = g_build.saveslot.kGameState;
 bool play_id_in_memory(uint32_t* out) {
     uint64_t gs = 0;
     return g_base && rd(g_base + kGameState, &gs) && gs && rd(gs + kGameStateId, out);
@@ -806,8 +818,8 @@ void redraw(::Ctx* c, uint64_t item) {
 // (get_text), the menu and the entry are noted; at the next frame boundary (saveslot_frame, the game thread between updates, not inside a
 // draw) the cursor moves to Continue with the menu's own SetCurrent (0x1713340: (menu, item, 1, 1, 0), as the game's own callers set an
 // initial entry), but only while it is still on New Game, so a player's own move is never undone. Each menu gets it once.
-constexpr uint64_t kSetCurrent = 0x1713340;
-constexpr uint64_t kMenuCurrent = 0x150;       // BasicMenu: the current item
+const auto& kSetCurrent = g_build.saveslot.kSetCurrent;
+const auto& kMenuCurrent = g_build.menu.kMenuCurrent;   // BasicMenu: the current item
 uint64_t g_tc_menu = 0, g_tc_item = 0;        // noted by get_text, applied by saveslot_frame (both on the game thread)
 uint64_t g_tc_done_menu = 0, g_tc_done_item = 0;
 int g_tc_idle = 0;                            // frames since a Continue entry was drawn: a title menu made again at the same address counts as new
@@ -999,12 +1011,19 @@ void newgame_decidable(::Ctx* c) {
 // then runs the game's own Yes (0x16dd880: the pending load becomes the Auto file, 0x87e7e0(2, -1, 0); the menu ends, 0x65a7a0; the
 // main sequence loads), and No only forgets the slot. The title's own Continue goes through the same two thunks with no slot set.
 // When this build's prompt is not the one expected, a row loads on a second A instead, as before (load_direct).
-constexpr uint64_t kPendingLoad = 0x87e7e0, kProcEnd = 0x65a7a0, kMainSeq = 0x2209640;
-constexpr uint64_t kContinuePrompt = 0x881540, kVtContinueFn = 0x20c30e8, kContinueFnInvoke = 0x16d4e00;
-constexpr uint64_t kVtPromptYes = 0x20c7050, kVtPromptNo = 0x20c70d0, kPromptYes = 0x16dd880;
+const auto& kPendingLoad = g_build.saveslot.kPendingLoad;
+const auto& kProcEnd = g_build.saveslot.kProcEnd;
+const auto& kMainSeq = g_build.saveslot.kMainSeq;
+const auto& kContinuePrompt = g_build.saveslot.kContinuePrompt;
+const auto& kVtContinueFn = g_build.saveslot.kVtContinueFn;
+const auto& kContinueFnInvoke = g_build.saveslot.kContinueFnInvoke;
+const auto& kVtPromptYes = g_build.saveslot.kVtPromptYes;
+const auto& kVtPromptNo = g_build.saveslot.kVtPromptNo;
+const auto& kPromptYes = g_build.saveslot.kPromptYes;
 // The + menu Save prompt's No, which is also its B (one function object for both: 0x878e20(root, "MID_Save_Save_Confirm", yes, no,
 // cancel) gets the same one twice). It closes the report window and saves nothing.
-constexpr uint64_t kVtSaveNo = 0x20c6dd0, kSaveNo = 0x16dd210;
+const auto& kVtSaveNo = g_build.saveslot.kVtSaveNo;
+const auto& kSaveNo = g_build.saveslot.kSaveNo;
 constexpr int kFnInvoke = 6;
 constexpr uint32_t kSeqLoad = 32, kPickRefused = 1, kPickDialog = 12, kPickRedraw = 13, kPickNothing = 0;
 constexpr auto kLoadConfirm = std::chrono::seconds(6);
@@ -1383,8 +1402,15 @@ void saveslot_install(uint64_t base) {
 // state is put back: the Extra option's default (0x9264c0, as boot and character creation do), the pending-load kind 0 and the flags
 // {0, valid, 0}. Only while no save or load runs: the mount count [0x21a68e0] and the save queue's pending count are both 0 (the read
 // shares GameSaveData+0x1d0 with every save). Addresses read from main of update 131072 (Dec 6).
-constexpr uint64_t kSaveMounts = 0x21a68e0, kSaveTaskVar = 0x22a60d0, kGameSaveData = 0x222eb08, kGlobalObj = 0x2231880;
-constexpr uint64_t kSaveReadFile = 0x87f800, kStreamBegin = 0x65ec20, kGlobalRead = 0x8b2490, kStreamEnd = 0x65f880, kExtraDefaults = 0x9264c0;
+const auto& kSaveMounts = g_build.saveslot.kSaveMounts;
+const auto& kSaveTaskVar = g_build.saveslot.kSaveTaskVar;
+const auto& kGameSaveData = g_build.saveslot.kGameSaveData;
+const auto& kGlobalObj = g_build.saveslot.kGlobalObj;
+const auto& kSaveReadFile = g_build.saveslot.kSaveReadFile;
+const auto& kStreamBegin = g_build.saveslot.kStreamBegin;
+const auto& kGlobalRead = g_build.saveslot.kGlobalRead;
+const auto& kStreamEnd = g_build.saveslot.kStreamEnd;
+const auto& kExtraDefaults = g_build.saveslot.kExtraDefaults;
 constexpr uint64_t kTaskPending = 0x324, kGsdGlobalBuf = 0x1d0;
 bool save_idle() {
     uint32_t mounts = 1, pending = 1;

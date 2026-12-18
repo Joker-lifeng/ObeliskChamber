@@ -15,6 +15,7 @@
 // another build of the game installs nothing.
 // With the Camera Speed mod also installed both apply (the factors multiply): the log says so once.
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,17 +35,16 @@ namespace nxrt::games::ObeliskChamber {
 namespace {
 
 constexpr const char* kTag = "fefw";
-constexpr uint64_t kSpeedFn = 0xd3f5a0;    // the camera rotate speed function: `pacibsp`
-constexpr uint64_t kAtPad = 0xd3f5b4;      // `mov w0, #4`
-constexpr uint64_t kAtMouse = 0xd3f6b8;    // `mov w0, #5`
-constexpr uint64_t kAtReturn = 0xd3f76c;   // `ldr x19, [sp, #0x18]`
-constexpr uint64_t kMouseTop = 0xd3f6e0;   // `fmov s0, #1.5`: part of the mouse mapping, checked with the sites
+const auto& kSpeedFn = g_build.camera.kSpeedFn;   // the camera rotate speed function: `pacibsp`
+const auto& kAtPad = g_build.camera.kAtPad;   // `mov w0, #4`
+const auto& kAtMouse = g_build.camera.kAtMouse;   // `mov w0, #5`
+const auto& kAtReturn = g_build.camera.kAtReturn;   // `ldr x19, [sp, #0x18]`
+const auto& kMouseTop = g_build.camera.kMouseTop;   // `fmov s0, #1.5`: part of the mouse mapping, checked with the sites
 
 struct Word {
     uint64_t off;
     uint32_t word;
 };
-constexpr Word kWords[] = {{kSpeedFn, 0xd503237fu}, {kAtPad, 0x52800080u}, {kAtMouse, 0x528000a0u}, {kAtReturn, 0xf9400ff3u}, {kMouseTop, 0x1e2f1000u}};
 
 std::atomic<float> g_pad{1.0f}, g_mouse{1.0f};
 std::atomic<uint64_t> g_calls{0};
@@ -79,6 +79,7 @@ bool build_matches() {
     if (g_checked) return g_match;
     g_checked = true;
     g_match = g_base != 0;
+    const Word kWords[] = {{kSpeedFn, 0xd503237fu}, {kAtPad, 0x52800080u}, {kAtMouse, 0x528000a0u}, {kAtReturn, 0xf9400ff3u}, {kMouseTop, 0x1e2f1000u}};
     for (const Word& w : kWords) {
         const uint64_t a = g_base + w.off;
         uint32_t have = 0;

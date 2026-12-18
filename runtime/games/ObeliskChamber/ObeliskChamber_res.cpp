@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fire Emblem: Fortune's Weave: output and render size (notes/resolution.md). Offsets are in main of update 131072.
+// Fire Emblem: Fortune's Weave: output and render size (notes/resolution.md). Offsets are in main of update 131072 (1.2.0's in ObeliskChamber_build.h).
 //
 // The game picks one of six render configs once at boot (0x1818350) and applies it once (0x64a660): DLSS output size, render size (half
 // per side) and shadow-map size. The configs are built at 0xaa8f90 as std::shared_ptrs at 0x223e0b0 (16 bytes each); the data is the
@@ -30,6 +30,7 @@
 // the pool is placed exactly where it was before. 0 = off: such targets get offset -1 (the back end still backs them, but texture objects over
 // one of them cannot share its image), and above 1440p output the render is capped at half per side.
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 
 #include "nxrt/gfx_tuning.h"
 
@@ -64,7 +65,7 @@ namespace {
 
 constexpr const char* kTag = "fefw";
 constexpr const char* kGetScale = "_ZN2nn2oe23GetCurrentGraphicsScaleEv";
-constexpr uint64_t kConfigs = 0x223e0b0;   // 6 x std::shared_ptr<config>
+const auto& kConfigs = g_build.res.kConfigs;   // 6 x std::shared_ptr<config>
 constexpr int kConfigCount = 6;
 // Configs 0 to 2 are the docked ones, 3 to 5 the handheld ones. The handheld ones differ from the docked in a few quality fields (a user's
 // log: +0x10 shadow size 1536 for 2048, +0x30 0.75 for 1, +0x34 1 for 0, +0x58 0.7 for 1, +0x64 0.8 for 1, +0x78 1 for 0): what the console
@@ -79,8 +80,8 @@ constexpr int kMaxW = 3840, kMaxH = 2160;
 // graphics object (render +0x3408/+0x340c, output +0x3410/+0x3414), and the next task, 0x64a660 (priority 326), sees pending != current
 // (+0x33f8..+0x3404), waits for the GPU, frees and rebuilds the render targets and sets the upscaler up again (0x1913b40). So the host
 // rewrites the configs' render size and sets that byte; the rest is the game's.
-constexpr uint64_t kSettingsChanged = 0x22ab001;
-constexpr uint64_t kGraphicsGot = 0x216a050;    // -> the global that holds the graphics object (0x1813ff4)
+const auto& kSettingsChanged = g_build.res.kSettingsChanged;
+const auto& kGraphicsGot = g_build.res.kGraphicsGot;   // -> the global that holds the graphics object (0x1813ff4)
 constexpr uint64_t kCurRender = 0x33f8;         // in the graphics object: the render size in force (w, h)
 
 struct Res {

@@ -271,6 +271,23 @@ uint32_t nso_flags(const std::string& path) {
     return flags;
 }
 
+// The build ID in an NSO's header (32 bytes at +0x40) as upper-case hex; "" when the file cannot be read or is not an NSO.
+std::string nso_build_id(const std::string& path) {
+    std::string id;
+    if (FILE* f = _wfopen(widen_utf8(path).c_str(), L"rb")) {
+        uint8_t h[0x60] = {};
+        if (std::fread(h, 1, sizeof h, f) == sizeof h && !std::memcmp(h, "NSO0", 4)) {
+            static const char kHex[] = "0123456789ABCDEF";
+            for (int i = 0x40; i < 0x60; i++) {
+                id += kHex[h[i] >> 4];
+                id += kHex[h[i] & 15];
+            }
+        }
+        std::fclose(f);
+    }
+    return id;
+}
+
 // [boot] press = "A@12,A@20:500,PLUS@30,A#1500": scripted controller presses on player 1 (pkp_main.cpp has the same syntax).
 struct ScriptedPress { uint64_t bit; double at; int hold_ms; bool by_frame = false; };
 std::shared_ptr<nxrt::hid::ManualInputSource> g_pad;
@@ -661,6 +678,11 @@ int fefw_run(int argc, char** argv) {
     NXLOG_I("boot", "power: %s", nxrt::cpu::power_line().c_str());
     NXLOG_I("boot", "%s (update %s): exefs '%s', main '%s', romfs '%s'", nxrt::game::info().title, nxrt::game::info().version, exefs.c_str(),
             main_nso.c_str(), romfs.c_str());
+    {   // main's build ID before play mode starts: the game module takes that build's addresses (runtime/games/ObeliskChamber/ObeliskChamber_build.cpp)
+        const std::string bid = nso_build_id(main_nso.empty() ? exefs + "\\main" : main_nso);
+        nxrt::game::set_main_build_id(bid);
+        NXLOG_I("boot", "main build ID: %s", bid.empty() ? "(cannot be read)" : bid.c_str());
+    }
     // a folder, or a .nup package served as the RomFS image; without either the game aborts in its first fs call (issue 142)
     if (!dir_exists(romfs) && !file_exists(romfs)) die_romfs(romfs);
     nxrt::services::start_romfs_prescan();   // [fs] prescan: the folder trees are read while the window and the Vulkan device are made
