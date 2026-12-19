@@ -277,17 +277,17 @@ uint32_t nso_flags(const std::string& path) {
 
 // The supported builds of main (recomp/games/fefw/config.py BUILDS) and what differs between them here: the complete RomFS's file
 // count ([fs] romfs_files: 131072's base and update merged; 1.2.0's is that plus the 400 files its update adds, counted on a dump) and
-// the save folder (131072 keeps the one it always had; another update gets its own beside it: version_saves).
+// the save folder (the newest update, 1.2.0, uses [fs] save_dir itself; an older one gets its own beside it: version_saves).
 struct MainBuild {
     const char* id;            // 40 upper-case hex digits
     const char* version;
     const char* romfs_files;
-    const char* save_suffix;   // appended to [fs] save_dir
+    const char* save_suffix;   // appended to [fs] save_dir ("" for the newest update)
     bool romfs_patch;          // an update a patch dump exists of: [fs] romfs_patch (its own files over the base RomFS) is used with it
 };
 constexpr MainBuild kMainBuilds[] = {
-    {"DB93B0125F4850601D61C3EDDE012F8EB2ECFE77", "131072", "252686", "", false},
-    {"BDE67CF40E0FE77113188F3AA9D01DD545C6B536", "1.2.0", "253086", "-1.2.0", true},
+    {"DB93B0125F4850601D61C3EDDE012F8EB2ECFE77", "131072", "252686", "-131072", false},
+    {"BDE67CF40E0FE77113188F3AA9D01DD545C6B536", "1.2.0", "253086", "", true},
 };
 const MainBuild* main_build_of(const std::string& id) {
     for (const MainBuild& b : kMainBuilds)
@@ -644,62 +644,135 @@ constexpr int kBuildOk = 0, kBuildError = 1, kBuildStopped = 5;
     for (;;) Sleep(1000);                                       // finish ends the process
 }
 
-// A save folder for each update of main: 131072 keeps [fs] save_dir as it is; another update uses it with its suffix (save ->
-// save-1.2.0, %APPDATA%\...\save -> save-1.2.0 beside it), so the two never write each other's files. The first start of an update whose
-// folder is missing or empty copies the 131072 folder into it, every slot (never moves it, and never copies back): the files are copied
-// to <folder>.copying and renamed when all are there, so a copy cut short starts over on the next start.
+// A save folder for each update of main: the newest (1.2.0) uses [fs] save_dir as it is; an older one uses it with its version after it
+// (save -> save-131072, %APPDATA%\...\save -> save-131072 beside it), so the two never write each other's files. The layout before
+// (0.4.x and PR 414 test builds: the folder itself held 131072's saves, 1.2.0 had save-1.2.0) is changed once here (flip_layout; the
+// launcher's layout.rs does the same, with the same rules, for the save, save-backups and mods folders), which then writes the marker
+// file <folder>.layout beside the folder. The first start of 1.2.0 whose folder is missing or empty copies the 131072 folder into it,
+// every slot (never moves it, and never copies back): the files are copied to <folder>.copying and renamed when all are there, so a
+// copy cut short starts over on the next start.
 std::filesystem::path utf8_path(const std::string& s) {
     return std::filesystem::path(std::u8string(s.begin(), s.end()));
 }
 
+constexpr const char* kLayoutMarker = ".layout";            // beside the folder: save.layout (layout.rs MARKER_SUFFIX)
+constexpr const char* kNewest = "1.2.0";
+constexpr const char* kOldSuffix = "-131072";
+constexpr const char* kTestSuffix = "-1.2.0";               // PR 414's name for 1.2.0's folder
+
+// A regular file below `d`.
+bool has_save_files(const std::string& d) {
+    namespace fsys = std::filesystem;
+    std::error_code e;
+    for (fsys::recursive_directory_iterator it(utf8_path(d), e), end; !e && it != end; it.increment(e))
+        if (it->is_regular_file(e)) return true;
+    return false;
+}
+
+// Removes `d` and the folders in it, but never a file: a folder that still holds one stays (std::filesystem::remove fails on it).
+void remove_empty_tree(const std::string& d) {
+    namespace fsys = std::filesystem;
+    std::error_code e;
+    std::vector<fsys::path> dirs;
+    for (fsys::recursive_directory_iterator it(utf8_path(d), e), end; !e && it != end; it.increment(e))
+        if (it->is_directory(e) && !it->is_symlink(e)) dirs.push_back(it->path());
+    std::sort(dirs.begin(), dirs.end(), [](const fsys::path& a, const fsys::path& b) { return a.native().size() > b.native().size(); });
+    for (const auto& x : dirs) fsys::remove(x, e);
+    fsys::remove(utf8_path(d), e);
+}
+
+// The folder layout before: `base` held 131072's saves, `base`-1.2.0 1.2.0's. Moves `base` to `base`-131072 unless that exists already
+// (then `base` is the newest update's, from a change that stopped before its marker), and `base`-1.2.0 to `base` when that is free;
+// deletes nothing. True once the marker is there; false when a move failed (logged; no marker, so the next start tries again).
+bool flip_layout(const std::string& base) {
+    namespace fsys = std::filesystem;
+    std::error_code ec;
+    const std::string marker = base + kLayoutMarker, old = base + kOldSuffix, test = base + kTestSuffix;
+    if (fsys::exists(utf8_path(marker), ec)) return true;
+    if (fsys::exists(utf8_path(base), ec) && !fsys::exists(utf8_path(old), ec)) {
+        fsys::rename(utf8_path(base), utf8_path(old), ec);
+        if (ec) {
+            NXLOG_E("boot", "saves: moving the update 131072 saves from %s to %s failed (%s)", base.c_str(), old.c_str(), ec.message().c_str());
+            return false;
+        }
+        NXLOG_I("boot", "saves: the update 131072 saves moved from %s to %s (the newest update uses %s)", base.c_str(), old.c_str(), base.c_str());
+    }
+    if (fsys::is_directory(utf8_path(test), ec)) {
+        if (fsys::exists(utf8_path(base), ec)) {
+            NXLOG_W("boot", "saves: %s was left as it is: %s is the newest update's folder already", test.c_str(), base.c_str());
+        } else {
+            fsys::rename(utf8_path(test), utf8_path(base), ec);
+            if (ec) {
+                NXLOG_E("boot", "saves: moving the update 1.2.0 saves from %s to %s failed (%s)", test.c_str(), base.c_str(), ec.message().c_str());
+                return false;
+            }
+            NXLOG_I("boot", "saves: the update 1.2.0 saves moved from %s to %s", test.c_str(), base.c_str());
+        }
+    }
+    fsys::create_directories(utf8_path(marker).parent_path(), ec);
+    const std::string name = utf8_path(base).filename().string();
+    if (FILE* f = _wfopen(utf8_path(marker).wstring().c_str(), L"wb")) {
+        std::fprintf(f, "%s = update %s, %s%s = update 131072\n", name.c_str(), kNewest, name.c_str(), kOldSuffix);
+        std::fclose(f);
+    } else {
+        NXLOG_W("boot", "saves: could not write %s (the folders are checked again at the next start)", marker.c_str());
+    }
+    return true;
+}
+
 void version_saves(const MainBuild& b) {
-    if (!*b.save_suffix) return;
     namespace fsys = std::filesystem;
     std::string base = nxrt::services::save_dir();
     while (base.size() > 3 && (base.back() == '\\' || base.back() == '/')) base.pop_back();
-    if (std::filesystem::path(base).relative_path().empty()) {   // a drive root: no folder beside it to put the update's saves in
+    if (std::filesystem::path(base).relative_path().empty()) {   // a drive root: no folder beside it to put the other update's saves in
         NXLOG_E("boot", "update %s: [fs] save_dir = %s is a drive root; its saves stay there (set a folder to keep each update's apart)",
                 b.version, base.c_str());
         return;
     }
-    const std::string mine = base + b.save_suffix;
-    // the environment wins over the ini (diag/config.cpp lookup): with NXRT_FS_SAVE_DIR set, that is what has to change
-    if (const char* e = std::getenv("NXRT_FS_SAVE_DIR"); e && *e) _putenv_s("NXRT_FS_SAVE_DIR", mine.c_str());
-    else nxrt::config_set("fs", "save_dir", mine.c_str());
-    std::error_code ec;
-    const auto has_files = [&](const std::string& d) {
-        std::error_code e;
-        for (fsys::recursive_directory_iterator it(utf8_path(d), e), end; !e && it != end; it.increment(e))
-            if (it->is_regular_file(e)) return true;
-        return false;
+    const auto use = [](const std::string& dir) {
+        // the environment wins over the ini (diag/config.cpp lookup): with NXRT_FS_SAVE_DIR set, that is what has to change
+        if (const char* e = std::getenv("NXRT_FS_SAVE_DIR"); e && *e) _putenv_s("NXRT_FS_SAVE_DIR", dir.c_str());
+        else nxrt::config_set("fs", "save_dir", dir.c_str());
     };
-    if (has_files(mine)) {
+    std::error_code ec;
+    const bool flipped = flip_layout(base);
+    const std::string mine = base + b.save_suffix, old = base + kOldSuffix, test = base + kTestSuffix;
+    if (!flipped) {
+        // a move failed (logged): this start keeps the layout before (launcher layout.rs folder_for), so neither update writes the
+        // other's files: 131072 the plain folder (or -131072 once the plain one has moved), the newest the -1.2.0 folder; nothing copied
+        const bool moved = !fsys::exists(utf8_path(base), ec) && fsys::exists(utf8_path(old), ec);
+        const std::string dir = *b.save_suffix ? (moved ? old : base) : test;
+        if (dir != base) use(dir);
+        NXLOG_W("boot", "update %s: save data in %s this time (the folders were not changed, see above)", b.version, dir.c_str());
+        return;
+    }
+    if (*b.save_suffix) {
+        use(mine);
         NXLOG_I("boot", "update %s: save data in %s (its own folder)", b.version, mine.c_str());
         return;
     }
-    if (!has_files(base)) {
-        NXLOG_I("boot", "update %s: save data in %s (new; no update 131072 saves in %s to copy)", b.version, mine.c_str(), base.c_str());
+    if (has_save_files(mine) || !has_save_files(old)) {
+        NXLOG_I("boot", "update %s: save data in %s%s", b.version, mine.c_str(), has_save_files(mine) ? "" : " (new; no update 131072 saves to copy)");
         return;
     }
     const fsys::path tmp = utf8_path(mine + ".copying");
     fsys::remove_all(tmp, ec);
     ec.clear();
-    fsys::copy(utf8_path(base), tmp, fsys::copy_options::recursive, ec);
+    fsys::copy(utf8_path(old), tmp, fsys::copy_options::recursive, ec);
     if (!ec) {
-        fsys::remove_all(utf8_path(mine), ec);   // an empty folder (no files: has_files above)
-        ec.clear();
+        remove_empty_tree(mine);   // no files in it (has_save_files above); one that still holds a file makes the rename fail
         fsys::rename(tmp, utf8_path(mine), ec);
     }
     if (ec) {
-        NXLOG_E("boot", "update %s: copying the update 131072 saves from %s to %s failed (%s): this start uses an empty save folder", b.version,
-                base.c_str(), mine.c_str(), ec.message().c_str());
+        NXLOG_E("boot", "update %s: copying the update 131072 saves from %s to %s failed (%s): this start uses %s as it is", b.version,
+                old.c_str(), mine.c_str(), ec.message().c_str(), mine.c_str());
         fsys::remove_all(tmp, ec);
         return;
     }
     size_t n = 0;
     for (fsys::recursive_directory_iterator it(utf8_path(mine), ec), end; !ec && it != end; it.increment(ec)) n += it->is_regular_file(ec) ? 1 : 0;
     NXLOG_I("boot", "update %s: first start, the update 131072 saves were copied from %s to %s (%zu files; the 131072 folder is unchanged "
-            "and nothing is copied back)", b.version, base.c_str(), mine.c_str(), n);
+            "and nothing is copied back)", b.version, old.c_str(), mine.c_str(), n);
 }
 
 // The add-on contents in the [aoc] folder, by title ID, with main's update: which add-ons need which update is not checked.
@@ -776,6 +849,13 @@ int fefw_run(int argc, char** argv) {
     // the base game's RomFS, 221,339 a partial copy); services/fs.cpp names the cause in the crash report. 0 turns the check off.
     if (!nxrt::config_has("fs", "romfs_files")) nxrt::config_set("fs", "romfs_files", mb ? mb->romfs_files : "252686");
     if (mb) version_saves(*mb);
+    // GetDisplayVersion: the title profile's default version is the default build's (game::info().version, 131072). Another update's main
+    // gets its own (an ini or environment [title] display_version still wins); profile_reload() loads the profile with it, before any game
+    // service call reads it. 131072 is unchanged (nothing set, the profile still loads on first use).
+    if (mb && !nxrt::config_has("title", "display_version") && std::strcmp(mb->version, nxrt::game::info().version) != 0) {
+        nxrt::config_set("title", "display_version", mb->version);
+        nxrt::services::profile_reload();
+    }
     // [fs] romfs_patch is an update's files: left over in the ini, or set with another main, it would lay them over the wrong version
     if ((!mb || !mb->romfs_patch) && !nxrt::services::romfs_patch_dir().empty()) {
         NXLOG_W("boot", "[fs] romfs_patch = %s is not used: main is update %s, which has no update RomFS", nxrt::services::romfs_patch_dir().c_str(),
@@ -799,7 +879,7 @@ int fefw_run(int argc, char** argv) {
         NXLOG_I("boot", "native replacement switches set: %s", set.empty() ? "none (each at its default: runtime/docs/CONFIG.md)" : set.c_str());
     }
     NXLOG_I("boot", "power: %s", nxrt::cpu::power_line().c_str());
-    NXLOG_I("boot", "%s (update %s): exefs '%s', main '%s', romfs '%s'", nxrt::game::info().title, nxrt::game::info().version, exefs.c_str(),
+    NXLOG_I("boot", "%s (update %s): exefs '%s', main '%s', romfs '%s'", nxrt::game::info().title, mb ? mb->version : nxrt::game::info().version, exefs.c_str(),
             main_nso.c_str(), romfs.c_str());
     NXLOG_I("boot", "main build ID: %s (%s)%s%s", main_bid.empty() ? "(cannot be read)" : main_bid.c_str(), mb ? mb->version : "not a supported update",
             g_lifted_build.empty() ? "" : "; the game code is built for ", g_lifted_build.empty() ? "" : g_lifted_build.c_str());

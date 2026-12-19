@@ -107,7 +107,9 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
     if case.get('save_slot'):
         ini_edits['fefw.save_slot'] = case['save_slot']
     ini, save_dir = sandbox.make(cfg, case_dir, ini_edits, saves=case.get('saves', True))
-    before = sandbox.snapshot(save_dir)
+    with open(ini, encoding='utf-8', errors='replace') as f:
+        saves_used = sandbox.used_save_dir(cfg, save_dir, f.read())   # save-131072 under update 131072 (the game adds it)
+    before = sandbox.snapshot(saves_used)
     env = {'NXRT_DEV_PROFILE': case.get('profile', 'test')}
     env['NXRT_FS_SAVE_DIR'] = save_dir
     if case.get('save_slot'):
@@ -140,7 +142,7 @@ def one_launch(cfg, case, case_dir, exe, run_tag):
     res['route'] = env.get('NXRT_TEST_SCRIPT', '')
     ctx = checks.Context(res, runrecord.RunRecord(res['events']), case_dir,
                          crash_text=take_report(crash_p, t_crash, case_dir), freeze_text=take_report(freeze_p, t_freeze, case_dir),
-                         save_diff=sandbox.diff(before, sandbox.snapshot(save_dir)),
+                         save_diff=sandbox.diff(before, sandbox.snapshot(saves_used)),
                          tt_result=read_json(os.path.join(res['tt'], 'result.json')), ref_dirs=ref_dirs)
     return ctx, res
 
