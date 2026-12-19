@@ -31,10 +31,7 @@
         {
           "type": "folder"
         }
-      ],
-      "check": {
-        "nup_build_id": "db93b0125f4850601d61c3edde012f8eb2ecfe77"
-      }
+      ]
     }
   ],
   "prepare": {
