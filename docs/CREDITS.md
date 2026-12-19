@@ -138,6 +138,10 @@ The idea and its findings; our own code, written here.
   Windows N support, the out-of-memory report, small fixes and native culling on by default (0.3.4).
 - **EmblemWeave** by XiØN: mod API version 6's `get_interface`; and EmblemWeave PR #146 by moistman7: the build's transcoder check.
 - **Eden** (GPL-3.0): how unmapped memory, RomFS clashes and code patches are handled.
+- **Eden** and **Eglantine** (GPL-3.0-or-later): how mods are loaded, read and matched for the emulator mod parity work (code
+  patch rules, RomFS patches, add-on mods, the module layout and the SD card); behaviour only, no code taken.
+- **sigmabeta** (Eder Bastos, their #384, brought in as #409): the FSR 4 device features on RDNA 4 and the residency feedback barrier.
+- **Ryujinx** TextureScaling: the idea behind host-side dynamic resolution (`[nvn] dynres_host`).
 - **TCMalloc**: the design idea behind the small-allocation slots (no code).
 - The Intel players on issue #81, whose logs and test runs made the Intel fixes possible.
 - **Mi-Kel** ([EmblemWeave #71](https://github.com/XiONDiGiTaL/EmblemWeave/pull/71)): the code mods' panels (the Mods window on

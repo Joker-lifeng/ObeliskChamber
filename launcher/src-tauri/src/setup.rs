@@ -616,6 +616,16 @@ fn read_shader_stamp(p: &Paths) -> serde_json::Value {
     serde_json::from_str(&fs::read_to_string(p.shader_stamp()).unwrap_or_default()).unwrap_or_default()
 }
 
+/// Writes shader_cache/setup.json, making its folder first: on a new install shader_cache does not exist yet when translate_shaders
+/// marks the shaders unfinished (the extractor makes it later), and the write would fail Set up with "os error 3".
+fn write_shader_stamp(p: &Paths, v: &serde_json::Value) -> Result<(), String> {
+    let f = p.shader_stamp();
+    if let Some(dir) = f.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    fs::write(&f, v.to_string()).map_err(|e| format!("{}: {e}", f.display()))
+}
+
 /// The record of translated shaders for this dump (also the stamp's top level).
 fn shader_record(p: &Paths, crashed: usize) -> serde_json::Value {
     serde_json::json!({ "complete": true, "translator_version": SHADER_TRANSLATOR_VERSION, "romfs": crate::dump::fwd(&p.romfs),
@@ -671,7 +681,7 @@ fn use_version_shaders(r: &Runner, p: &Paths) -> Result<(), String> {
     top["build"] = serde_json::Value::String(key.clone());
     top["versions"] = versions;
     v = top;
-    fs::write(p.shader_stamp(), v.to_string()).map_err(|e| e.to_string())?;
+    write_shader_stamp(p, &v)?;
     r.log(vec![format!("Using the shaders translated earlier for this version (main {key}): nothing to find or translate.")]);
     Ok(())
 }
@@ -1175,7 +1185,7 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
     });
     let _ = fs::remove_file(version_results(p));
     st = serde_json::json!({ "complete": false, "versions": versions.clone() });
-    fs::write(p.shader_stamp(), st.to_string()).map_err(|e| e.to_string())?;
+    write_shader_stamp(p, &st)?;
     // The corpus is deleted once the shaders are translated, so one that is still there is from a Set up that stopped in
     // the translation. Its marker (written only after the extractor finished) says which dump and extractor made it.
     let marker = p.corpus().join("setup-corpus.json");
@@ -1239,7 +1249,7 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
     let mut stamp = rec;
     stamp["build"] = serde_json::Value::String(key);
     stamp["versions"] = serde_json::Value::Object(versions);
-    fs::write(p.shader_stamp(), stamp.to_string()).map_err(|e| e.to_string())?;
+    write_shader_stamp(p, &stamp)?;
     // the corpus is only the extractor's output for the translator: several GB the game never reads
     let _ = fs::remove_dir_all(p.corpus());
     Ok(true)
@@ -1434,6 +1444,29 @@ mod tests {
         assert!(!same_build("DB93B012", main)); // too short to name a build
         assert!(!same_build("45EAC7636FFC32C7", main));
         assert!(same_build("45EAC7636FFC32C7", "")); // no build ID known: assume it
+    }
+
+    /// A new install has no shader_cache folder when translate_shaders first writes the stamp.
+    #[test]
+    fn shader_stamp_on_a_new_install() {
+        let root = std::env::temp_dir().join(format!("fefw-stamp-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let p = Paths {
+            repo: root.join("repo"),
+            exefs: root.join("dump"),
+            base_exefs: None,
+            romfs: root.join("base_romfs"),
+            romfs_patch: None,
+            build: FIRST_BUILD.into(),
+            dlc: None,
+            game_dir: root.join("play"),
+            package: None,
+            lighting_edit: false,
+        };
+        assert!(!p.shader_stamp().parent().unwrap().exists());
+        write_shader_stamp(&p, &serde_json::json!({ "complete": false })).unwrap();
+        assert_eq!(read_shader_stamp(&p)["complete"], serde_json::json!(false));
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Two versions' translated shaders: after both were translated once, a switch puts the other's results.tsv back without

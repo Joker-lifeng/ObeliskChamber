@@ -20,7 +20,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your own decrypted dump of Fire Emblem: Fortune's Weave (Nintendo Switch 2) at update 131072: its .nup package, or the folder that has exefs and romfs directly in it (for a dump kept as base/ and updates/, pick the .nup instead). Optional DLC goes in a dlc folder inside that folder. A folder dump stays where it is and the game reads it while you play, so keep it there.",
+      "label": "Your own decrypted dump of Fire Emblem: Fortune's Weave (Nintendo Switch 2) at update 131072 or 1.2.0: its .nup package, or the folder that has exefs and romfs directly in it (for a dump kept as base/ and updates/, pick the .nup instead). Optional DLC goes in a dlc folder inside that folder. A folder dump stays where it is and the game reads it while you play, so keep it there.",
       "formats": [
         {
           "type": "file",
@@ -31,10 +31,7 @@
         {
           "type": "folder"
         }
-      ],
-      "check": {
-        "nup_build_id": "db93b0125f4850601d61c3edde012f8eb2ecfe77"
-      }
+      ]
     }
   ],
   "prepare": {
@@ -61,10 +58,14 @@
     ]
   },
   "saves": [
+    "{install}/save-131072",
     "{install}/save"
   ],
   "folders": {
     "saves": [
+      {
+        "path": "{install}/save-131072"
+      },
       {
         "path": "{install}/save"
       }
@@ -77,6 +78,9 @@
     "mods": [
       {
         "path": "{install}/mods"
+      },
+      {
+        "path": "{install}/mods-131072"
       }
     ]
   },
