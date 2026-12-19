@@ -217,14 +217,16 @@ whose name sorts first wins (as on Eden), so you can name them `01-...` and `02-
 #### Code patches (exefs)
 
 Code mods (exefs patches) go in `mods\<mod name>\exefs\` or a folder inside it: an `.ips` / `.ips32` file named after main's
-build ID (`DB93B0125F4850601D61C3EDDE012F8EB2ECFE77.ips`) or a `.pchtxt` with that `@nsobid`. Because the game code is compiled ahead of
-time, they are applied when the game is built, not when it starts: after adding, changing or removing one, press **Set up** again
-(the Play page says the build is out of date). Patches for the other modules (sdk, subsdk*) are not used. A mod whose patches
-cannot be applied (a patch on an instruction this port hooks, outside main, or a file Set up cannot read) is left out with a note
-naming it, and the other mods are still applied; the game's log says at each start which mods' patches are in the build and which
-were left out. A `.pchtxt` is read as EmblemWeave reads it: lines before the first `@enabled` / `@disabled` apply, offsets may
-have any number of digits and a `0x`, and bytes may be run together or two digits apart. A patch may also add code in the padding right
-after main's code or rodata (a "code cave", up to the next 4 KiB page): Set up then grows that segment so the code is built in.
+build ID (`BDE67CF40E0FE77113188F3AA9D01DD545C6B536.ips` for 1.2.0, `DB93B0125F4850601D61C3EDDE012F8EB2ECFE77.ips` for 131072)
+or a `.pchtxt` with that `@nsobid`; patches for the other code files (`sdk`, `subsdk0`-`2`, `rtld`) work too. Because the game code is
+compiled ahead of time, they are applied when the game is built, not when it starts: after adding, changing or removing one, press
+**Set up** again (the Play page says the build is out of date). Patches are read as Eden reads them, so a mod made for Eden works
+as it does there; a mod made for fefw-recomp or EmblemWeave may need the line `patch_rules = recomp` in its `mod.ini` (Set up's
+note says when). A mod whose patches cannot be applied (a patch on an instruction this port hooks, or a file Set up cannot read) is
+left out with a note naming it, and the other mods are still applied; the game's log says at each start which mods' patches are in
+the build and which were left out. Each game version reads its own mods folder (`mods\` for 1.2.0, `mods-131072\` for 131072), so
+install a mod in each folder you play. A patch may also add code in the padding right after main's code or rodata (a "code cave", up
+to the next 4 KiB page): Set up then grows that segment so the code is built in. Details for mod makers: [MODDING.md](MODDING.md).
 Removing a mod that only adds hook sites (`.sites`) builds the game again; switching it off (in the Mods menu, or with a `-` or `_`
 at the start of its folder name) does not: the build keeps its sites.
 
