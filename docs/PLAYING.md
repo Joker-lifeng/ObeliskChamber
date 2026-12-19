@@ -16,10 +16,17 @@ Everything about installing, setting up and playing Obelisk Chamber. The [README
   are not supported; Set up and `ObeliskChamber.exe` say so instead of crashing
 - A GPU with Vulkan 1.3 and an up-to-date driver
 - 16 GB of RAM and about 30 GB of free disk space
-- Your own decrypted dump of the game at update **131072**, in one of these forms:
+- Your own decrypted dump of the game at update **131072** or **1.2.0**, in one of these forms:
   - a folder with `exefs\` and `romfs\`
-  - a dump folder with `base\` and `updates\<version>\`
+  - a dump folder with `base\` and `updates\<version>\` (or `patch\`)
   - a [`.nup`](https://github.com/a55uka/nup) package
+  - update 1.2.0 dumped as only the files it changed (its `exefs\` has `main` and `main.npdm` but no `sdk`, `subsdk0`-`2` or `rtld`,
+    and its `romfs\` only the changed files), together with your complete 131072 dump: Setup finds that dump beside the 1.2.0
+    folder or in the launcher's `nup_dump\`, or you choose it under **Base game files**. Its other modules are checked against the
+    known 131072 ones, and the 1.2.0 files are laid over its RomFS when the game runs.
+
+  When your files hold both versions, Setup builds the newest unless you pick the other under **Version**. Each version is built
+  once: switching back to one you built before with the same release takes seconds.
 
 ### Install and play
 
@@ -29,7 +36,9 @@ Everything about installing, setting up and playing Obelisk Chamber. The [README
    your PC and prepares the shaders. The first setup takes a while; you can **Pause** it and continue later.
 4. Press **Play**.
 
-Your saves are in the `save\` folder next to the launcher.
+Your saves are in the `save\` folder next to the launcher. Update 1.2.0 keeps its own in `save-1.2.0\`: its first start copies
+your 131072 saves there (the `save\` folder is left as it is), and nothing is ever copied back, so each version keeps its own
+progress from then on. The save backups follow the version you set up (`save-backups\` and `save-backups-1.2.0\`).
 
 ### Linux and Steam Deck
 
@@ -238,8 +247,12 @@ on), which you can also edit by hand. RomFS files and DLLs follow it at the next
 
 ### Troubleshooting
 
-- **"These game files are a different version"**: only update 131072 is supported. Check that you dumped the update, not only the
-  base game.
+- **"These game files are a different version"**: updates 131072 and 1.2.0 are supported. Check that you dumped the update, not only
+  the base game.
+- **"These game files hold only what the update changed"**: a 1.2.0 dump of only the changed files needs your 131072 dump too.
+  Choose its folder under **Base game files** on the Setup page.
+- **"ObeliskChamber.exe was built from the game code of update ..."** at start: the game files the launcher points at are another
+  version than the one Set up built. Press **Set up** again.
 - **Setup stopped or failed**: press **Set up** again to continue where it stopped. **Open full log** on the Setup page shows what
   went wrong.
 - **The game closes or freezes**: look at `ObeliskChamber.log` in the launcher's folder, and update your GPU driver.
