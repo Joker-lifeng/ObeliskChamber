@@ -37,9 +37,12 @@ Everything about installing, setting up and playing Obelisk Chamber. The [README
    your PC and prepares the shaders. The first setup takes a while; you can **Pause** it and continue later.
 4. Press **Play**.
 
-Your saves are in the `save\` folder next to the launcher. Update 1.2.0 keeps its own in `save-1.2.0\`: its first start copies
-your 131072 saves there (the `save\` folder is left as it is), and nothing is ever copied back, so each version keeps its own
-progress from then on. The save backups follow the version you set up (`save-backups\` and `save-backups-1.2.0\`).
+Your saves are in the `save\` folder next to the launcher, and your mods in `mods\`. Those are update 1.2.0's: update 131072
+keeps its own in `save-131072\` and `mods-131072\`. The first start of 1.2.0 copies your 131072 saves into `save\` (the
+131072 folder is left as it is), and nothing is ever copied back, so each version keeps its own progress from then on. Mods are
+not copied: a mod made for one version may not work on the other. The save backups follow the version you set up
+(`save-backups\` and `save-backups-131072\`). Coming from 0.4.x, whose `save\` and `mods\` held 131072's files, the launcher
+moves them to the `-131072` folders once. Don't go back to a 0.4.x release after that: it would read 1.2.0's saves.
 
 ### Linux and Steam Deck
 

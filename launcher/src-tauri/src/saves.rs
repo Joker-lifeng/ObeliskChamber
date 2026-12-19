@@ -9,8 +9,9 @@
 //! The save folder is the game's `[fs] save_dir` (runtime/src/services/common.cpp save_dir): a path relative to the run folder (the
 //! launcher writes `save`), an absolute one (`Z:/x` is /x on Linux), or, when empty, `%APPDATA%\FortunesWeaveRecompPC\save` on Windows.
 //! Inside it, account saves are `account/<user id>/` with `account/<user id>.meta` beside it (runtime/src/services/fs.cpp).
-//! An update other than 131072 keeps its saves in that folder with its version after it (`save-1.2.0`; game-build/fefw/src/fefw_main.cpp
-//! version_saves): the pages here follow the version the game is set up for, read from main in the ini's `[fs] exefs` as the game does.
+//! The newest update (1.2.0) uses that folder; update 131072 keeps its saves in it with its version after it (`save-131072`, and
+//! `save-backups-131072` for its backups; layout.rs, game-build/fefw/src/fefw_main.cpp version_saves): the pages here follow the version
+//! the game is set up for, read from main in the ini's `[fs] exefs` as the game does. flip_folders changes the layout before once.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -118,11 +119,8 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The save folder name's suffix of each update but 131072 (as fefw_main.cpp kMainBuilds), by main's build ID.
-const VERSION_SAVES: [(&str, &str); 1] = [("BDE67CF40E0FE77113188F3AA9D01DD545C6B536", "-1.2.0")];
-
 /// The suffix of the save folder of the update the run folder is set up for: main's build ID in the ini's `[fs] exefs` (relative to
-/// the run folder). "" for 131072 and when it cannot be read.
+/// the run folder). "-131072" for 131072; "" for the newest update and when it cannot be read (layout::suffix_of).
 pub fn version_suffix(game_dir: &Path) -> &'static str {
     let ex = crate::mods::game_setting(game_dir, "fs", "exefs").unwrap_or_else(|| "exefs".into()).replace('\\', "/");
     let ex = PathBuf::from(ex.trim());
@@ -130,22 +128,16 @@ pub fn version_suffix(game_dir: &Path) -> &'static str {
     let mut h = [0u8; 0x54];
     let ok = fs::File::open(&main).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut h)).is_ok() && &h[..4] == b"NSO0";
     let id: String = if ok { h[0x40..0x54].iter().map(|b| format!("{b:02X}")).collect() } else { String::new() };
-    VERSION_SAVES.iter().find(|(b, _)| *b == id).map_or("", |(_, s)| s)
+    crate::layout::suffix_of(&id)
 }
 
 /// The game's save folder for this run folder: [fs] save_dir, with the set-up update's suffix (version_suffix).
 pub fn save_root(game_dir: &Path) -> Option<PathBuf> {
-    let base = save_root_131072(game_dir)?;
-    let suffix = version_suffix(game_dir);
-    if suffix.is_empty() {
-        return Some(base);
-    }
-    let name = base.file_name()?.to_string_lossy().to_string();
-    Some(base.with_file_name(name + suffix))
+    Some(crate::layout::with_suffix(&save_base(game_dir)?, version_suffix(game_dir)))
 }
 
-/// [fs] save_dir itself: update 131072's save folder.
-fn save_root_131072(game_dir: &Path) -> Option<PathBuf> {
+/// [fs] save_dir itself: the newest update's save folder.
+fn save_base(game_dir: &Path) -> Option<PathBuf> {
     let v = crate::mods::game_setting(game_dir, "fs", "save_dir").unwrap_or_default().replace('\\', "/");
     let v = v.trim();
     if v.is_empty() {
@@ -168,10 +160,20 @@ fn save_root_131072(game_dir: &Path) -> Option<PathBuf> {
     Some(if p.is_absolute() { p } else { game_dir.join(p) })
 }
 
-/// The backups of the set-up update's saves: save-backups for 131072, save-backups-1.2.0 for 1.2.0, so a restore never puts one
+/// The backups of the set-up update's saves: save-backups for 1.2.0, save-backups-131072 for 131072, so a restore never puts one
 /// version's saves into the other's folder.
 pub fn backups_dir(game_dir: &Path) -> PathBuf {
-    game_dir.join(format!("{DIR}{}", version_suffix(game_dir)))
+    crate::layout::with_suffix(&game_dir.join(DIR), version_suffix(game_dir))
+}
+
+/// The folders of the layout before (save, save-backups and mods held 131072's files; layout.rs) changed once: what moved, and what
+/// could not be moved, one line each. Called before anything here or on the Mods page reads them, and before Set up and Play.
+pub fn flip_folders(game_dir: &Path) -> Vec<String> {
+    let mut bases = vec![game_dir.join(DIR), game_dir.join("mods")];
+    if let Some(s) = save_base(game_dir) {
+        bases.insert(0, s);
+    }
+    crate::layout::flip_all(&bases)
 }
 
 /// Files and bytes under `dir` (links not followed), stopping past the limits.
@@ -384,6 +386,10 @@ fn replace_root(root: &Path, from: &Path) -> Result<(), String> {
         return Err(format!("Could not put the saves in place: {e}"));
     }
     if had {
+        // the newest update's folder keeps its marker (layout.rs), or the next start would take it for the layout before
+        if old.join(crate::layout::MARKER).is_file() {
+            crate::layout::mark(root)?;
+        }
         let _ = fs::remove_dir_all(&old);
     }
     Ok(())
@@ -541,18 +547,21 @@ mod tests {
     fn save_pages_follow_the_set_up_version() {
         let g = tmp("version");
         put(&g.join("ObeliskChamber.ini"), "[fs]\nsave_dir = save\nexefs = exefs\n");
-        assert_eq!(save_root(&g), Some(g.join("save")));          // no main yet: 131072's folder
+        assert_eq!(save_root(&g), Some(g.join("save")));          // no main yet: the newest update's folder
         let mut h = vec![0u8; 0x60];
         h[..4].copy_from_slice(b"NSO0");
         h[0x40..0x54].copy_from_slice(&[0xBD, 0xE6, 0x7C, 0xF4, 0x0E, 0x0F, 0xE7, 0x71, 0x13, 0x18, 0x8F, 0x3A, 0xA9, 0xD0, 0x1D, 0xD5, 0x45, 0xC6, 0xB5, 0x36]);
         fs::create_dir_all(g.join("exefs")).unwrap();
         fs::write(g.join("exefs").join("main"), &h).unwrap();
-        assert_eq!(save_root(&g), Some(g.join("save-1.2.0")));
-        assert_eq!(backups_dir(&g), g.join("save-backups-1.2.0"));
-        h[0x40] = 0xDB;                                            // another build (131072's or unknown): the folder as it is
+        assert_eq!(save_root(&g), Some(g.join("save")));           // 1.2.0, the newest: the folder as it is
+        assert_eq!(backups_dir(&g), g.join("save-backups"));
+        h[0x40..0x54].copy_from_slice(&[0xDB, 0x93, 0xB0, 0x12, 0x5F, 0x48, 0x50, 0x60, 0x1D, 0x61, 0xC3, 0xED, 0xDE, 0x01, 0x2F, 0x8E, 0xB2, 0xEC, 0xFE, 0x77]);
+        fs::write(g.join("exefs").join("main"), &h).unwrap();      // 131072: its own folders
+        assert_eq!(save_root(&g), Some(g.join("save-131072")));
+        assert_eq!(backups_dir(&g), g.join("save-backups-131072"));
+        h[0x41] = 0;                                               // an unknown build: as the newest
         fs::write(g.join("exefs").join("main"), &h).unwrap();
         assert_eq!(save_root(&g), Some(g.join("save")));
-        assert_eq!(backups_dir(&g), g.join("save-backups"));
         let _ = fs::remove_dir_all(&g);
     }
 

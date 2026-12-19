@@ -8,6 +8,7 @@ mod diag;
 mod diskspace;
 mod dump;
 mod ini;
+mod layout;
 mod locale;
 mod mod_browse;
 mod mod_install;
@@ -612,6 +613,11 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
         let emit_log = move |lines: Vec<String>| {
             let _ = a2.emit("setup-log", lines);
         };
+        // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
+        let moved = saves::flip_folders(&p.game_dir);
+        if !moved.is_empty() {
+            emit_log(moved);
+        }
         let end = setup::run(&shared, &p, jobs, &emit, &emit_log);
         let _ = app.emit("setup-status", end);
     });
@@ -644,6 +650,9 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
             return Err(EXE_GONE.into());
         }
         return Err("Setup is not finished: open Setup and press Set up.".into());
+    }
+    for line in saves::flip_folders(&p.game_dir) {
+        eprintln!("{line}");
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
     play::set_auto_backup(!cfg.no_save_backups);
@@ -797,7 +806,7 @@ fn open_game_dir(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn open_mods_dir(app: AppHandle) -> Result<(), String> {
     let cfg = load_config(&app);
-    let dir = game_dir_of(&cfg, &need_repo(&cfg)?).join("mods");
+    let dir = mods::mods_root(&flipped(game_dir_of(&cfg, &need_repo(&cfg)?)));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     play::open_with_shell(&dir)
 }
@@ -904,7 +913,7 @@ fn report_info(game_dir: &Path, p: Option<&setup::Paths>) -> String {
 /// The game's run folder (where save-backups/ goes).
 fn saves_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
-    Ok(game_dir_of(&cfg, &need_repo(&cfg)?))
+    Ok(flipped(game_dir_of(&cfg, &need_repo(&cfg)?)))
 }
 
 fn saves_may_change(app: &AppHandle) -> Result<(), String> {
@@ -962,7 +971,17 @@ fn saves_open_backups(app: AppHandle) -> Result<(), String> {
 /// The run folder whose mods/ the game reads.
 fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
-    Ok(game_dir_of(&cfg, &need_repo(&cfg)?))
+    Ok(flipped(game_dir_of(&cfg, &need_repo(&cfg)?)))
+}
+
+/// `game_dir` after the folders of the layout before changed (saves::flip_folders), unless the game runs (it has them open).
+fn flipped(game_dir: PathBuf) -> PathBuf {
+    if !saves::game_running_anywhere() {
+        for line in saves::flip_folders(&game_dir) {
+            eprintln!("{line}");
+        }
+    }
+    game_dir
 }
 
 /// Changes to the mods wait while the game (it holds their files and reads mod.ini at its start) or Set up (it reads the patches) runs.
@@ -1042,7 +1061,7 @@ async fn mods_pick_folder(app: AppHandle) -> Option<String> {
 #[tauri::command]
 async fn mods_inspect(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: String) -> Result<mod_install::Preview, String> {
     mods_may_change(&app, &state)?;
-    let mods_dir = mods_game_dir(&app)?.join("mods");
+    let mods_dir = mods::mods_root(&mods_game_dir(&app)?);
     tauri::async_runtime::spawn_blocking(move || mod_install::inspect(&mods_dir, Path::new(&path))).await.map_err(|e| e.to_string())?
 }
 
@@ -1052,7 +1071,7 @@ async fn mods_install(app: AppHandle, state: State<'_, Arc<setup::Shared>>, sess
     mods_may_change(&app, &state)?;
     let game_dir = mods_game_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut done = mod_install::install(&game_dir.join("mods"), &session, &picks)?;
+        let mut done = mod_install::install(&mods::mods_root(&game_dir), &session, &picks)?;
         if win && !done.names.is_empty() {
             let tops: Vec<String> = mods::list(&game_dir).mods.into_iter().filter(|m| m.top_level).map(|m| m.folder).collect();
             let mut order: Vec<String> = done.names.iter().filter(|n| tops.contains(n)).cloned().collect();
@@ -1095,7 +1114,7 @@ async fn mods_browse_detail(app: AppHandle, source: String, id: String) -> Resul
 async fn mods_download(app: AppHandle, state: State<'_, Arc<setup::Shared>>, item: mod_browse::BrowseModItem, file: mod_browse::BrowseFile) -> Result<mod_install::Preview, String> {
     browse_on(&app)?;
     mods_may_change(&app, &state)?;
-    let mods_dir = mods_game_dir(&app)?.join("mods");
+    let mods_dir = mods::mods_root(&mods_game_dir(&app)?);
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         mod_browse::download_and_inspect(&mods_dir, &item, &file, |p| {

@@ -851,8 +851,11 @@ class LayeredExeFS(unittest.TestCase):
         os.makedirs(self.dump)
         with open(os.path.join(self.dump, 'main'), 'wb') as f:
             f.write(make_nso())
+        self._build = fb.MAIN_BUILD
+        fb.select_build(BID)             # a build dump_hashes.json does not know: its mods are in <game>/mods (mods_dir)
 
     def tearDown(self):
+        fb.select_build(self._build)
         shutil.rmtree(self.game, ignore_errors=True)
 
     def put(self, mod, fname, data, ini=None):
