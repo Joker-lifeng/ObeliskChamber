@@ -18,8 +18,8 @@ The package ships no game code. This script
   4. links ObeliskChamber.exe = sdk/fefw_stub.cpp + the lifted objects + sdk/fefw_rt.lib (the runtime, fefw_rt.dll in the package),
   5. deletes the generated sources and other build files, keeping the lifted code's objects (all of build/ with --keep), and
      records the result in <game>/build/done.json.
-A build for another version of main than the finished one moves the finished files to build/versions/<build ID>/ first, and a
-later build of that version with the same tools puts them back instead of building again (shelve_other, unshelve).
+A build for another version of main than the finished one moves the finished files to build/versions/<build ID>/ once it is
+linked, and a later build of that version with the same tools puts them back instead of building again (shelve_other, unshelve).
 
 The build stamp (state.json, done.json) is the dump (main build ID, module hashes) plus tool_stamp(): everything in this
 package that goes into ObeliskChamber.exe (lifter sources, main.sites, compile flags and processor variant, the SDK files with fefw_rt.lib). A release that
@@ -2513,7 +2513,7 @@ def clear_high_entropy_va(exe):
         f.write(dc.to_bytes(2, 'little'))
 
 
-def link(runner, objects, obj, game, env, variant):
+def link(runner, objects, obj, game, env, variant, before_replace=None):
     """ObeliskChamber.exe from the lifted code's objects (compile_all) and the SDK; the archives and other objects go to obj."""
     progress('link', 0, 1, 'Linking ObeliskChamber.exe')
     os.makedirs(obj, exist_ok=True)
@@ -2567,6 +2567,8 @@ def link(runner, objects, obj, game, env, variant):
     if rc != 0:
         raise Fail('Linking ObeliskChamber.exe failed (exit %d):\n%s' % (rc, tail))
     clear_high_entropy_va(tmp)
+    if before_replace:
+        before_replace()               # the other version's finished build is set aside only now (shelve_other)
     dst = os.path.join(game, 'ObeliskChamber.exe')
     replace_retry(tmp, dst)
     progress('link', 1, 1, 'ObeliskChamber.exe built')
@@ -2577,9 +2579,11 @@ SHELVED = ['ObeliskChamber.exe', 'ObeliskChamber.sites', 'exefs']   # in <game>;
 
 
 def shelve_other(game, bid):
-    """Set up for another version than the finished build's: its ObeliskChamber.exe, exefs/, ObeliskChamber.sites and done.json move to
-    build/versions/<its build ID>/ (replacing an older shelved build of it), so building this version overwrites none of them and
-    switching back needs no new build (unshelve). Nothing happens when there is no finished build or it is this version's."""
+    """A build for another version than the finished one, about to put its files in place (link, unshelve): the finished build's
+    ObeliskChamber.exe, exefs/, ObeliskChamber.sites and done.json move to build/versions/<its build ID>/ (replacing an older shelved
+    build of it), so this version overwrites none of them and switching back needs no new build (unshelve). It happens only then, so
+    a build that is cancelled or fails leaves the finished one playable. A file that cannot be moved (the game running, an antivirus
+    holding it) puts back what was moved and stops Set up. Nothing happens when there is no finished build or it is this version's."""
     done_p = os.path.join(game, 'build', 'done.json')
     done = read_json(done_p)
     if not isinstance(done, dict) or not done.get('main_build_id') or done['main_build_id'][:40].lower() == bid[:40].lower():
@@ -2587,24 +2591,33 @@ def shelve_other(game, bid):
     _, shelf = build_paths(game, done['main_build_id'])
     shutil.rmtree(shelf, ignore_errors=True)
     os.makedirs(shelf)
-    for n in SHELVED:
-        if os.path.exists(os.path.join(game, n)):
-            os.replace(os.path.join(game, n), os.path.join(shelf, n))
-    os.replace(done_p, os.path.join(shelf, 'done.json'))
+    moved = []
+    try:
+        for n in SHELVED + [os.path.join('build', 'done.json')]:
+            src = os.path.join(game, n)
+            if os.path.exists(src):
+                replace_retry(src, os.path.join(shelf, os.path.basename(n)))
+                moved.append(n)
+    except OSError as err:
+        for n in reversed(moved):
+            os.replace(os.path.join(shelf, os.path.basename(n)), os.path.join(game, n))
+        raise Fail('Could not set aside the finished build of the other version (%s). Close the game and run Set up again.' % err)
     e = hash_build(done['main_build_id'])
-    progress('verify', 0, 1, 'Note: the build for %s is kept in %s' % (e['version'] if e else done['main_build_id'], shelf))
+    progress('link', 0, 1, 'Note: the build for %s is kept in %s' % (e['version'] if e else done['main_build_id'], shelf))
 
 
 def unshelve(game, shelf, stamp):
     """The shelved build of this version back in place when it was built from the same dump with the same tools (stamp) and its
-    ObeliskChamber.exe is the one it recorded. -> whether it was put back (nothing else to build then)."""
+    ObeliskChamber.exe is the one it recorded; the finished build of the other version is shelved first. -> whether it was put back
+    (nothing else to build then)."""
     done = read_json(os.path.join(shelf, 'done.json'))
     exe = os.path.join(shelf, 'ObeliskChamber.exe')
     if not isinstance(done, dict) or any(done.get(k) != v for k, v in stamp.items()) or not os.path.isfile(exe):
         return False
     if sha256(exe) != done.get('exe_sha256'):
         return False
-    if os.path.isdir(os.path.join(game, 'exefs')):
+    shelve_other(game, stamp['main_build_id'])
+    if os.path.isdir(os.path.join(game, 'exefs')):       # left by a build that never finished: made from the dump again any time
         shutil.rmtree(os.path.join(game, 'exefs'))
     for n in SHELVED:
         if os.path.exists(os.path.join(shelf, n)):
@@ -2679,7 +2692,6 @@ def main():
         select_build(want['main_build_id'])
         a.exefs = gather_exefs(want, a.exefs, os.path.join(build, 'dump_exefs'))
         cache_dir, shelf = build_paths(game, want['main_build_id'])
-        shelve_other(game, want['main_build_id'])
         # the NSOs are written, patched and lifted in build/exefs and move to <game>/exefs only once ObeliskChamber.exe is linked: a
         # cancelled or failed build leaves the old ObeliskChamber.exe with the main it was built from (upstream 5cf14f7)
         plain = os.path.join(build, 'exefs')
@@ -2762,7 +2774,7 @@ def main():
         objects = compile_all(runner, gen, cache, a.jobs, env, variant)
         times['compile'] = round(time.time() - t, 1)
         t = time.time()
-        exe = link(runner, objects, obj, game, env, variant)
+        exe = link(runner, objects, obj, game, env, variant, lambda: shelve_other(game, want['main_build_id']))
         prune_objects(cache, objects)
         live = os.path.join(game, 'exefs')
         os.makedirs(live, exist_ok=True)

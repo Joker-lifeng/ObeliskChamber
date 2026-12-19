@@ -602,6 +602,7 @@ fn shaders_ok(p: &Paths) -> bool {
         && v["complete"].as_bool() == Some(true)
         && v["translator_version"].as_u64() == Some(SHADER_TRANSLATOR_VERSION as u64)
         && v["romfs"].as_str() == Some(crate::dump::fwd(&p.romfs).as_str())
+        && v["romfs_patch"].as_str() == p.romfs_patch.as_deref().map(crate::dump::fwd).as_deref()
         && v["intel_shaders"].as_bool().unwrap_or(false) == intel_shaders(p)
 }
 
@@ -1058,6 +1059,7 @@ fn corpus_marker(p: &Paths) -> serde_json::Value {
     serde_json::json!({
         "translator_version": SHADER_TRANSLATOR_VERSION,
         "romfs": crate::dump::fwd(&p.romfs),
+        "romfs_patch": p.romfs_patch.as_deref().map(crate::dump::fwd),
         "exefs": crate::dump::fwd(&p.plain_exefs()),
         "main": file_stamp(&p.plain_exefs().join("main")),
         "extractor": file_stamp(&p.extractor()),
@@ -1098,6 +1100,9 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
         let _ = fs::remove_file(&marker);
         let mut c = Command::new(p.python());
         c.arg("-I").arg(p.extractor()).arg("--romfs").arg(&p.romfs).arg("--main").arg(p.plain_exefs().join("main"));
+        if let Some(rp) = &p.romfs_patch {
+            c.arg("--romfs-patch").arg(rp);   // the update's own shader files, over the base's (a patch dump: dump.rs)
+        }
         c.arg("--exefs").arg(p.plain_exefs()).arg("--out").arg(p.corpus()).args(["--jobs", &jobs.min(8).to_string(), "--progress"]);
         if !r.run("shaders", "Finding the shaders in your romfs", c, cwd)? {
             return Ok(false);
@@ -1141,7 +1146,8 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
         r.log(vec![format!("{crashed} shaders crashed the translator and were left out; the game draws without them (status \"crash\" in {}).",
                            crate::dump::fwd(&p.spirv().join("results.tsv")))]);
     }
-    let stamp = serde_json::json!({ "complete": true, "translator_version": SHADER_TRANSLATOR_VERSION, "romfs": crate::dump::fwd(&p.romfs), "crashed": crashed, "intel_shaders": intel });
+    let stamp = serde_json::json!({ "complete": true, "translator_version": SHADER_TRANSLATOR_VERSION, "romfs": crate::dump::fwd(&p.romfs),
+                                    "romfs_patch": p.romfs_patch.as_deref().map(crate::dump::fwd), "crashed": crashed, "intel_shaders": intel });
     fs::write(p.shader_stamp(), stamp.to_string()).map_err(|e| e.to_string())?;
     // the corpus is only the extractor's output for the translator: several GB the game never reads
     let _ = fs::remove_dir_all(p.corpus());

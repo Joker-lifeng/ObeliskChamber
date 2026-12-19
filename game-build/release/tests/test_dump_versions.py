@@ -179,6 +179,35 @@ class Versions(unittest.TestCase):
         self.assertFalse(os.path.exists(shelf))
         self.assertTrue(os.path.isfile(os.path.join(new_shelf, 'ObeliskChamber.exe')))
 
+    def test_unshelve_sets_the_other_build_aside_itself(self):
+        game = os.path.join(self.tmp, 'game')
+        stamp_old = self.finished(game, OLD, b'exe-old')
+        fb.shelve_other(game, NEW)
+        self.finished(game, NEW, b'exe-new')                           # the new version built and in place
+        _, shelf = fb.build_paths(game, OLD)
+        _, new_shelf = fb.build_paths(game, NEW)
+        self.assertTrue(fb.unshelve(game, shelf, stamp_old))           # back to the old one, without shelving by hand
+        self.assertEqual(read(os.path.join(game, 'ObeliskChamber.exe')), b'exe-old')
+        self.assertEqual(read(os.path.join(new_shelf, 'ObeliskChamber.exe')), b'exe-new')
+
+    def test_shelve_puts_back_what_it_moved_when_a_file_is_held(self):
+        game = os.path.join(self.tmp, 'game')
+        self.finished(game, OLD, b'exe-old')
+        real = fb.replace_retry
+        def held(src, dst):
+            if src.endswith('ObeliskChamber.sites'):
+                raise PermissionError('in use')
+            real(src, dst)
+        fb.replace_retry = held
+        try:
+            with self.assertRaises(fb.Fail):
+                fb.shelve_other(game, NEW)
+        finally:
+            fb.replace_retry = real
+        self.assertEqual(read(os.path.join(game, 'ObeliskChamber.exe')), b'exe-old')
+        self.assertTrue(os.path.isfile(os.path.join(game, 'build', 'done.json')))
+        self.assertTrue(os.path.isfile(os.path.join(game, 'exefs', 'main')))
+
     def test_unshelve_refuses_a_changed_exe(self):
         game = os.path.join(self.tmp, 'game')
         stamp = self.finished(game, OLD, b'exe-old')

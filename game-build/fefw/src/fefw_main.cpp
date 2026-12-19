@@ -283,10 +283,11 @@ struct MainBuild {
     const char* version;
     const char* romfs_files;
     const char* save_suffix;   // appended to [fs] save_dir
+    bool romfs_patch;          // an update a patch dump exists of: [fs] romfs_patch (its own files over the base RomFS) is used with it
 };
 constexpr MainBuild kMainBuilds[] = {
-    {"DB93B0125F4850601D61C3EDDE012F8EB2ECFE77", "131072", "252686", ""},
-    {"BDE67CF40E0FE77113188F3AA9D01DD545C6B536", "1.2.0", "253086", "-1.2.0"},
+    {"DB93B0125F4850601D61C3EDDE012F8EB2ECFE77", "131072", "252686", "", false},
+    {"BDE67CF40E0FE77113188F3AA9D01DD545C6B536", "1.2.0", "253086", "-1.2.0", true},
 };
 const MainBuild* main_build_of(const std::string& id) {
     for (const MainBuild& b : kMainBuilds)
@@ -656,6 +657,11 @@ void version_saves(const MainBuild& b) {
     namespace fsys = std::filesystem;
     std::string base = nxrt::services::save_dir();
     while (base.size() > 3 && (base.back() == '\\' || base.back() == '/')) base.pop_back();
+    if (std::filesystem::path(base).relative_path().empty()) {   // a drive root: no folder beside it to put the update's saves in
+        NXLOG_E("boot", "update %s: [fs] save_dir = %s is a drive root; its saves stay there (set a folder to keep each update's apart)",
+                b.version, base.c_str());
+        return;
+    }
     const std::string mine = base + b.save_suffix;
     // the environment wins over the ini (diag/config.cpp lookup): with NXRT_FS_SAVE_DIR set, that is what has to change
     if (const char* e = std::getenv("NXRT_FS_SAVE_DIR"); e && *e) _putenv_s("NXRT_FS_SAVE_DIR", mine.c_str());
@@ -770,6 +776,13 @@ int fefw_run(int argc, char** argv) {
     // the base game's RomFS, 221,339 a partial copy); services/fs.cpp names the cause in the crash report. 0 turns the check off.
     if (!nxrt::config_has("fs", "romfs_files")) nxrt::config_set("fs", "romfs_files", mb ? mb->romfs_files : "252686");
     if (mb) version_saves(*mb);
+    // [fs] romfs_patch is an update's files: left over in the ini, or set with another main, it would lay them over the wrong version
+    if ((!mb || !mb->romfs_patch) && !nxrt::services::romfs_patch_dir().empty()) {
+        NXLOG_W("boot", "[fs] romfs_patch = %s is not used: main is update %s, which has no update RomFS", nxrt::services::romfs_patch_dir().c_str(),
+                mb ? mb->version : "(unknown)");
+        if (const char* e = std::getenv("NXRT_FS_ROMFS_PATCH"); e && *e) _putenv_s("NXRT_FS_ROMFS_PATCH", "");
+        nxrt::config_set("fs", "romfs_patch", "");
+    }
     log_dlc(mb);
     NXLOG_I("boot", "ObeliskChamber.exe build: %s", fefw_cpu::build_name(g_cpu_needs));
     nxrt::cpu::set_game_build(fefw_cpu::build_name(g_cpu_needs));   // the F1 menu's Debug page shows it

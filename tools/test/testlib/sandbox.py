@@ -84,8 +84,10 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
         text = ini_set(text, sec, key, v)
     # always a save folder of the run's own: the test saves, or empty with saves=False (a first start), never the PC's real one
     save_dir = os.path.join(case_dir, 'save')
-    if os.path.exists(save_dir):
-        shutil.rmtree(save_dir)
+    # save-1.2.0: update 1.2.0's own folder beside it (fefw_main.cpp version_saves), copied from save at its first start
+    for d in (save_dir, save_dir + '-1.2.0'):
+        if os.path.exists(d):
+            shutil.rmtree(d)
     if saves:
         src = cfg['saves']
         if not os.path.isdir(src):

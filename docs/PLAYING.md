@@ -25,8 +25,9 @@ Everything about installing, setting up and playing Obelisk Chamber. The [README
     folder or in the launcher's `nup_dump\`, or you choose it under **Base game files**. Its other modules are checked against the
     known 131072 ones, and the 1.2.0 files are laid over its RomFS when the game runs.
 
-  When your files hold both versions, Setup builds the newest unless you pick the other under **Version**. Each version is built
-  once: switching back to one you built before with the same release takes seconds.
+  When your files hold both versions, Setup builds the newest unless you pick the other under **Version**. Each version's game code
+  is built once: switching back to one you built before with the same release skips that step, though the shaders are translated
+  again for the version you switch to. Until the new build is finished, the old one stays playable.
 
 ### Install and play
 

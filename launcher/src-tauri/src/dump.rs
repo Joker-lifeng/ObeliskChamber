@@ -325,7 +325,7 @@ pub fn scan(path: &str, builds: &[(String, String)], base_dirs: &[PathBuf], want
         report.errors.push(if wrong {
             "These game files are a different version from the ones this recomp supports. Dump a supported update.".into()
         } else if unpaired {
-            "These game files hold only what the update changed (exefs/main without sdk, subsdk0-2 and rtld). Pick the dump of the base game files as well: Setup looks beside this folder and in the base game files you choose.".into()
+            "These game files hold only what the update changed (exefs/main without sdk, subsdk0-2 and rtld). Pick the dump of the base game files as well: Setup looks beside this folder and in the base game files you choose. (If this is a full dump, its copy stopped after main: copy it again.)".into()
         } else {
             "No usable game files found. The folder needs exefs/ (main, sdk, subsdk0, subsdk1, subsdk2, rtld, decrypted) and romfs/.".into()
         });
