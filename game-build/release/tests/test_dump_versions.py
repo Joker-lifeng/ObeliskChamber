@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump
+(the update's main and main.npdm, the other modules borrowed from a base dump and checked against the base build's hashes), the ExeFS
+gathered from the two, and a finished build of one version kept aside while the other is built. Made-up files and hashes: no game
+files needed.
+
+    python -I game-build/release/tests/test_dump_versions.py
+"""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
+sys.path.append(os.path.join(ROOT, 'tools', 'nso'))   # nso_unpack: next to fefw_build.py in the release
+spec = importlib.util.spec_from_file_location('fefw_build', os.path.join(HERE, '..', 'fefw_build.py'))
+fb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fb)
+
+OLD = 'aa' * 20        # made-up build IDs: a base build and an update whose patch dump borrows the base's modules
+NEW = 'bb' * 20
+MODULES = ['sdk', 'subsdk0', 'subsdk1', 'subsdk2', 'rtld']
+
+
+def nso(bid, fill):
+    """An NSO header with main's build ID at 0x40, then some bytes of its own."""
+    h = bytearray(0x100)
+    h[0:4] = b'NSO0'
+    h[0x40:0x54] = bytes.fromhex(bid)
+    return bytes(h) + bytes([fill]) * 64
+
+
+def read(path, mode='rb'):
+    with open(path, mode) as f:
+        return f.read()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Versions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='fefw_versions_')
+        self.files = {'main': nso(OLD, 1), 'main.npdm': b'npdm-old'}
+        self.files.update({m: (m * 8).encode() for m in MODULES})
+        self.update = {'main': nso(NEW, 2), 'main.npdm': b'npdm-new'}
+        self.hashes = {'builds': [
+            {'version': 'update 1', 'main_build_id': OLD, 'sha256': {n: sha(d) for n, d in self.files.items()}},
+            {'version': 'update 2', 'main_build_id': NEW, 'sha256': {n: sha(d) for n, d in self.update.items()}, 'base': OLD},
+        ]}
+        self._here = fb.HERE
+        fb.HERE = self.tmp            # hash_builds() reads HERE/dump_hashes.json
+        with open(os.path.join(self.tmp, 'dump_hashes.json'), 'w') as f:
+            json.dump(self.hashes, f)
+        self._progress = fb.progress
+        fb.progress = lambda *a, **k: None
+        self.base = self.dump('base', self.files)
+        self.patch = self.dump('patch', self.update)
+
+    def tearDown(self):
+        fb.HERE = self._here
+        fb.progress = self._progress
+        fb.select_build((fb.hash_builds() or [{'main_build_id': fb.FIRST_BUILD}])[0]['main_build_id'])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def dump(self, name, files):
+        d = os.path.join(self.tmp, name, 'exefs')
+        os.makedirs(d)
+        for n, data in files.items():
+            with open(os.path.join(d, n), 'wb') as f:
+                f.write(data)
+        return d
+
+    def test_old_format_reads_as_one_build(self):
+        with open(os.path.join(self.tmp, 'dump_hashes.json'), 'w') as f:
+            json.dump(self.hashes['builds'][0], f)
+        self.assertEqual([b['main_build_id'] for b in fb.hash_builds()], [OLD])
+
+    def test_complete_dump(self):
+        want = fb.verify(self.base)
+        self.assertEqual(want['main_build_id'], OLD)
+        self.assertEqual(set(want['files']), set(self.files))
+        self.assertEqual(fb.gather_exefs(want, self.base, os.path.join(self.tmp, 'out')), self.base)   # nothing to gather
+
+    def test_patch_dump_needs_a_base(self):
+        with self.assertRaises(fb.Fail) as e:
+            fb.verify(self.patch)
+        self.assertIn('base game files', str(e.exception))
+
+    def test_patch_dump_with_its_base(self):
+        want = fb.verify(self.patch, self.base)
+        self.assertEqual(want['main_build_id'], NEW)
+        # every module is in the stamp: the update's own and the borrowed ones, at the base build's hashes
+        self.assertEqual(set(want['sha256']), set(self.files))
+        self.assertEqual(want['sha256']['sdk'], sha(self.files['sdk']))
+        self.assertEqual(want['sha256']['main'], sha(self.update['main']))
+        out = fb.gather_exefs(want, self.patch, os.path.join(self.tmp, 'gathered'))
+        self.assertEqual(sorted(os.listdir(out)), sorted(self.files))
+        self.assertEqual(read(os.path.join(out, 'main')), self.update['main'])
+        self.assertEqual(read(os.path.join(out, 'rtld')), self.files['rtld'])
+        self.assertEqual(read(os.path.join(self.base, 'main')), self.files['main'])   # the dumps are only read
+
+    def test_borrowed_module_is_checked(self):
+        with open(os.path.join(self.base, 'subsdk1'), 'wb') as f:
+            f.write(b'something else')
+        with self.assertRaises(fb.Fail) as e:
+            fb.verify(self.patch, self.base)
+        self.assertIn('subsdk1', str(e.exception))
+        self.assertIn('update 1', str(e.exception))          # named as the base version's file
+
+    def test_a_module_in_the_patch_dump_wins_and_is_checked_too(self):
+        with open(os.path.join(self.patch, 'sdk'), 'wb') as f:
+            f.write(self.files['sdk'])
+        want = fb.verify(self.patch, self.base)
+        self.assertEqual(os.path.dirname(want['files']['sdk']), self.patch)
+        with open(os.path.join(self.patch, 'sdk'), 'wb') as f:
+            f.write(b'not the base build')
+        with self.assertRaises(fb.Fail):
+            fb.verify(self.patch, self.base)
+
+    def test_unknown_build(self):
+        d = self.dump('other', {'main': nso('cc' * 20, 3)})
+        with self.assertRaises(fb.Fail) as e:
+            fb.verify(d)
+        self.assertIn('different version', str(e.exception))
+
+    def test_build_paths(self):
+        game = os.path.join(self.tmp, 'game')
+        cache, shelf = fb.build_paths(game, fb.FIRST_BUILD)
+        self.assertEqual(cache, os.path.join(game, 'build', 'objcache'))   # the first build keeps the folder it always had
+        cache, shelf = fb.build_paths(game, NEW)
+        self.assertEqual(cache, os.path.join(game, 'build', 'objcache-2'))
+        self.assertEqual(shelf, os.path.join(game, 'build', 'versions', NEW.upper()))
+
+    def test_select_build(self):
+        fb.select_build(NEW)
+        self.assertEqual(fb.MAIN_BUILD, NEW.upper())
+        self.assertEqual(fb.SITES, 'games/fefw/builds/%s/main.sites' % NEW.upper())
+
+    def finished(self, game, bid, exe):
+        os.makedirs(os.path.join(game, 'build'), exist_ok=True)
+        os.makedirs(os.path.join(game, 'exefs'), exist_ok=True)
+        with open(os.path.join(game, 'exefs', 'main'), 'wb') as f:
+            f.write(exe + b'-main')
+        with open(os.path.join(game, 'ObeliskChamber.exe'), 'wb') as f:
+            f.write(exe)
+        with open(os.path.join(game, 'ObeliskChamber.sites'), 'w') as f:
+            f.write(bid)
+        stamp = {'main_build_id': bid, 'tools': 't1'}
+        with open(os.path.join(game, 'build', 'done.json'), 'w') as f:
+            json.dump(dict(stamp, exe_sha256=sha(exe)), f)
+        return stamp
+
+    def test_shelve_and_unshelve(self):
+        game = os.path.join(self.tmp, 'game')
+        stamp_old = self.finished(game, OLD, b'exe-old')
+        fb.shelve_other(game, OLD)                                     # the same version: nothing moves
+        self.assertTrue(os.path.isfile(os.path.join(game, 'ObeliskChamber.exe')))
+        fb.shelve_other(game, NEW)                                     # Set up for the other version
+        _, shelf = fb.build_paths(game, OLD)
+        self.assertFalse(os.path.exists(os.path.join(game, 'ObeliskChamber.exe')))
+        self.assertFalse(os.path.exists(os.path.join(game, 'build', 'done.json')))
+        self.assertEqual(sorted(os.listdir(shelf)), ['ObeliskChamber.exe', 'ObeliskChamber.sites', 'done.json', 'exefs'])
+        self.finished(game, NEW, b'exe-new')                           # ... which builds
+        _, new_shelf = fb.build_paths(game, NEW)
+        self.assertFalse(fb.unshelve(game, new_shelf, {'main_build_id': NEW}))   # nothing shelved for it
+        fb.shelve_other(game, OLD)                                     # and back: the new build is shelved, the old one returns
+        self.assertFalse(fb.unshelve(game, shelf, dict(stamp_old, tools='t2')))  # other tools: built again instead
+        self.assertTrue(fb.unshelve(game, shelf, stamp_old))
+        self.assertEqual(read(os.path.join(game, 'ObeliskChamber.exe')), b'exe-old')
+        self.assertEqual(read(os.path.join(game, 'exefs', 'main')), b'exe-old-main')
+        self.assertEqual(json.loads(read(os.path.join(game, 'build', 'done.json'), 'r'))['main_build_id'], OLD)
+        self.assertFalse(os.path.exists(shelf))
+        self.assertTrue(os.path.isfile(os.path.join(new_shelf, 'ObeliskChamber.exe')))
+
+    def test_unshelve_refuses_a_changed_exe(self):
+        game = os.path.join(self.tmp, 'game')
+        stamp = self.finished(game, OLD, b'exe-old')
+        fb.shelve_other(game, NEW)
+        _, shelf = fb.build_paths(game, OLD)
+        with open(os.path.join(shelf, 'ObeliskChamber.exe'), 'wb') as f:
+            f.write(b'damaged')
+        self.assertFalse(fb.unshelve(game, shelf, stamp))
+
+
+if __name__ == '__main__':
+    unittest.main()

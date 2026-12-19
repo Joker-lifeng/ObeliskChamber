@@ -9,7 +9,8 @@ Bridge, Ivy Bridge, Xeon E5 v1/v2, AMD Bulldozer, ...; issue 33). auto (the defa
 bundled Zig what this processor has. The variant is part of the build stamp, so an ObeliskChamber.exe built for the other one is rebuilt.
 
 The package ships no game code. This script
-  1. verifies the dump's ExeFS against dump_hashes.json (the supported build: sha256 of every module + main's build ID) and writes
+  1. verifies the dump's ExeFS against dump_hashes.json (the supported builds: sha256 of every module + main's build ID; a patch
+     dump of an update, main and main.npdm only, takes the other modules from a dump of its base build: --base-exefs) and writes
      <game>/exefs: the same NSOs with main uncompressed (the console's main is ZBIC-compressed; tools/build/nso_unpack.py),
   2. lifts the six NSOs with the bundled lifter (recomp/nxrecomp) into <game>/build/lift,
   3. compiles the generated C++ with the bundled Zig (zig c++, mingw target) into <game>/build/objcache, in parallel; an object
@@ -17,6 +18,8 @@ The package ships no game code. This script
   4. links ObeliskChamber.exe = sdk/fefw_stub.cpp + the lifted objects + sdk/fefw_rt.lib (the runtime, fefw_rt.dll in the package),
   5. deletes the generated sources and other build files, keeping the lifted code's objects (all of build/ with --keep), and
      records the result in <game>/build/done.json.
+A build for another version of main than the finished one moves the finished files to build/versions/<build ID>/ first, and a
+later build of that version with the same tools puts them back instead of building again (shelve_other, unshelve).
 
 The build stamp (state.json, done.json) is the dump (main build ID, module hashes) plus tool_stamp(): everything in this
 package that goes into ObeliskChamber.exe (lifter sources, main.sites, compile flags and processor variant, the SDK files with fefw_rt.lib). A release that
@@ -55,17 +58,50 @@ FORMAT = 2          # bump when the build layout or the stamp changes: older bui
 LIFTER = ['nxrecomp', 'include/nxrecomp', 'games/fefw/CMakeLists.txt', 'games/fefw/config.py', 'games/fefw/builds']
 
 
-def dump_build():
-    """main's build ID in dump_hashes.json (the dump this release builds) as recomp/games/fefw/builds names its folder: the first 20
-    bytes, upper-case hex. 131072's when the file cannot be read (Set up then stops at its own check of the dump)."""
+FIRST_BUILD = 'DB93B0125F4850601D61C3EDDE012F8EB2ECFE77'   # update 131072: its build keeps the folders it always had (build_paths)
+
+
+def hash_builds():
+    """The supported dumps in dump_hashes.json, oldest first: [{version, main_build_id (20 bytes, lower-case hex), sha256 {file: hash},
+    main_plain_sha256, base}]. `base` names the build whose files a dump of this one may take: a patch dump (the update's exefs with
+    main and main.npdm only) takes the other modules from a dump of the base build, and they must hash to that build's values. A
+    dump_hashes.json of one build (releases up to 0.4) is read as a list of one. [] when the file cannot be read."""
     try:
-        return json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['main_build_id'][:40].upper()
-    except (OSError, ValueError, KeyError):
-        return 'DB93B0125F4850601D61C3EDDE012F8EB2ECFE77'
+        with open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return d.get('builds') or ([d] if 'main_build_id' in d else [])
 
 
-MAIN_BUILD = dump_build()
-SITES = 'games/fefw/builds/%s/main.sites' % MAIN_BUILD
+def hash_build(bid):
+    """The dump_hashes.json entry of main's build ID `bid` (any case, 20 bytes or more), or None."""
+    b = (bid or '')[:40].lower()
+    return next((e for e in hash_builds() if e['main_build_id'][:40].lower() == b), None)
+
+
+def select_build(bid):
+    """Set up builds the game for main's build `bid`: the sites (recomp/games/fefw/builds/<id>/main.sites) and fefw_hle.cpp's
+    addresses (fefw_hle_build.h) are that build's."""
+    global MAIN_BUILD, SITES
+    MAIN_BUILD = bid[:40].upper()
+    SITES = 'games/fefw/builds/%s/main.sites' % MAIN_BUILD
+
+
+def build_paths(game, bid):
+    """Where a build of main `bid` keeps its compiled objects, and where the finished files of a build that is not the active one
+    wait (Set up for another version moves them there, and back when that version is built again with the same tools):
+    131072's objects stay in build/objcache, another version's go to build/objcache-<version>; build/versions/<id>/ holds a
+    shelved ObeliskChamber.exe, exefs/, ObeliskChamber.sites and done.json."""
+    b = bid[:40].upper()
+    e = hash_build(b)
+    tag = (e['version'].split()[-1] if e else b[:8]).replace(' ', '_')
+    build = os.path.join(game, 'build')
+    return (os.path.join(build, 'objcache' if b == FIRST_BUILD else 'objcache-' + tag), os.path.join(build, 'versions', b))
+
+
+MAIN_BUILD = SITES = None
+select_build((hash_builds() or [{'main_build_id': FIRST_BUILD}])[0]['main_build_id'])
 # what the link takes from sdk/ besides the lifted objects and fefw_rt.lib (stamped on its own, as 'runtime')
 SDK_FILES = ['fefw_stub.cpp', 'fefw_rt_api.h', 'fefw_fma.c', 'fefw.rc', 'fefw.manifest', 'fefw.ico', 'fefw_hle.cpp', 'fefw_hle_build.h',
              'zstd']
@@ -345,7 +381,7 @@ def pick_variant(want):
                   "an AMD FX of 2011 or newer)." % ', '.join(f.replace('cx16', 'CMPXCHG16B').replace('sse4_2', 'SSE4.2').upper() for f in missing))
 
 
-def check(game, variant):
+def check(game, variant, want_bid=None):
     """Whether ObeliskChamber.exe and <game>/build/done.json were built with this package's tools for this processor: (current, reason)."""
     if not os.path.isfile(os.path.join(game, 'ObeliskChamber.exe')):
         return False, 'ObeliskChamber.exe is not built yet'
@@ -356,7 +392,14 @@ def check(game, variant):
         return False, 'ObeliskChamber.exe was built by an older release'
     try:
         load_tune(game, quiet=True)
-        bid = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))['main_build_id']
+        bid = done.get('main_build_id') or ''
+        if not hash_build(bid):
+            return False, 'ObeliskChamber.exe was built for a version this release does not support'
+        select_build(bid)
+        if want_bid and want_bid[:40].lower() != bid[:40].lower():
+            e = hash_build(want_bid)
+            return False, 'the game files are %s, ObeliskChamber.exe is built for %s' % (e['version'] if e else 'another version',
+                                                                                   hash_build(bid)['version'])
         rules_by_mod = {}
         found, left_out, _ = collect_exefs_patches(game, bid, None, rules_by_mod)
         if module_patches(game):         # as main() adds them; the build IDs come from the NSOs the last Set up put in <game>/exefs
@@ -408,30 +451,85 @@ def write_json(path, value):
     os.replace(tmp, path)
 
 
-def verify(exefs):
-    want = json.load(open(os.path.join(HERE, 'dump_hashes.json'), encoding='utf-8'))
-    missing = [n for n in want['sha256'] if not os.path.isfile(os.path.join(exefs, n))]
-    if missing:
-        raise Fail('The game files folder %s is missing %s. Pick the exefs of a complete dump.' % (exefs, ', '.join(missing)))
-    with open(os.path.join(exefs, 'main'), 'rb') as f:
+def nso_build_id(path):
+    """main's build ID in an NSO header (20 bytes at 0x40, lower-case hex), or None when the file is missing or not a decrypted NSO."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(0x60)
+    except OSError:
+        return None
+    return head[0x40:0x54].hex() if len(head) == 0x60 and head[:4] == b'NSO0' else None
+
+
+def verify(exefs, base_exefs=None):
+    """The dump's ExeFS against dump_hashes.json: main's build ID picks the entry; each file the entry lists must be in `exefs` and
+    hash to its value. A patch dump (an entry with a base: the update's exefs with main and main.npdm) takes every other module from
+    `exefs` if it is there, else from `base_exefs` (a dump of the base build); either way it must hash to the base build's value,
+    so a borrowed file is checked, never trusted. -> the entry, with 'sha256' holding every file's expected hash and 'files' the
+    path each one is read from."""
+    builds = hash_builds()
+    if not builds:
+        raise Fail('dump_hashes.json is missing or unreadable. Extract the release zip again.')
+    supported = ', '.join('%s (build ID %s)' % (b['version'], b['main_build_id']) for b in builds)
+    main = os.path.join(exefs, 'main')
+    if not os.path.isfile(main):
+        raise Fail('The game files folder %s has no main. Pick the exefs of your dump.' % exefs)
+    with open(main, 'rb') as f:
         head = f.read(0x60)
     if head[:4] != b'NSO0':
         raise Fail('exefs/main is not a decrypted NSO. Extract the game files with your own keys first (decrypted exefs and romfs).')
     bid = head[0x40:0x54].hex()
-    if bid != want['main_build_id']:
-        raise Fail('This is a different version of the game (main build ID %s). This release supports %s (build ID %s).'
-                   % (bid, want['version'], want['main_build_id']))
+    entry = hash_build(bid)
+    if not entry:
+        raise Fail('This is a different version of the game (main build ID %s). This release supports %s.' % (bid, supported))
+    want = dict(entry, sha256=dict(entry['sha256']), files={})
+    own = list(entry['sha256'])
+    missing = [n for n in own if not os.path.isfile(os.path.join(exefs, n))]
+    if missing:
+        raise Fail('The game files folder %s is missing %s. Pick the exefs of a complete dump.' % (exefs, ', '.join(missing)))
+    for n in own:
+        want['files'][n] = os.path.join(exefs, n)
+    if entry.get('base'):
+        base = hash_build(entry['base'])
+        if not base:
+            raise Fail('dump_hashes.json names a base build it does not list (%s). Extract the release zip again.' % entry['base'])
+        for n, h in base['sha256'].items():
+            if n in want['sha256']:
+                continue
+            here = os.path.join(exefs, n)
+            there = os.path.join(base_exefs, n) if base_exefs else None
+            src = here if os.path.isfile(here) else there if there and os.path.isfile(there) else None
+            if not src:
+                raise Fail('%s\'s game files hold only the files the update changed, and %s is not there. Pick the dump of %s as the '
+                           'base game files (its exefs has %s).' % (entry['version'], n, base['version'], n))
+            want['sha256'][n] = h
+            want['files'][n] = src
     names = list(want['sha256'])
     for i, n in enumerate(names):
         progress('verify', i, len(names), 'Checking your game files: %s' % n)
-        got = sha256(os.path.join(exefs, n))
+        src = want['files'][n]
+        got = sha256(src)
         if n == 'main' and got == want.get('main_plain_sha256'):
             continue                     # a dump tool that already wrote main uncompressed
         if got != want['sha256'][n]:
-            raise Fail('exefs/%s does not match the supported %s dump (sha256 %s). Re-dump the game, or check that the update %s is installed.'
-                       % (n, want['version'], got, want['version']))
+            ver = want['version'] if n in entry['sha256'] else hash_build(entry['base'])['version']
+            raise Fail('%s does not match the supported %s dump (sha256 %s). Re-dump the game, or check that the update %s is installed.'
+                       % (src, ver, got, ver))
     progress('verify', len(names), len(names), 'Game files match %s' % want['version'])
     return want
+
+
+def gather_exefs(want, exefs, out):
+    """The ExeFS Set up reads from then on: `exefs` itself when every file is there, else `out` with each file copied from where
+    verify() found it (a patch dump with the base build's modules beside it). Copied, never linked: the dump stays as it is."""
+    here = os.path.normcase(os.path.abspath(exefs))
+    if all(os.path.normcase(os.path.dirname(os.path.abspath(p))) == here for p in want['files'].values()):
+        return exefs
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    for n, src in want['files'].items():
+        shutil.copyfile(src, os.path.join(out, n))
+    return out
 
 
 def write_exefs(exefs, out):
@@ -2462,7 +2560,7 @@ def link(runner, objects, obj, game, env, variant):
     tmp = os.path.join(obj, 'ObeliskChamber.exe')
     # FEFW_CPU_NEEDS: what fefw_rt.dll checks the processor for before the game starts (fefw_rt_api.h)
     cmd = ([ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64+cx16', '-O1', '-fno-exceptions', '-fno-rtti', '-I', SDK,
-            '-DFEFW_CPU_NEEDS=' + CPU_VARIANTS[variant]['needs']] + (['-DFEFW_PGO_GEN'] if PGO['gen'] else []) +
+            '-DFEFW_CPU_NEEDS=' + CPU_VARIANTS[variant]['needs'], '-DFEFW_BUILD_' + MAIN_BUILD] + (['-DFEFW_PGO_GEN'] if PGO['gen'] else []) +
            [os.path.join(SDK, 'fefw_stub.cpp'), os.path.join(SDK, 'fefw.rc')] + extra + libs + ([PGO['gen']] if PGO['gen'] else []) +
            [os.path.join(SDK, 'fefw_rt.lib'), '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'])
     rc, tail = runner.run(cmd, env=env, cwd=SDK)
@@ -2475,9 +2573,51 @@ def link(runner, objects, obj, game, env, variant):
     return dst
 
 
+SHELVED = ['ObeliskChamber.exe', 'ObeliskChamber.sites', 'exefs']   # in <game>; with build/done.json, the finished build of one version
+
+
+def shelve_other(game, bid):
+    """Set up for another version than the finished build's: its ObeliskChamber.exe, exefs/, ObeliskChamber.sites and done.json move to
+    build/versions/<its build ID>/ (replacing an older shelved build of it), so building this version overwrites none of them and
+    switching back needs no new build (unshelve). Nothing happens when there is no finished build or it is this version's."""
+    done_p = os.path.join(game, 'build', 'done.json')
+    done = read_json(done_p)
+    if not isinstance(done, dict) or not done.get('main_build_id') or done['main_build_id'][:40].lower() == bid[:40].lower():
+        return
+    _, shelf = build_paths(game, done['main_build_id'])
+    shutil.rmtree(shelf, ignore_errors=True)
+    os.makedirs(shelf)
+    for n in SHELVED:
+        if os.path.exists(os.path.join(game, n)):
+            os.replace(os.path.join(game, n), os.path.join(shelf, n))
+    os.replace(done_p, os.path.join(shelf, 'done.json'))
+    e = hash_build(done['main_build_id'])
+    progress('verify', 0, 1, 'Note: the build for %s is kept in %s' % (e['version'] if e else done['main_build_id'], shelf))
+
+
+def unshelve(game, shelf, stamp):
+    """The shelved build of this version back in place when it was built from the same dump with the same tools (stamp) and its
+    ObeliskChamber.exe is the one it recorded. -> whether it was put back (nothing else to build then)."""
+    done = read_json(os.path.join(shelf, 'done.json'))
+    exe = os.path.join(shelf, 'ObeliskChamber.exe')
+    if not isinstance(done, dict) or any(done.get(k) != v for k, v in stamp.items()) or not os.path.isfile(exe):
+        return False
+    if sha256(exe) != done.get('exe_sha256'):
+        return False
+    if os.path.isdir(os.path.join(game, 'exefs')):
+        shutil.rmtree(os.path.join(game, 'exefs'))
+    for n in SHELVED:
+        if os.path.exists(os.path.join(shelf, n)):
+            replace_retry(os.path.join(shelf, n), os.path.join(game, n))
+    replace_retry(os.path.join(shelf, 'done.json'), os.path.join(game, 'build', 'done.json'))
+    shutil.rmtree(shelf, ignore_errors=True)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--exefs')
+    ap.add_argument('--base-exefs', help='the exefs of a dump of the base build, for a patch dump (the update\'s main and main.npdm only)')
     ap.add_argument('--game')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument('--keep', action='store_true', help='keep the generated sources and all build files')
@@ -2500,7 +2640,8 @@ def main():
             ap.error('--check needs --game')
         variant, why = pick_variant(a.cpu)
         try:
-            current, reason = check(os.path.abspath(a.game), variant) if variant else (False, why)
+            want_bid = nso_build_id(os.path.join(a.exefs, 'main')) if a.exefs else None
+            current, reason = check(os.path.abspath(a.game), variant, want_bid) if variant else (False, why)
         except OSError as e:                 # a tool file that cannot be read: Set up then runs and names it
             current, reason = False, 'cannot read the build tools: %s' % e
         print(json.dumps({'current': current, 'reason': reason}), flush=True)
@@ -2534,7 +2675,11 @@ def main():
         if variant == 'compat':
             progress('verify', 0, 1, 'Building the compatible version of the game (for processors without FMA3)')
         load_tune(game)
-        want = verify(a.exefs)
+        want = verify(a.exefs, a.base_exefs)
+        select_build(want['main_build_id'])
+        a.exefs = gather_exefs(want, a.exefs, os.path.join(build, 'dump_exefs'))
+        cache_dir, shelf = build_paths(game, want['main_build_id'])
+        shelve_other(game, want['main_build_id'])
         # the NSOs are written, patched and lifted in build/exefs and move to <game>/exefs only once ObeliskChamber.exe is linked: a
         # cancelled or failed build leaves the old ObeliskChamber.exe with the main it was built from (upstream 5cf14f7)
         plain = os.path.join(build, 'exefs')
@@ -2588,10 +2733,13 @@ def main():
                 progress('verify', 0, 1, 'Note: %s' % n)
                 patch_notes.append(n)
         sites = write_sites(os.path.join(plain, 'main'), mod_sites, build)
-        stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],
+        stamp = {'format': FORMAT, 'main_build_id': want['main_build_id'], 'sha256': want['sha256'],   # sha256: every module, borrowed ones too
                  'tools': tool_stamp(variant, exefs_patch_stamp(stamp_patches, stamp_left, stamp_rules, bss_patches(game),
                                                                 cross_file_jumps_on(game)),
                                      mod_sites_stamp(mod_sites))}
+        if unshelve(game, shelf, stamp):
+            progress('finish', 1, 1, 'ObeliskChamber.exe for %s is ready: the earlier build with these tools was kept' % want['version'])
+            return 0
         state_p = os.path.join(build, 'state.json')
         # another dump or another release (or no readable state): start over. Removing lift/ drops the modules' .lifted
         # markers too, so a changed lifter or main.sites lifts everything again, not only recompiles
@@ -2610,7 +2758,7 @@ def main():
         times['lift'] = round(time.time() - t, 1)
         t = time.time()
         # a profile-guided build's objects are not kept: the key does not cover the profile's contents
-        cache = os.path.join(obj if PGO['gen'] or PGO['use'] else build, 'objcache')
+        cache = os.path.join(obj, 'objcache') if PGO['gen'] or PGO['use'] else cache_dir
         objects = compile_all(runner, gen, cache, a.jobs, env, variant)
         times['compile'] = round(time.time() - t, 1)
         t = time.time()
@@ -2626,7 +2774,7 @@ def main():
         times['link'] = round(time.time() - t, 1)
         if not a.keep:
             progress('finish', 0, 1, 'Removing the build files')
-            for d in ('lift', 'obj', 'zig-cache'):
+            for d in ('lift', 'obj', 'zig-cache', 'dump_exefs'):
                 shutil.rmtree(os.path.join(build, d), ignore_errors=True)
         done = dict(stamp, exe_sha256=sha256(exe), seconds=times, finished=time.strftime('%Y-%m-%d %H:%M:%S'))
         write_json(os.path.join(build, 'done.json'), done)
