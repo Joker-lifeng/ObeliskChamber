@@ -776,6 +776,12 @@ int fefw_run(int argc, char** argv) {
     // the base game's RomFS, 221,339 a partial copy); services/fs.cpp names the cause in the crash report. 0 turns the check off.
     if (!nxrt::config_has("fs", "romfs_files")) nxrt::config_set("fs", "romfs_files", mb ? mb->romfs_files : "252686");
     if (mb) version_saves(*mb);
+    // GetDisplayVersion: the services read the title profile in nxrt::init(), before main's build ID is known, so it holds the default
+    // build's version. Another update's main gets its own (an ini or environment [title] display_version still wins); 131072 is unchanged.
+    if (mb && !nxrt::config_has("title", "display_version") && nxrt::services::profile().display_version != mb->version) {
+        nxrt::config_set("title", "display_version", mb->version);
+        nxrt::services::profile_reload();
+    }
     // [fs] romfs_patch is an update's files: left over in the ini, or set with another main, it would lay them over the wrong version
     if ((!mb || !mb->romfs_patch) && !nxrt::services::romfs_patch_dir().empty()) {
         NXLOG_W("boot", "[fs] romfs_patch = %s is not used: main is update %s, which has no update RomFS", nxrt::services::romfs_patch_dir().c_str(),
@@ -799,7 +805,7 @@ int fefw_run(int argc, char** argv) {
         NXLOG_I("boot", "native replacement switches set: %s", set.empty() ? "none (each at its default: runtime/docs/CONFIG.md)" : set.c_str());
     }
     NXLOG_I("boot", "power: %s", nxrt::cpu::power_line().c_str());
-    NXLOG_I("boot", "%s (update %s): exefs '%s', main '%s', romfs '%s'", nxrt::game::info().title, nxrt::game::info().version, exefs.c_str(),
+    NXLOG_I("boot", "%s (update %s): exefs '%s', main '%s', romfs '%s'", nxrt::game::info().title, mb ? mb->version : nxrt::game::info().version, exefs.c_str(),
             main_nso.c_str(), romfs.c_str());
     NXLOG_I("boot", "main build ID: %s (%s)%s%s", main_bid.empty() ? "(cannot be read)" : main_bid.c_str(), mb ? mb->version : "not a supported update",
             g_lifted_build.empty() ? "" : "; the game code is built for ", g_lifted_build.empty() ? "" : g_lifted_build.c_str());
