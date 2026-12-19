@@ -32,8 +32,8 @@ the game.
 ### Play your way
 - **Keyboard and mouse** through the game's own mouse controls (made for the Switch 2's mouse mode), with keys you can remap.
 - **Any controller**, with button prompts that match the one in your hands, and DualSense haptics (wired).
-- **5.1 surround** or stereo, and volume up to 200%. As an option, 3D sounds can come from their own direction on 5.1, 7.1 and
-  Atmos speakers.
+- **5.1 surround** or stereo, and volume up to 200%. As an option, 3D sounds can come from their own direction on 5.1 and Atmos
+  speakers.
 - Every language the game ships with, your DLC, and the game's photos saved to a folder.
 - **Update 1.2.0 or 131072:** set up either one, or both and switch between them. Each keeps its own saves and mods.
 

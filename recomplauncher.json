@@ -61,16 +61,16 @@
     ]
   },
   "saves": [
-    "{install}/save",
-    "{install}/save-131072"
+    "{install}/save-131072",
+    "{install}/save"
   ],
   "folders": {
     "saves": [
       {
-        "path": "{install}/save"
+        "path": "{install}/save-131072"
       },
       {
-        "path": "{install}/save-131072"
+        "path": "{install}/save"
       }
     ],
     "logs": [
@@ -81,6 +81,9 @@
     "mods": [
       {
         "path": "{install}/mods"
+      },
+      {
+        "path": "{install}/mods-131072"
       }
     ]
   },
