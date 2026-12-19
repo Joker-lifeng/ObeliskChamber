@@ -39,8 +39,13 @@ const EXE_GONE: &str = "ObeliskChamber.exe was built but is no longer there. An 
 struct Config {
     /// The repository checkout. Empty: found from the launcher's own location.
     repo_dir: String,
-    /// The dump folder the player picked (exefs/ and romfs/, or base/ and updates/).
+    /// The dump folder the player picked (exefs/ and romfs/, or base/, updates/ and patch/).
     dump_dir: String,
+    /// The base game files for a patch dump of an update (dump.rs): a dump of another supported version whose sdk, subsdk0-2, rtld and
+    /// romfs the update is laid over. Empty: looked for beside the dump and in the install's nup_dump.
+    base_dump_dir: String,
+    /// The version to set up when the dump folder holds more than one (main's build ID). Empty: the newest.
+    game_build: String,
     /// Where ObeliskChamber.ini, controls.ini, the log and the saves live. Empty: <repo>/work/play.
     game_dir: String,
     /// Build processes. 0: one fewer than the CPU threads.
@@ -159,15 +164,23 @@ fn need_repo(cfg: &Config) -> Result<PathBuf, String> {
 /// Setup's paths from the configuration, when the dump is usable.
 fn paths(cfg: &Config) -> Result<setup::Paths, String> {
     let repo = need_repo(cfg)?;
-    let report = dump::scan(&cfg.dump_dir, &builds_of(&repo));
+    let report = scan_dump(cfg, &cfg.dump_dir, &repo);
     let chosen = report.chosen.ok_or_else(|| {
         if cfg.dump_dir.trim().is_empty() { "Choose your game files first.".to_string() } else { format!("The game files at {} are not usable: {}", cfg.dump_dir, report.errors.join(" ")) }
     })?;
     let game_dir = game_dir_of(cfg, &repo);
+    // a patch dump: the update's main with the base's other modules, the base's romfs with the update's files over it
+    let (base_exefs, romfs, romfs_patch) = match &chosen.base {
+        Some(b) => (Some(PathBuf::from(&b.exefs)), PathBuf::from(&b.romfs), Some(PathBuf::from(&chosen.romfs))),
+        None => (None, PathBuf::from(&chosen.romfs), None),
+    };
     Ok(setup::Paths {
         repo,
         exefs: PathBuf::from(chosen.exefs),
-        romfs: PathBuf::from(chosen.romfs),
+        base_exefs,
+        romfs,
+        romfs_patch,
+        build: chosen.build.unwrap_or_default(),
         dlc: report.dlc_dir.map(PathBuf::from),
         game_dir,
         package: package_tools(),
@@ -177,16 +190,24 @@ fn paths(cfg: &Config) -> Result<setup::Paths, String> {
     })
 }
 
-/// The supported builds of main: the package's dump_hashes.json, else the checkout's recomp/games/fefw/config.py.
+/// The supported builds of main, oldest first: the package's dump_hashes.json, else the checkout's recomp/games/fefw/config.py.
 fn builds_of(repo: &Path) -> Vec<(String, String)> {
     if let Some(t) = package_tools() {
         let v: serde_json::Value = fs::read_to_string(t.join("build").join("dump_hashes.json")).ok().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
-        if let (Some(id), Some(ver)) = (v["main_build_id"].as_str(), v["version"].as_str()) {
-            return vec![(id.to_uppercase(), ver.to_string())];
-        }
-        return vec![];
+        return dump::hash_builds(&v);
     }
     dump::supported_builds(repo)
+}
+
+/// The dump at `path` as Setup uses it: the player's base game files and the install's nup_dump are where a patch dump's base is
+/// looked for, and the player's chosen version picks among the usable ones.
+fn scan_dump(cfg: &Config, path: &str, repo: &Path) -> dump::DumpReport {
+    let mut bases = Vec::new();
+    if !cfg.base_dump_dir.trim().is_empty() {
+        bases.push(PathBuf::from(cfg.base_dump_dir.trim()));
+    }
+    bases.extend(nup_dir(cfg).ok());
+    dump::scan(path, &builds_of(repo), &bases, &cfg.game_build)
 }
 
 fn jobs_of(cfg: &Config) -> usize {
@@ -363,15 +384,27 @@ async fn import_nup(app: AppHandle, state: State<'_, Arc<setup::Shared>>, path: 
     Ok(dump::fwd(&res))
 }
 
-#[tauri::command]
-fn validate_dump(app: AppHandle, path: String) -> Result<dump::DumpReport, String> {
-    Ok(dump::scan(&path, &builds_of(&need_repo(&load_config(&app))?)))
+/// The Setup page's base game files and version choice over the saved ones: None keeps the saved value.
+fn with_choice(mut cfg: Config, base: Option<String>, build: Option<String>) -> Config {
+    if let Some(b) = base {
+        cfg.base_dump_dir = b.trim().to_string();
+    }
+    if let Some(b) = build {
+        cfg.game_build = b.trim().to_uppercase();
+    }
+    cfg
 }
 
 #[tauri::command]
-fn save_dump(app: AppHandle, path: String) -> Result<dump::DumpReport, String> {
-    let mut cfg = load_config(&app);
-    let report = dump::scan(&path, &builds_of(&need_repo(&cfg)?));
+fn validate_dump(app: AppHandle, path: String, base: Option<String>, build: Option<String>) -> Result<dump::DumpReport, String> {
+    let cfg = with_choice(load_config(&app), base, build);
+    Ok(scan_dump(&cfg, &path, &need_repo(&cfg)?))
+}
+
+#[tauri::command]
+fn save_dump(app: AppHandle, path: String, base: Option<String>, build: Option<String>) -> Result<dump::DumpReport, String> {
+    let mut cfg = with_choice(load_config(&app), base, build);
+    let report = scan_dump(&cfg, &path, &need_repo(&cfg)?);
     if report.chosen.is_none() {
         return Err(report.errors.join(" "));
     }

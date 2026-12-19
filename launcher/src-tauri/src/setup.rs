@@ -58,7 +58,13 @@ pub struct Paths {
     /// the checkout; in the release package, the install folder
     pub repo: PathBuf,
     pub exefs: PathBuf,
+    /// a patch dump's base exefs (dump.rs): sdk, subsdk0-2 and rtld come from there; None for a complete dump
+    pub base_exefs: Option<PathBuf>,
+    /// the romfs: a patch dump's base romfs, with `romfs_patch` (the update's changed and added files) laid over it ([fs] romfs_patch)
     pub romfs: PathBuf,
+    pub romfs_patch: Option<PathBuf>,
+    /// main's build ID of the dump (upper-case hex); empty when unknown
+    pub build: String,
     /// the dump's dlc/ folder (add-on content the player dumped), when it holds any
     pub dlc: Option<PathBuf>,
     pub game_dir: PathBuf,
@@ -397,7 +403,7 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
 /// The last `fefw_build.py --check`: (done.json mtime and size, ObeliskChamber.exe mtime, the mods' exefs files, the game's
 /// ObeliskChamber.ini mtime: Set up reads `[mods] exefs_order` there) -> current. The tools do not change while the launcher runs and a
 /// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough.
-type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>);
+type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, String);
 /// (key, current, the check's reason: shown under the build step when it is not current)
 static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String)>> = Mutex::new(None);
 
@@ -411,7 +417,8 @@ fn package_build_ok(p: &Paths) -> bool {
     let Some(tools) = &p.package else { return false };
     let done = p.in_game(&["build", "done.json"]);
     let (Ok(dm), true) = (fs::metadata(&done), p.exe().is_file()) else { return false };
-    let key: CheckKey = (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])));
+    let key: CheckKey =
+        (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])), p.build.clone());
     if let Some((k, b, _)) = BUILD_CHECK.lock().unwrap().as_ref() {
         if *k == key {
             return *b;
@@ -419,6 +426,7 @@ fn package_build_ok(p: &Paths) -> bool {
     }
     let mut cmd = Command::new(p.python());
     cmd.arg("-I").arg(tools.join("build").join("fefw_build.py")).arg("--check").arg("--game").arg(&p.game_dir);
+    cmd.arg("--exefs").arg(&p.exefs);   // the dump's version: an ObeliskChamber.exe built for the other one is not current
     // the build for this processor (cpu.rs): an ObeliskChamber.exe built for the other one is not current, so Set up rebuilds it
     if let Some(v) = crate::cpu::build_variant() {
         cmd.args(["--cpu", v]);
@@ -1008,6 +1016,9 @@ fn run_package_steps(r: &Runner, p: &Paths, tools: &Path, jobs: usize) -> Result
     if !package_build_ok(p) {
         let mut c = Command::new(p.python());
         c.arg("-I").arg(tools.join("build").join("fefw_build.py")).arg("--exefs").arg(&p.exefs).arg("--game").arg(game);
+        if let Some(b) = &p.base_exefs {
+            c.arg("--base-exefs").arg(b);
+        }
         c.args(["--jobs", &jobs.to_string()]);
         let variant = crate::cpu::build_variant();
         if let Some(v) = variant {
@@ -1161,6 +1172,9 @@ fn run_steps(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> {
     if !exefs_ok(p) {
         let mut c = Command::new(&py);
         c.arg("-I").arg("tools/nso/prepare_exefs.py").arg("--exefs").arg(&p.exefs).arg("--out").arg(p.plain_exefs());
+        if let Some(b) = &p.base_exefs {
+            c.arg("--base-exefs").arg(b);
+        }
         if !r.run("exefs", "Reading the game code from your dump", c, repo)? {
             return Ok(false);
         }
@@ -1335,7 +1349,10 @@ mod tests {
         let p = Paths {
             repo: repo.clone(),
             exefs: root.join("dump"),
+            base_exefs: None,
             romfs: root.join("dump"),
+            romfs_patch: None,
+            build: String::new(),
             dlc: None,
             game_dir: game.clone(),
             package: None,
