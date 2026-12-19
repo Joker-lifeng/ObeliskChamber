@@ -4,7 +4,7 @@
 // Frame Rate, Audio, Accessibility ([fefw] options_accessibility_tab; the game's tab bar has room for four, narrow_tabs makes five fit).
 // No lifted-code site is needed: everything goes through the game's vtables.
 //
-// The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
+// The game's Options screen (main of update 131072, 1.2.0's in ObeliskChamber_build.h; names after the community decompilation's, addresses are 131072's):
 //   create                0x16a3f80(parent, 0, flag)  allocates the menu (0x440 bytes, class ProcConfigMenu, vtable 0x20ba658, 143 slots), sets its
 //                         three tabs (PageTab at +0x290: last index, index, previous) and the per-tab cursor vectors (+0x310, +0x328: one
 //                         int per tab), makes the process, then calls slot 128 (builds the rows) and slot 129 (shows the current tab's rows)
@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 #include "ObeliskChamber_presets.h"
 #include "extras/temporal.h"   // temporal_ffx_version_changed (FSR Version)
 #include "nxrt/abi.h"
@@ -63,22 +64,59 @@ namespace nxrt::games::ObeliskChamber {
 namespace {
 constexpr const char* kTag = "fefw.optmenu";
 // functions
-constexpr uint64_t kCreate = 0x16a3f80, kBuild = 0x16a4a00, kOnInit = 0x16a4620, kHelp = 0x16a4710, kMinus = 0x16a48e0, kKeyHelp = 0x16a5940;
-constexpr uint64_t kAllocate = 0x652310, kAddItem = 0x1714cc0, kVecAppend = 0x6e7500, kGetPart = 0x1592df0, kSetupText = 0x171aec0;
-constexpr uint64_t kReleaseWeak = 0x1a41fb0, kSetText = 0x1594ed0, kFindAlign = 0x1596b80, kAlignUpdate = 0x56b600, kArrow = 0x15d1600;
+const auto& kCreate = g_build.optmenu.kCreate;
+const auto& kBuild = g_build.optmenu.kBuild;
+const auto& kOnInit = g_build.optmenu.kOnInit;
+const auto& kHelp = g_build.optmenu.kHelp;
+const auto& kMinus = g_build.optmenu.kMinus;
+const auto& kKeyHelp = g_build.optmenu.kKeyHelp;
+const auto& kAllocate = g_build.optmenu.kAllocate;
+const auto& kAddItem = g_build.optmenu.kAddItem;
+const auto& kVecAppend = g_build.optmenu.kVecAppend;
+const auto& kGetPart = g_build.optmenu.kGetPart;
+const auto& kSetupText = g_build.optmenu.kSetupText;
+const auto& kReleaseWeak = g_build.optmenu.kReleaseWeak;
+const auto& kSetText = g_build.optmenu.kSetText;
+const auto& kFindAlign = g_build.optmenu.kFindAlign;
+const auto& kAlignUpdate = g_build.optmenu.kAlignUpdate;
+const auto& kArrow = g_build.optmenu.kArrow;
 // The value box's two arrows (panes L_ArrowL / L_ArrowR, with their key glyphs): 0x15a50f0(part, visible), as the game's own value-row
 // setup (0x15a45e0) hides them on a row whose value can't change.
-constexpr uint64_t kArrowsShow = 0x15a50f0;
+const auto& kArrowsShow = g_build.optmenu.kArrowsShow;
 bool g_arrows_ok = false;
-constexpr uint64_t kMapNotify = 0x82a660, kItemNext = 0x16a6a40, kItemPrev = 0x16a6b10, kItemValue = 0x16a6d50, kTabInvoke = 0x16a5d30;
+const auto& kMapNotify = g_build.optmenu.kMapNotify;
+const auto& kItemNext = g_build.optmenu.kItemNext;
+const auto& kItemPrev = g_build.optmenu.kItemPrev;
+const auto& kItemValue = g_build.optmenu.kItemValue;
+const auto& kTabInvoke = g_build.optmenu.kTabInvoke;
 // data
-constexpr uint64_t kHeapGot = 0x2169fa8, kVtMenu = 0x20ba658, kVtList = 0x20bb2a8, kVtTabFn = 0x20bac60, kMapInfo = 0x220d188, kUiCount = 0x2231f30;
-constexpr uint64_t kStrTxt = 0x1af52b4, kStrInfoTxt = 0x1b192d8, kStrInfo = 0x1b19081, kStrPageTab = 0x1b083e6, kStrResetMid = 0x1ac44bf;
+const auto& kHeapGot = g_build.optmenu.kHeapGot;
+const auto& kVtMenu = g_build.optmenu.kVtMenu;
+const auto& kVtList = g_build.optmenu.kVtList;
+const auto& kVtTabFn = g_build.optmenu.kVtTabFn;
+const auto& kMapInfo = g_build.optmenu.kMapInfo;
+const auto& kUiCount = g_build.optmenu.kUiCount;
+const auto& kStrTxt = g_build.optmenu.kStrTxt;
+const auto& kStrInfoTxt = g_build.optmenu.kStrInfoTxt;
+const auto& kStrInfo = g_build.optmenu.kStrInfo;
+const auto& kStrPageTab = g_build.optmenu.kStrPageTab;
+const auto& kStrResetMid = g_build.optmenu.kStrResetMid;
 // layouts
-constexpr int kMenuSlots = 143, kItemSlots = 71, kTabFnSlots = 9;
-constexpr int kMSlotLayer = 24, kMSlotOnInit = 84, kMSlotHelp = 88, kMSlotMinus = 114, kMSlotBuild = 128, kMSlotKeyHelp = 142;
+constexpr int kItemSlots = 71, kTabFnSlots = 9;
+const auto& kMenuSlots = g_build.menu.kMenuSlots;
+constexpr int kMSlotLayer = 24;
+const auto& kMSlotOnInit = g_build.menu.kMSlotOnInit;
+const auto& kMSlotHelp = g_build.menu.kMSlotHelp;
+const auto& kMSlotMinus = g_build.menu.kMSlotMinus;
+const auto& kMSlotBuild = g_build.menu.kMSlotBuild;
+const auto& kMSlotKeyHelp = g_build.menu.kMSlotKeyHelp;
 constexpr int kISlotText = 2, kISlotNext = 39, kISlotPrev = 40, kISlotRedraw = 55, kISlotReady = 58, kISlotValue = 70, kFSlotInvoke = 6;
-constexpr uint64_t kMenuCurrent = 0x150, kMenuTab = 0x290, kMenuCursorA = 0x310, kMenuCursorB = 0x328, kMenuLayout = 0x350, kMenuCount = 0x430;
+const auto& kMenuCurrent = g_build.menu.kMenuCurrent;
+const auto& kMenuTab = g_build.menu.kMenuTab;
+const auto& kMenuCursorA = g_build.menu.kMenuCursorA;
+const auto& kMenuCursorB = g_build.menu.kMenuCursorB;
+const auto& kMenuLayout = g_build.menu.kMenuLayout;
+const auto& kMenuCount = g_build.menu.kMenuCount;
 constexpr uint64_t kItemBytes = 0x90, kItemEntry = 0x58, kItemDecidable = 0x60, kItemBase = 0x78, kItemSetting = 0x8c;
 
 uint64_t g_base = 0;
@@ -86,17 +124,22 @@ bool g_on = true, g_ready = false, g_failed = false;
 // Two screens are made from the class: the options (g_mvt, g_ivt) and a pick list for the save slots (g_mvt2, g_ivt2: ObeliskChamber_saveslot.cpp).
 enum { kScreenNone, kScreenOptions, kScreenList };
 int g_pending = kScreenNone;         // our entry is inside the game's create call: the menu it builds is ours
-uint64_t g_mvt[2 + kMenuSlots] = {}, g_ivt[2 + kItemSlots] = {}, g_fvt[2 + kTabFnSlots] = {};
-uint64_t g_mvt2[2 + kMenuSlots] = {}, g_ivt2[2 + kItemSlots] = {};
+// kMenuSlotsMax (ObeliskChamber_build.h): kMenuSlots in the build with the most; the copies below use the first kMenuSlots
+uint64_t g_mvt[2 + kMenuSlotsMax] = {}, g_ivt[2 + kItemSlots] = {}, g_fvt[2 + kTabFnSlots] = {};
+uint64_t g_mvt2[2 + kMenuSlotsMax] = {}, g_ivt2[2 + kItemSlots] = {};
 OptList g_list;                      // the pick list being shown
 constexpr int kListMax = 2001;       // a save tab ("New" and the folders 000 to 999) and a load tab (the folders)
 constexpr int kListPages = 3;        // the tab bar's own count: no more cursor slots needed
-constexpr uint64_t kBaseNext = 0x874dc0, kBasePrev = 0x874dd0;   // BasicMenuItem's own slots 39 / 40: no value, no change
+const auto& kBaseNext = g_build.optmenu.kBaseNext;   // BasicMenuItem's own slots 39 / 40: no value, no change
+const auto& kBasePrev = g_build.optmenu.kBasePrev;
 constexpr int kISlotACall = 25, kISlotBCall = 26, kISlotUpdate = 18;
 // The game's reset prompt (slot 114, 0x16a48e0): 0x878e20(menu, &message id, &yes, &no, &empty) with std::function objects whose first
 // word is their vtable; "yes" (vtable 0x20bad10) holds the menu at +8 (not read any more), "no" (0x20bad90) holds nothing. Ours is the same prompt with a "yes"
 // of our own: a copy of that vtable whose invoke (slot 6) and the two clones (slots 2 and 3, which write the vtable) are thunks.
-constexpr uint64_t kPrompt = 0x878e20, kVtResetYes = 0x20bad10, kVtResetNo = 0x20bad90, kStrResetAsk = 0x1afac9e;
+const auto& kPrompt = g_build.optmenu.kPrompt;
+const auto& kVtResetYes = g_build.optmenu.kVtResetYes;
+const auto& kVtResetNo = g_build.optmenu.kVtResetNo;
+const auto& kStrResetAsk = g_build.optmenu.kStrResetAsk;
 constexpr int kFSlotCloneNew = 2, kFSlotCloneAt = 3;
 uint64_t g_yvt[2 + 9] = {};              // "yes" of the reset prompt (kTabFnSlots slots)
 uint64_t g_yes_new = 0, g_yes_at = 0;    // the game's own clones
@@ -688,7 +731,9 @@ bool links_rows(const Row* r) {
 uint64_t g_update_orig = 0;              // the game's slot 18 (also the pick list's, list_update)
 std::chrono::steady_clock::time_point g_rows_until, g_rows_gen_at;
 uint32_t g_rows_gen = 0, g_row_seen[kRowCount] = {};
-constexpr uint64_t kMenuItemsVec = 0xe8, kMenuTop = 0x228, kMenuLines = 0x248;
+const auto& kMenuItemsVec = g_build.menu.kMenuItems;
+const auto& kMenuTop = g_build.menu.kMenuTop;
+const auto& kMenuLines = g_build.menu.kMenuLines;
 constexpr uint64_t kItemMenu = 0x8, kISlotShownOff = 6 * 8;   // item: its menu; vtable slot 6: shown on the menu's current page
 // The page's shown rows and their positions k, worked out once per redraw generation; whether a row is on screen is checked against the
 // menu's first row on screen at the moment it would draw (a scroll inside a generation moves it).
@@ -835,8 +880,9 @@ int g_prompt_snap_n = 0;
 int g_guard_logs = 0;              // the guard's per-pick lines: the first 32 of a run
 std::atomic<int> g_prompt{kPromptNone};   // also read by the save code on the game's save thread (optmenu_prompt_up)
 int g_prompt_ignored = 0;
-constexpr uint64_t kReportWindow = 0x22a10c0, kReportClose = 0x1618dc0;
-constexpr uint64_t kReportStores[] = {0x16da9f4, 0x16daf54};
+const auto& kReportWindow = g_build.optmenu.kReportWindow;
+const auto& kReportClose = g_build.optmenu.kReportClose;
+const auto& kReportStores = g_build.optmenu.kReportStores;
 constexpr auto kWindowWait = std::chrono::seconds(5);      // then the window is closed by hand ...
 constexpr auto kWindowGiveUp = std::chrono::seconds(8);    // ... and past this the guard lifts whatever is left
 constexpr auto kWindowRefuse = std::chrono::seconds(10);   // A on a row is refused while a window is up, for at most this long
@@ -856,7 +902,8 @@ uint64_t g_list_menu = 0;        // the pick list's menu (build_ours)
 // 0x1713fb8). The game clears it in the menu's resume (process slot 9, 0x1715cc0), which runs when a process made under the menu ends.
 // The prompts over the list are made under the + menu's root instead, so the list was never resumed: after a prompt the cursor no longer
 // moved (seen on a PC). The list is resumed here once its prompt is gone.
-constexpr uint64_t kMenuState = 0x160, kMenuHandle = 0x17141e0;
+const auto& kMenuState = g_build.menu.kMenuState;
+const auto& kMenuHandle = g_build.optmenu.kMenuHandle;
 // The game's own resume is called (it also puts the picked row back to its plain look: with the state alone cleared the row stayed
 // highlighted, seen on a PC); the state is cleared here too in case the resume declined.
 constexpr int kMSlotResume = 9;
@@ -1117,7 +1164,7 @@ struct HelpHold { uint64_t menu; int32_t n; };
 std::vector<HelpHold> g_help_holds;
 std::vector<uint64_t> g_help_released;   // menus whose count we gave back ourselves
 uint64_t g_menu_close_orig = 0;          // the game's slot 94
-constexpr int kMSlotClose = 94;
+const auto& kMSlotClose = g_build.menu.kMSlotClose;
 bool help_fix_on() {
     static const bool on = config_get_bool("fefw", "help_unblock", true);
     return on && g_menu_close_orig;
@@ -1358,7 +1405,7 @@ void reset_all() {
 // the function at item + 0x80, and answers what it returns: the game's own returns 2 (decided: the prompt closes). On a PC the first
 // version reset at once, before the prompt was answered, and returned nothing in particular. So this only resets when it is called the
 // way that A handler calls it, and not within a moment of the prompt opening; anything else is logged and changes nothing.
-constexpr uint64_t kVtPromptChoice = 0x20b0530;
+const auto& kVtPromptChoice = g_build.optmenu.kVtPromptChoice;
 std::chrono::steady_clock::time_point g_reset_asked_at;
 void reset_yes(::Ctx* c) {
     const uint64_t self = c->x[0];
@@ -1397,7 +1444,7 @@ void reset_yes_clone_at(::Ctx* c) {
 // ours (kQuitMid, ObeliskChamber_msg.cpp); "yes" is the reset prompt's "yes" with our invoke and clones, "no" the reset prompt's "no" (it
 // does nothing: the dialog closes). The cursor call is found in the game's Return to Title ACall: the first direct call after the prompt
 // helper's, before its "mov w0, #12".
-constexpr uint64_t kVtExitTitle = 0x2129828;
+const auto& kVtExitTitle = g_build.optmenu.kVtExitTitle;
 constexpr int kExitACallSlot = 25;
 uint64_t g_qvt[2 + 9] = {};              // "yes" of the quit dialog
 uint64_t g_dialog_no_first = 0;          // the dialog's call that moves its cursor to No (0: not found, Yes stays first)
@@ -1605,7 +1652,7 @@ void optmenu_frame() {
     for (uint64_t f : {kCreate, kBuild, kKeyHelp, kAllocate, kAddItem, kVecAppend, kGetPart, kSetupText, kReleaseWeak, kSetText, kFindAlign, kAlignUpdate,
                        kArrow, kMapNotify})
         functions = functions && fn_lookup(g_base + f);
-    if (!vtables || !strings || !functions || !mem::is_mapped(g_base + kVtMenu - 16, sizeof g_mvt) || !mem::is_mapped(g_base + kVtList - 16, sizeof g_ivt) ||
+    if (!vtables || !strings || !functions || !mem::is_mapped(g_base + kVtMenu - 16, (2 + kMenuSlots) * 8) || !mem::is_mapped(g_base + kVtList - 16, sizeof g_ivt) ||
         !mem::is_mapped(g_base + kVtTabFn - 16, sizeof g_fvt)) {
         g_failed = true;
         NXLOG_W(kTag, "this build's Options screen is not the one this was written for (vtables %d, strings %d, functions %d): Recomp Options opens the F1 menu",
@@ -1614,7 +1661,7 @@ void optmenu_frame() {
     }
     g_arrows_ok = fn_lookup(g_base + kArrowsShow) != nullptr;
     if (!g_arrows_ok) NXLOG_W(kTag, "the value box's arrow switch is not where expected: pick lists keep their arrows");
-    std::memcpy(g_mvt, reinterpret_cast<const void*>(g_base + kVtMenu - 16), sizeof g_mvt);
+    std::memcpy(g_mvt, reinterpret_cast<const void*>(g_base + kVtMenu - 16), (2 + kMenuSlots) * 8);
     std::memcpy(g_ivt, reinterpret_cast<const void*>(g_base + kVtList - 16), sizeof g_ivt);
     std::memcpy(g_fvt, reinterpret_cast<const void*>(g_base + kVtTabFn - 16), sizeof g_fvt);
     for (int i = 0; i < kMenuSlots; ++i)
@@ -1691,6 +1738,8 @@ void optmenu_frame() {
     g_report_ok = fn_lookup(g_base + kReportClose) && mem::is_mapped(g_base + kReportWindow, 8);
     // Each site starts with the adrp of the global's page (the check read the ldr there before, one instruction early, so it always failed
     // and the list never waited for the window: the save prompt came back after a save, seen on a PC).
+    // the ldr and str reach the global through its offset in the page (0xc0 in 131072, 0xe50 in 1.2.0): imm12 = offset / 8
+    const uint32_t lo12 = static_cast<uint32_t>((kReportWindow & 0xfffull) / 8) << 10;
     for (uint64_t at : kReportStores) {
         uint32_t w[8] = {};
         bool store = false;
@@ -1699,8 +1748,8 @@ void optmenu_frame() {
         int64_t imm = static_cast<int64_t>((((w[0] >> 5) & 0x7ffffu) << 2) | ((w[0] >> 29) & 3u));
         if (imm & (int64_t{1} << 20)) imm -= int64_t{1} << 21;
         const bool page = adrp && static_cast<uint64_t>(static_cast<int64_t>(at & ~0xfffull) + imm * 0x1000) == (kReportWindow & ~0xfffull);
-        for (int i = 3; i < 8; ++i) store = store || (w[i] & 0xffffffe0u) == 0xf9006100u;   // str xN, [x8,#0xc0]
-        g_report_ok = g_report_ok && page && w[1] == 0xf9406109u && (w[2] & 0xff00001fu) == 0xb5000009u && store;   // ldr x9, [x8,#0xc0]; cbnz x9
+        for (int i = 3; i < 8; ++i) store = store || (w[i] & 0xffffffe0u) == (0xf9000100u | lo12);   // str xN, [x8, #page offset]
+        g_report_ok = g_report_ok && page && w[1] == (0xf9400109u | lo12) && (w[2] & 0xff00001fu) == 0xb5000009u && store;   // ldr x9, [x8, #page offset]; cbnz x9
     }
     if (!g_report_ok) NXLOG_W(kTag, "the game's report window is not where it was expected: the save list does not wait for it");
     g_ivt2[2 + kISlotNext] = hle_register("fefw.optmenu.list_next", list_next);

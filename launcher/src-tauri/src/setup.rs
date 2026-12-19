@@ -284,12 +284,22 @@ fn site_mod(where_: &str) -> &str {
     where_.split('/').next().unwrap_or(where_)
 }
 
+/// The build of main 131072, whose sites stand in before the dump is prepared (own_sites_file).
+const FIRST_BUILD: &str = "DB93B0125F4850601D61C3EDDE012F8EB2ECFE77";
+
+/// recomp/games/fefw/builds/<build>/main.sites: the hook sites of main for the prepared dump's build (the first 20 bytes of main's build
+/// ID name the folder, as in config.py BUILDS); 131072's before the dump is prepared.
+fn own_sites_file(p: &Paths) -> PathBuf {
+    let bid = main_header(p).map(|h| h.0[..40].to_string()).unwrap_or_else(|| FIRST_BUILD.to_string());
+    p.repo.join("recomp").join("games").join("fefw").join("builds").join(bid).join("main.sites")
+}
+
 /// Mods with a hook site that the lifted module libraries lack (work/build/fefw/main.sites). Empty when
 /// all mod sites are present in main.sites, or when a .sites file has an error (reported by mod_sites_problem).
-/// When main.sites does not exist yet (before the first lift), compares against the base recomp/games/fefw/main.sites.
+/// When main.sites does not exist yet (before the first lift), compares against the build's own main.sites (own_sites_file).
 pub fn mods_missing_lift_sites(p: &Paths) -> Vec<String> {
     let site_file = p.libs().join("main.sites");
-    let base_file = p.repo.join("recomp").join("games").join("fefw").join("main.sites");
+    let base_file = own_sites_file(p);
     let check_file = if site_file.is_file() { &site_file } else { &base_file };
     let Some((_, lifted)) = read_site_list(check_file) else { return vec![] };
     let lifted: std::collections::HashSet<(String, u64)> = lifted.into_iter().collect();
@@ -327,7 +337,7 @@ fn mod_sites_problem(p: &Paths) -> Option<String> {
 /// Checkout: the site list the lift uses, main.sites plus the mods' sites (written only when it changes, since the lift depends on
 /// the file). Without mod sites it is main.sites itself. A problem in a .sites file stops Set up with its message.
 fn lift_sites_file(p: &Paths) -> Result<PathBuf, String> {
-    let own_path = p.repo.join("recomp").join("games").join("fefw").join("main.sites");
+    let own_path = own_sites_file(p);
     let extra = mod_sites(p)?;
     if extra.is_empty() {
         return Ok(own_path);
@@ -1337,7 +1347,7 @@ mod tests {
         nso[0x40..0x54].copy_from_slice(&[0xDB, 0x93, 0xB0, 0x12, 0x5F, 0x48, 0x50, 0x60, 0x1D, 0x61, 0xC3, 0xED, 0xDE, 0x01, 0x2F, 0x8E, 0xB2, 0xEC, 0xFE, 0x77]);
         fs::create_dir_all(p.plain_exefs()).unwrap();
         fs::write(p.plain_exefs().join("main"), &nso).unwrap();
-        let own = repo.join("recomp").join("games").join("fefw").join("main.sites");
+        let own = repo.join("recomp").join("games").join("fefw").join("builds").join(FIRST_BUILD).join("main.sites");
         fs::create_dir_all(own.parent().unwrap()).unwrap();
         fs::write(&own, "# hook sites of main\ninline 0x71007bf1c0\nmidhook 0x710188bd30\n").unwrap();
         let ex = game.join("mods").join("Some_Mod").join("exefs");

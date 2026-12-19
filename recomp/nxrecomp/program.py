@@ -785,7 +785,7 @@ def make_env(spec):
     """Rebuild an Env in a worker from a picklable spec."""
     img = open_image(spec)
     from .config import load_game
-    cfg = load_game(spec.get('game'))
+    cfg = load_game(spec.get('game'), spec)
     env = Env(img, cfg)
     env.module_index = module_index_of(cfg, spec)
     if spec.get('patches'):
@@ -909,7 +909,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     from .config import load_game
     t0 = time.time()
     img = open_image(spec)
-    cfg = load_game(spec.get('game'))
+    cfg = load_game(spec.get('game'), spec)
     env = Env(img, cfg)
     env.module_index = module_index_of(cfg, spec)
     if spec.get('patches'):

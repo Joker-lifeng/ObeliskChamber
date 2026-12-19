@@ -23,6 +23,7 @@
 #include <cstring>
 
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 #include "nxrt/config.h"
 #include "nxrt/jc2_mouse.h"
 #include "nxrt/log.h"
@@ -34,7 +35,8 @@ namespace nxrt::games::ObeliskChamber {
 namespace {
 
 constexpr const char* kTag = "fefw";
-constexpr uint64_t kInputGot = 0x216a4b0;   // GOT slot: the address of the input object's pointer
+const auto& kInputGot = g_build.mouse.kInputGot;   // GOT slot: the address of the input object's pointer
+const auto& kMouseSystem = g_build.mouse.kMouseSystem;   // [ptr] the mouse system (the settings and the movement after calibration)
 constexpr uint64_t kMouseMgr = 0x2c8;
 
 uint64_t g_base = 0;
@@ -176,7 +178,7 @@ void mouse_frame() {
         uint64_t sys = 0, blocks = 0, start = 0, count = 0, blk = 0;
         float mv[4] = {};
         int32_t situation = -1;
-        if (rd(g_base + 0x22983a8, &sys) && sys && mem::is_mapped(sys + 0x200, 0x18)) {
+        if (rd(g_base + kMouseSystem, &sys) && sys && mem::is_mapped(sys + 0x200, 0x18)) {
             std::memcpy(mv, reinterpret_cast<const void*>(sys + 0x208), sizeof mv);
             if (rd(sys + 0xa0, &blocks) && rd(sys + 0xb8, &start) && rd(sys + 0xc0, &count) && count) {
                 const uint64_t i = start + count - 1;
