@@ -776,9 +776,10 @@ int fefw_run(int argc, char** argv) {
     // the base game's RomFS, 221,339 a partial copy); services/fs.cpp names the cause in the crash report. 0 turns the check off.
     if (!nxrt::config_has("fs", "romfs_files")) nxrt::config_set("fs", "romfs_files", mb ? mb->romfs_files : "252686");
     if (mb) version_saves(*mb);
-    // GetDisplayVersion: the services read the title profile in nxrt::init(), before main's build ID is known, so it holds the default
-    // build's version. Another update's main gets its own (an ini or environment [title] display_version still wins); 131072 is unchanged.
-    if (mb && !nxrt::config_has("title", "display_version") && nxrt::services::profile().display_version != mb->version) {
+    // GetDisplayVersion: the title profile's default version is the default build's (game::info().version, 131072). Another update's main
+    // gets its own (an ini or environment [title] display_version still wins); profile_reload() loads the profile with it, before any game
+    // service call reads it. 131072 is unchanged (nothing set, the profile still loads on first use).
+    if (mb && !nxrt::config_has("title", "display_version") && std::strcmp(mb->version, nxrt::game::info().version) != 0) {
         nxrt::config_set("title", "display_version", mb->version);
         nxrt::services::profile_reload();
     }
