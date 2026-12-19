@@ -974,12 +974,10 @@ fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(flipped(game_dir_of(&cfg, &need_repo(&cfg)?)))
 }
 
-/// `game_dir` after the folders of the layout before changed (saves::flip_folders), unless the game runs (it has them open).
+/// `game_dir` after the folders of the layout before changed (saves::flip_folders; not while the game runs: it has them open).
 fn flipped(game_dir: PathBuf) -> PathBuf {
-    if !saves::game_running_anywhere() {
-        for line in saves::flip_folders(&game_dir) {
-            eprintln!("{line}");
-        }
+    for line in saves::flip_folders(&game_dir) {
+        eprintln!("{line}");
     }
     game_dir
 }

@@ -645,72 +645,78 @@ constexpr int kBuildOk = 0, kBuildError = 1, kBuildStopped = 5;
 }
 
 // A save folder for each update of main: the newest (1.2.0) uses [fs] save_dir as it is; an older one uses it with its version after it
-// (save -> save-131072, %APPDATA%\...\save -> save-131072 beside it), so the two never write each other's files. The newest update's
-// folder holds the marker file game_version.txt. A folder without it is from the layout before (0.4.x and PR 414 test builds: the
-// folder itself held 131072's saves, 1.2.0 had save-1.2.0), changed once here (flip_layout; the launcher's saves.rs does the same
-// before it backs saves up). The first start of 1.2.0 whose folder is missing or empty copies the 131072 folder into it, every slot
-// (never moves it, and never copies back): the files are copied to <folder>.copying and renamed when all are there, so a copy cut short
-// starts over on the next start.
+// (save -> save-131072, %APPDATA%\...\save -> save-131072 beside it), so the two never write each other's files. The layout before
+// (0.4.x and PR 414 test builds: the folder itself held 131072's saves, 1.2.0 had save-1.2.0) is changed once here (flip_layout; the
+// launcher's layout.rs does the same, with the same rules, for the save, save-backups and mods folders), which then writes the marker
+// file <folder>.layout beside the folder. The first start of 1.2.0 whose folder is missing or empty copies the 131072 folder into it,
+// every slot (never moves it, and never copies back): the files are copied to <folder>.copying and renamed when all are there, so a
+// copy cut short starts over on the next start.
 std::filesystem::path utf8_path(const std::string& s) {
     return std::filesystem::path(std::u8string(s.begin(), s.end()));
 }
 
-constexpr const char* kLayoutMarker = "game_version.txt";   // in the newest update's folder (saves.rs LAYOUT_MARKER)
+constexpr const char* kLayoutMarker = ".layout";            // beside the folder: save.layout (layout.rs MARKER_SUFFIX)
 constexpr const char* kNewest = "1.2.0";
 constexpr const char* kOldSuffix = "-131072";
 constexpr const char* kTestSuffix = "-1.2.0";               // PR 414's name for 1.2.0's folder
 
-// A regular file below `d` other than the layout marker.
+// A regular file below `d`.
 bool has_save_files(const std::string& d) {
     namespace fsys = std::filesystem;
     std::error_code e;
     for (fsys::recursive_directory_iterator it(utf8_path(d), e), end; !e && it != end; it.increment(e))
-        if (it->is_regular_file(e) && !(it.depth() == 0 && it->path().filename() == kLayoutMarker)) return true;
+        if (it->is_regular_file(e)) return true;
     return false;
 }
 
-void write_layout_marker(const std::string& d) {
-    std::error_code ec;
-    std::filesystem::create_directories(utf8_path(d), ec);
-    if (FILE* f = _wfopen((utf8_path(d) / kLayoutMarker).wstring().c_str(), L"wb")) {
-        std::fprintf(f, "%s\n", kNewest);
-        std::fclose(f);
-    }
+// Removes `d` and the folders in it, but never a file: a folder that still holds one stays (std::filesystem::remove fails on it).
+void remove_empty_tree(const std::string& d) {
+    namespace fsys = std::filesystem;
+    std::error_code e;
+    std::vector<fsys::path> dirs;
+    for (fsys::recursive_directory_iterator it(utf8_path(d), e), end; !e && it != end; it.increment(e))
+        if (it->is_directory(e) && !it->is_symlink(e)) dirs.push_back(it->path());
+    std::sort(dirs.begin(), dirs.end(), [](const fsys::path& a, const fsys::path& b) { return a.native().size() > b.native().size(); });
+    for (const auto& x : dirs) fsys::remove(x, e);
+    fsys::remove(utf8_path(d), e);
 }
 
-// The folder layout before: `base` (no marker) held 131072's saves, `base`-1.2.0 1.2.0's. Moves them to `base`-131072 and `base`.
-// False when `base` is still a folder of the layout before (it and `base`-131072 both hold saves, or a move failed): nothing marks it.
+// The folder layout before: `base` held 131072's saves, `base`-1.2.0 1.2.0's. Moves `base` to `base`-131072 unless that exists already
+// (then `base` is the newest update's, from a change that stopped before its marker), and `base`-1.2.0 to `base` when that is free;
+// deletes nothing. True once the marker is there; false when a move failed (logged; no marker, so the next start tries again).
 bool flip_layout(const std::string& base) {
     namespace fsys = std::filesystem;
     std::error_code ec;
-    if (!fsys::is_directory(utf8_path(base), ec) || fsys::exists(utf8_path(base) / kLayoutMarker, ec)) return true;
-    const std::string old = base + kOldSuffix, test = base + kTestSuffix;
-    const bool test_there = fsys::is_directory(utf8_path(test), ec);
-    if (has_save_files(base)) {
-        if (fsys::exists(utf8_path(old), ec)) {
-            NXLOG_W("boot", "saves: %s has no %s and %s exists too: neither is moved (move the 131072 saves into %s by hand)", base.c_str(),
-                    kLayoutMarker, old.c_str(), old.c_str());
-            return false;
-        }
+    const std::string marker = base + kLayoutMarker, old = base + kOldSuffix, test = base + kTestSuffix;
+    if (fsys::exists(utf8_path(marker), ec)) return true;
+    if (fsys::exists(utf8_path(base), ec) && !fsys::exists(utf8_path(old), ec)) {
         fsys::rename(utf8_path(base), utf8_path(old), ec);
         if (ec) {
             NXLOG_E("boot", "saves: moving the update 131072 saves from %s to %s failed (%s)", base.c_str(), old.c_str(), ec.message().c_str());
             return false;
         }
         NXLOG_I("boot", "saves: the update 131072 saves moved from %s to %s (the newest update uses %s)", base.c_str(), old.c_str(), base.c_str());
-    } else if (test_there) {
-        fsys::remove_all(utf8_path(base), ec);   // empty (no files: has_save_files)
-        ec.clear();
     }
-    if (test_there) {
-        fsys::rename(utf8_path(test), utf8_path(base), ec);
-        if (ec) {
-            NXLOG_E("boot", "saves: moving the update 1.2.0 saves from %s to %s failed (%s)", test.c_str(), base.c_str(), ec.message().c_str());
-            return true;     // base is gone (moved to -131072): the newest update starts a folder of its own
+    if (fsys::is_directory(utf8_path(test), ec)) {
+        if (fsys::exists(utf8_path(base), ec)) {
+            NXLOG_W("boot", "saves: %s was left as it is: %s is the newest update's folder already", test.c_str(), base.c_str());
+        } else {
+            fsys::rename(utf8_path(test), utf8_path(base), ec);
+            if (ec) {
+                NXLOG_E("boot", "saves: moving the update 1.2.0 saves from %s to %s failed (%s)", test.c_str(), base.c_str(), ec.message().c_str());
+                return false;
+            }
+            NXLOG_I("boot", "saves: the update 1.2.0 saves moved from %s to %s", test.c_str(), base.c_str());
         }
-        NXLOG_I("boot", "saves: the update 1.2.0 saves moved from %s to %s", test.c_str(), base.c_str());
     }
-    write_layout_marker(base);
+    fsys::create_directories(utf8_path(marker).parent_path(), ec);
+    const std::string name = utf8_path(base).filename().string();
+    if (FILE* f = _wfopen(utf8_path(marker).wstring().c_str(), L"wb")) {
+        std::fprintf(f, "%s = update %s, %s%s = update 131072\n", name.c_str(), kNewest, name.c_str(), kOldSuffix);
+        std::fclose(f);
+    } else {
+        NXLOG_W("boot", "saves: could not write %s (the folders are checked again at the next start)", marker.c_str());
+    }
     return true;
 }
 
@@ -723,23 +729,26 @@ void version_saves(const MainBuild& b) {
                 b.version, base.c_str());
         return;
     }
-    const bool flipped = flip_layout(base);
-    const std::string mine = base + b.save_suffix;
-    if (*b.save_suffix) {
+    const auto use = [](const std::string& dir) {
         // the environment wins over the ini (diag/config.cpp lookup): with NXRT_FS_SAVE_DIR set, that is what has to change
-        if (const char* e = std::getenv("NXRT_FS_SAVE_DIR"); e && *e) _putenv_s("NXRT_FS_SAVE_DIR", mine.c_str());
-        else nxrt::config_set("fs", "save_dir", mine.c_str());
+        if (const char* e = std::getenv("NXRT_FS_SAVE_DIR"); e && *e) _putenv_s("NXRT_FS_SAVE_DIR", dir.c_str());
+        else nxrt::config_set("fs", "save_dir", dir.c_str());
+    };
+    std::error_code ec;
+    const bool flipped = flip_layout(base);
+    const std::string mine = base + b.save_suffix, old = base + kOldSuffix, test = base + kTestSuffix;
+    if (*b.save_suffix) {
+        use(mine);
         NXLOG_I("boot", "update %s: save data in %s (its own folder)", b.version, mine.c_str());
         return;
     }
-    std::error_code ec;
-    const std::string old = base + kOldSuffix;
-    if (!flipped) {   // still the layout before (logged): used as it is, and left unmarked so that a later start can still change it
-        NXLOG_W("boot", "update %s: save data in %s, a folder of the layout before (see above)", b.version, mine.c_str());
+    if (!flipped) {   // a move failed (logged): this start uses the folder of the layout before that holds 1.2.0's saves, copies nothing
+        const std::string dir = fsys::is_directory(utf8_path(test), ec) ? test : mine;
+        if (dir != mine) use(dir);
+        NXLOG_W("boot", "update %s: save data in %s this time (the folders were not changed, see above)", b.version, dir.c_str());
         return;
     }
     if (has_save_files(mine) || !has_save_files(old)) {
-        write_layout_marker(mine);
         NXLOG_I("boot", "update %s: save data in %s%s", b.version, mine.c_str(), has_save_files(mine) ? "" : " (new; no update 131072 saves to copy)");
         return;
     }
@@ -748,20 +757,17 @@ void version_saves(const MainBuild& b) {
     ec.clear();
     fsys::copy(utf8_path(old), tmp, fsys::copy_options::recursive, ec);
     if (!ec) {
-        fsys::remove_all(utf8_path(mine), ec);   // empty but for the marker (has_save_files above)
-        ec.clear();
+        remove_empty_tree(mine);   // no files in it (has_save_files above); one that still holds a file makes the rename fail
         fsys::rename(tmp, utf8_path(mine), ec);
     }
     if (ec) {
-        NXLOG_E("boot", "update %s: copying the update 131072 saves from %s to %s failed (%s): this start uses an empty save folder", b.version,
-                old.c_str(), mine.c_str(), ec.message().c_str());
+        NXLOG_E("boot", "update %s: copying the update 131072 saves from %s to %s failed (%s): this start uses %s as it is", b.version,
+                old.c_str(), mine.c_str(), ec.message().c_str(), mine.c_str());
         fsys::remove_all(tmp, ec);
-        write_layout_marker(mine);
         return;
     }
     size_t n = 0;
     for (fsys::recursive_directory_iterator it(utf8_path(mine), ec), end; !ec && it != end; it.increment(ec)) n += it->is_regular_file(ec) ? 1 : 0;
-    write_layout_marker(mine);
     NXLOG_I("boot", "update %s: first start, the update 131072 saves were copied from %s to %s (%zu files; the 131072 folder is unchanged "
             "and nothing is copied back)", b.version, old.c_str(), mine.c_str(), n);
 }

@@ -511,14 +511,14 @@ class Combine(unittest.TestCase):
         _, save = sandbox.make(cfg, os.path.join(d, 'case'))    # 131072: the test saves in save-131072, the game is given save
         self.assertTrue(os.path.isfile(os.path.join(save + '-131072', 'account', 'a.meta')))
         self.assertFalse(os.path.exists(save))
-        h[0x40] = 0                                             # the newest update (or unknown): save itself, marked
+        self.assertTrue(os.path.isfile(save + sandbox.LAYOUT_MARKER))  # marked: the game moves nothing
+        h[0x40] = 0                                             # the newest update (or unknown): save itself
         with open(os.path.join(run, 'exefs', 'main'), 'wb') as f:
             f.write(h)
         _, save = sandbox.make(cfg, os.path.join(d, 'case'))
         self.assertTrue(os.path.isfile(os.path.join(save, 'account', 'a.meta')))
-        self.assertTrue(os.path.isfile(os.path.join(save, sandbox.LAYOUT_MARKER)))
         self.assertFalse(os.path.exists(save + '-131072'))
-        self.assertEqual(list(sandbox.snapshot(save)), ['account/a.meta'])   # the marker is not a save
+        self.assertEqual(list(sandbox.snapshot(save)), ['account/a.meta'])
         shutil.rmtree(d)
 
     def test_too_few_runs(self):

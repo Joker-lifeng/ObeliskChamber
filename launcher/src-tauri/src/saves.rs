@@ -173,6 +173,12 @@ pub fn flip_folders(game_dir: &Path) -> Vec<String> {
     if let Some(s) = save_base(game_dir) {
         bases.insert(0, s);
     }
+    if bases.iter().all(|b| crate::layout::is_flipped(b)) {
+        return Vec::new(); // the usual case: no process list
+    }
+    if game_running_anywhere() {
+        return vec!["The save and mods folders change to the new layout at the next start without the game running.".into()];
+    }
     crate::layout::flip_all(&bases)
 }
 
@@ -386,10 +392,6 @@ fn replace_root(root: &Path, from: &Path) -> Result<(), String> {
         return Err(format!("Could not put the saves in place: {e}"));
     }
     if had {
-        // the newest update's folder keeps its marker (layout.rs), or the next start would take it for the layout before
-        if old.join(crate::layout::MARKER).is_file() {
-            crate::layout::mark(root)?;
-        }
         let _ = fs::remove_dir_all(&old);
     }
     Ok(())

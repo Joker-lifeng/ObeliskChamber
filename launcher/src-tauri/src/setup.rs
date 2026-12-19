@@ -600,10 +600,16 @@ fn intel_shaders(p: &Paths) -> bool {
 // record per main build under "versions", with that version's results.tsv as spirv/results-<build>.tsv. The .spv files are named by
 // their code's hash and the translator never deletes one another dump needs (only all of them, when it starts over), so a switch back
 // to a version translated before with this translator only puts its results.tsv back (use_version_shaders): no extraction, no
-// translation. A record from another translator build (the harness file changed: a new release) does not count.
+// translation. A version's record counts only while spirv/journal.tsv starts with the line it was made under: the harness starts
+// over (deletes every .spv) exactly when that line changes (another translator build or other options; tools/shaders/harness/Batch.cs).
 
 fn shader_key(p: &Paths) -> String {
     if p.build.is_empty() { "unknown".into() } else { p.build[..p.build.len().min(40)].to_ascii_uppercase() }
+}
+
+/// The first line of the harness's journal (its translator build and options), "" without one.
+fn journal_head(p: &Paths) -> String {
+    fs::read_to_string(p.spirv().join("journal.tsv")).ok().and_then(|t| t.lines().next().map(str::to_string)).unwrap_or_default()
 }
 
 fn read_shader_stamp(p: &Paths) -> serde_json::Value {
@@ -614,18 +620,18 @@ fn read_shader_stamp(p: &Paths) -> serde_json::Value {
 fn shader_record(p: &Paths, crashed: usize) -> serde_json::Value {
     serde_json::json!({ "complete": true, "translator_version": SHADER_TRANSLATOR_VERSION, "romfs": crate::dump::fwd(&p.romfs),
                         "romfs_patch": p.romfs_patch.as_deref().map(crate::dump::fwd), "crashed": crashed, "intel_shaders": intel_shaders(p),
-                        "harness": file_stamp(&p.harness()) })
+                        "journal": journal_head(p) })
 }
 
-/// A record made from this dump with this translator. `same_harness`: also by this very harness file (a version's record that is
-/// not the active one: the translator may have started over since).
-fn record_ok(v: &serde_json::Value, p: &Paths, same_harness: bool) -> bool {
+/// A record made from this dump with this translator. `same_journal`: also under the journal that is there now (a version's record
+/// that is not the active one: the translator may have started over since).
+fn record_ok(v: &serde_json::Value, p: &Paths, same_journal: bool) -> bool {
     v["complete"].as_bool() == Some(true)
         && v["translator_version"].as_u64() == Some(SHADER_TRANSLATOR_VERSION as u64)
         && v["romfs"].as_str() == Some(crate::dump::fwd(&p.romfs).as_str())
         && v["romfs_patch"].as_str() == p.romfs_patch.as_deref().map(crate::dump::fwd).as_deref()
         && v["intel_shaders"].as_bool().unwrap_or(false) == intel_shaders(p)
-        && (!same_harness || v["harness"].as_str() == Some(file_stamp(&p.harness()).as_str()))
+        && (!same_journal || v["journal"].as_str().is_some_and(|j| !j.is_empty() && j == journal_head(p)))
 }
 
 fn version_results(p: &Paths) -> PathBuf {
@@ -647,7 +653,10 @@ fn shaders_ok(p: &Paths) -> bool {
 fn use_version_shaders(r: &Runner, p: &Paths) -> Result<(), String> {
     let mut v = read_shader_stamp(p);
     let key = shader_key(p);
-    if v["build"].as_str().map_or(true, |b| b == key) || !record_ok(&v["versions"][&key], p, true) {
+    // the active shaders are this version's already (a stamp from before the per-version records has no build); a stamp left by a
+    // translation that stopped (complete false) is not, whatever results.tsv holds
+    let active = v["build"].as_str().map_or(true, |b| b == key) && record_ok(&v, p, false);
+    if active || !record_ok(&v["versions"][&key], p, true) {
         return Ok(());
     }
     let saved = version_results(p);
@@ -1159,12 +1168,10 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
     };
     versions.remove(&key);
     // a record from other translator options or another translator build: the harness starts over for this run (journal.tsv header)
-    // and deletes every .spv, so that version is translated again too when it is set up next
-    let (harness, intel_now) = (file_stamp(&p.harness()), intel_shaders(p));
+    // and deletes every .spv, so that version is translated again too when it is set up next (record_ok compares the journal line)
+    let intel_now = intel_shaders(p);
     versions.retain(|_, r| {
-        r["translator_version"].as_u64() == Some(SHADER_TRANSLATOR_VERSION as u64)
-            && r["intel_shaders"].as_bool().unwrap_or(false) == intel_now
-            && r["harness"].as_str() == Some(harness.as_str())
+        r["translator_version"].as_u64() == Some(SHADER_TRANSLATOR_VERSION as u64) && r["intel_shaders"].as_bool().unwrap_or(false) == intel_now
     });
     let _ = fs::remove_file(version_results(p));
     st = serde_json::json!({ "complete": false, "versions": versions.clone() });
@@ -1451,6 +1458,7 @@ mod tests {
         let new = mk("BDE67CF40E0FE77113188F3AA9D01DD545C6B536", Some(root.join("patch_romfs")));
         fs::create_dir_all(old.spirv()).unwrap();
         fs::create_dir_all(old.shader_stamp().parent().unwrap()).unwrap();
+        fs::write(old.spirv().join("journal.tsv"), "# spirv_harness journal\t1\tabc\t--no-val\n").unwrap();
         // as translate_shaders leaves it: the version's results kept beside results.tsv, its record active and under "versions"
         let finish = |p: &Paths, results: &str| {
             fs::write(p.spirv().join("results.tsv"), results).unwrap();
@@ -1477,9 +1485,17 @@ mod tests {
         assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), "old\n");
         assert_eq!(read_shader_stamp(&old)["build"].as_str(), Some(FIRST_BUILD));
         assert!(shaders_ok(&old) && shaders_ok(&new));
-        // another translator build (a new release's harness): the version that is not active is translated again
-        fs::create_dir_all(old.harness().parent().unwrap()).unwrap();
-        fs::write(old.harness(), "new translator").unwrap();
+        // a translation of the other version that stopped: the stamp says not complete, results.tsv may be anything
+        let mut v = read_shader_stamp(&old);
+        let versions = v["versions"].take();
+        fs::write(old.shader_stamp(), serde_json::json!({ "complete": false, "versions": versions }).to_string()).unwrap();
+        fs::write(old.spirv().join("results.tsv"), "other\n").unwrap();
+        use_version_shaders(&r, &old).unwrap();
+        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), "old\n");
+        assert!(shaders_ok(&old));
+        // the harness started over (another translator build or other options: a new journal line): the version that is not active
+        // is translated again
+        fs::write(old.spirv().join("journal.tsv"), "# spirv_harness journal\t1\tdef\t--no-val\n").unwrap();
         assert!(shaders_ok(&old));
         assert!(!shaders_ok(&new));
         let _ = fs::remove_dir_all(&root);

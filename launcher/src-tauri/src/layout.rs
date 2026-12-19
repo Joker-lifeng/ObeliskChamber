@@ -1,18 +1,21 @@
 //! Each supported update of the game keeps its own saves, save backups and mods: the newest update (1.2.0) uses the plain folders
 //! (`save`, `save-backups`, `mods`), an older one the folder with its version after it (`save-131072`, `save-backups-131072`,
-//! `mods-131072`). The newest update's folder holds the marker file `game_version.txt`.
+//! `mods-131072`).
 //!
 //! The layout before (releases up to 0.4.x, and the PR 414 test builds) was the other way round: the plain folder held 131072's
-//! files and 1.2.0 had `-1.2.0` folders. A plain folder without the marker is from that layout, and `flip` changes it once: it
-//! becomes the `-131072` folder and the `-1.2.0` folder (if any) becomes the plain one. The game does the same for its save folder
-//! at start (game-build/fefw/src/fefw_main.cpp flip_layout), for players who start ObeliskChamber.exe without this launcher;
-//! Set up reads the version's mods folder (game-build/release/fefw_build.py mods_dir).
+//! files and 1.2.0 had `-1.2.0` folders. `flip` changes it once per folder and then writes the marker file `<folder>.layout` beside
+//! the folder (not in it, so that restoring, importing or deleting the folder keeps it and backups don't count it). Without the
+//! marker: the plain folder, if any, becomes the `-131072` folder unless that one exists already (then the plain folder is taken to
+//! be the newest update's from a flip that stopped before its marker), and the `-1.2.0` folder, if any, becomes the plain one when
+//! that is free. Nothing is deleted; a step that fails leaves the marker unwritten, so that the next start tries again. The game
+//! does the same for its save folder at start (game-build/fefw/src/fefw_main.cpp flip_layout), for players who start
+//! ObeliskChamber.exe without this launcher; Set up reads the version's mods folder (game-build/release/fefw_build.py mods_dir).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// In the newest update's folders (fefw_main.cpp kLayoutMarker).
-pub const MARKER: &str = "game_version.txt";
+/// Beside each flipped folder: `<folder>.layout` (fefw_main.cpp kLayoutMarker).
+pub const MARKER_SUFFIX: &str = ".layout";
 const NEWEST: &str = "1.2.0";
 const OLD_SUFFIX: &str = "-131072";
 /// PR 414's name for 1.2.0's folders.
@@ -45,57 +48,45 @@ fn sibling(base: &Path, suffix: &str) -> Option<PathBuf> {
     base.file_name().map(|n| base.with_file_name(format!("{}{suffix}", n.to_string_lossy())))
 }
 
-/// A regular file below `d` other than the marker at its top.
-fn has_files(d: &Path) -> bool {
-    let mut stack = vec![(d.to_path_buf(), true)];
-    while let Some((dir, top)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                stack.push((e.path(), false));
-            } else if ft.is_file() && !(top && e.file_name() == MARKER) {
-                return true;
-            }
-        }
-    }
-    false
+/// The marker of `base` (None for a path without a last component, such as a drive root).
+pub fn marker(base: &Path) -> Option<PathBuf> {
+    sibling(base, MARKER_SUFFIX)
 }
 
-/// Writes the marker into `d` (made when missing).
-pub fn mark(d: &Path) -> Result<(), String> {
-    fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    let m = d.join(MARKER);
-    if m.is_file() {
-        return Ok(());
-    }
-    fs::write(&m, format!("{NEWEST}\n")).map_err(|e| format!("{}: {e}", m.display()))
+/// Whether `base` was flipped already (or needs no flip: no last component).
+pub fn is_flipped(base: &Path) -> bool {
+    marker(base).map_or(true, |m| m.exists())
 }
 
 /// Changes the folder `base` of the layout before (see the module comment) once. Ok(Some(note)) when it moved something, Ok(None)
-/// when there was nothing to do; a folder whose `-131072` sibling already exists is left as it is (an error, nothing moved).
+/// when there was nothing to move; Err when a move failed (nothing marked, the next call tries again).
 pub fn flip(base: &Path) -> Result<Option<String>, String> {
-    if !base.is_dir() || base.join(MARKER).exists() {
+    let (Some(m), Some(old), Some(test)) = (marker(base), sibling(base, OLD_SUFFIX), sibling(base, TEST_SUFFIX)) else {
+        return Ok(None);
+    };
+    if m.exists() {
         return Ok(None);
     }
-    let (Some(old), Some(test)) = (sibling(base, OLD_SUFFIX), sibling(base, TEST_SUFFIX)) else { return Ok(None) };
-    let test_there = test.is_dir();
     let mut notes = Vec::new();
-    if has_files(base) {
-        if old.exists() {
-            return Err(format!("{} has no {MARKER} and {} exists too: neither was moved. Move update 131072's files into {} by hand.",
-                               base.display(), old.display(), old.display()));
-        }
+    if base.exists() && !old.exists() {
         fs::rename(base, &old).map_err(|e| format!("Moving {} to {} failed: {e}", base.display(), old.display()))?;
         notes.push(format!("{} -> {} (update 131072)", base.display(), old.display()));
-    } else if test_there {
-        let _ = fs::remove_dir_all(base); // empty but for folders: nothing to keep
     }
-    if test_there {
-        fs::rename(&test, base).map_err(|e| format!("Moving {} to {} failed: {e}", test.display(), base.display()))?;
-        notes.push(format!("{} -> {} (update 1.2.0)", test.display(), base.display()));
+    if test.is_dir() {
+        if base.exists() {
+            notes.push(format!("{} was left as it is: {} is update 1.2.0's folder already", test.display(), base.display()));
+        } else {
+            fs::rename(&test, base).map_err(|e| format!("Moving {} to {} failed: {e}", test.display(), base.display()))?;
+            notes.push(format!("{} -> {} (update 1.2.0)", test.display(), base.display()));
+        }
     }
-    mark(base)?;
+    if let Some(parent) = m.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    fs::write(&m, format!("{} = update {NEWEST}, {}{OLD_SUFFIX} = update 131072\n",
+                          base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                          base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+        .map_err(|e| format!("{}: {e}", m.display()))?;
     Ok(if notes.is_empty() { None } else { Some(notes.join("; ")) })
 }
 
@@ -106,7 +97,7 @@ pub fn flip_all(bases: &[PathBuf]) -> Vec<String> {
         match flip(b) {
             Ok(Some(n)) => out.push(format!("Moved {n}.")),
             Ok(None) => {}
-            Err(e) => out.push(e),
+            Err(e) => out.push(format!("{e} (tried again at the next start)")),
         }
     }
     out
@@ -126,6 +117,9 @@ mod tests {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
     }
+    fn read(p: PathBuf) -> String {
+        fs::read_to_string(p).unwrap()
+    }
 
     #[test]
     fn suffix_by_build() {
@@ -135,6 +129,7 @@ mod tests {
         assert_eq!(suffix_of(""), "");
         assert_eq!(with_suffix(Path::new("a/save"), "-131072"), PathBuf::from("a/save-131072"));
         assert_eq!(with_suffix(Path::new("a/save"), ""), PathBuf::from("a/save"));
+        assert_eq!(marker(Path::new("a/save")), Some(PathBuf::from("a/save.layout")));
     }
 
     #[test]
@@ -143,10 +138,10 @@ mod tests {
         put(&d.join("save/account/a.meta"), "131072");
         put(&d.join("save-1.2.0/account/a.meta"), "1.2.0");
         assert!(flip(&d.join("save")).unwrap().is_some());
-        assert_eq!(fs::read_to_string(d.join("save-131072/account/a.meta")).unwrap(), "131072");
-        assert_eq!(fs::read_to_string(d.join("save/account/a.meta")).unwrap(), "1.2.0");
-        assert!(d.join("save").join(MARKER).is_file());
-        assert!(!d.join("save-1.2.0").exists());
+        assert_eq!(read(d.join("save-131072/account/a.meta")), "131072");
+        assert_eq!(read(d.join("save/account/a.meta")), "1.2.0");
+        assert!(is_flipped(&d.join("save")));
+        assert!(!d.join("save/save.layout").exists() && !d.join("save-1.2.0").exists());
         assert_eq!(flip(&d.join("save")).unwrap(), None); // once only
         let _ = fs::remove_dir_all(&d);
     }
@@ -157,47 +152,63 @@ mod tests {
         put(&d.join("mods/a/romfs/x"), "m");
         assert!(flip(&d.join("mods")).unwrap().is_some());
         assert!(d.join("mods-131072/a/romfs/x").is_file());
-        assert!(d.join("mods").join(MARKER).is_file()); // the newest update's folder, empty for now
-        assert!(!has_files(&d.join("mods")));
+        assert!(!d.join("mods").exists());
+        // a folder made after the flip (Play makes mods, the first backup save-backups) stays the newest update's
+        put(&d.join("mods/b/romfs/y"), "n");
+        assert_eq!(flip(&d.join("mods")).unwrap(), None);
+        assert!(d.join("mods/b/romfs/y").is_file());
         let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn empty_folder_is_claimed() {
-        let d = tmp("empty");
-        fs::create_dir_all(d.join("save")).unwrap();
-        assert_eq!(flip(&d.join("save")).unwrap(), None);
-        assert!(d.join("save").join(MARKER).is_file());
-        assert!(!d.join("save-131072").exists());
-        // an empty plain folder with a 1.2.0 test folder: the test folder becomes the plain one
-        let e = tmp("empty_test");
-        fs::create_dir_all(e.join("save")).unwrap();
-        put(&e.join("save-1.2.0/account/a.meta"), "1.2.0");
+    fn fresh_install_is_marked_without_moving() {
+        let d = tmp("fresh");
+        assert_eq!(flip(&d.join("save-backups")).unwrap(), None);
+        assert!(is_flipped(&d.join("save-backups")));
+        assert!(!d.join("save-backups").exists() && !d.join("save-backups-131072").exists());
+        // the save folder in a parent that does not exist yet
+        assert_eq!(flip(&d.join("x/save")).unwrap(), None);
+        assert!(is_flipped(&d.join("x/save")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn test_folder_alone_becomes_the_plain_one() {
+        // a PR 414 tester who only ran 1.2.0, or a flip whose second move failed earlier
+        let d = tmp("testonly");
+        put(&d.join("save-backups-1.2.0/b/a.meta"), "1.2.0");
+        assert!(flip(&d.join("save-backups")).unwrap().is_some());
+        assert_eq!(read(d.join("save-backups/b/a.meta")), "1.2.0");
+        assert!(!d.join("save-backups-131072").exists());
+        let e = tmp("second");
+        put(&e.join("save-131072/a.meta"), "131072");
+        put(&e.join("save-1.2.0/a.meta"), "1.2.0");
         assert!(flip(&e.join("save")).unwrap().is_some());
-        assert_eq!(fs::read_to_string(e.join("save/account/a.meta")).unwrap(), "1.2.0");
+        assert_eq!(read(e.join("save/a.meta")), "1.2.0");
+        assert_eq!(read(e.join("save-131072/a.meta")), "131072");
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&e);
     }
 
     #[test]
-    fn both_old_and_new_names_are_left_alone() {
-        let d = tmp("clash");
-        put(&d.join("save/account/a.meta"), "x");
-        put(&d.join("save-131072/account/a.meta"), "y");
-        assert!(flip(&d.join("save")).is_err());
-        assert_eq!(fs::read_to_string(d.join("save/account/a.meta")).unwrap(), "x");
-        assert!(!d.join("save").join(MARKER).exists());
+    fn nothing_is_deleted_or_overwritten() {
+        // an empty plain folder moves like a full one (no delete); a plain folder next to an existing -131072 one stays the plain one
+        let d = tmp("empty");
+        fs::create_dir_all(d.join("save")).unwrap();
+        put(&d.join("save-1.2.0/a.meta"), "1.2.0");
+        assert!(flip(&d.join("save")).unwrap().is_some());
+        assert!(d.join("save-131072").is_dir());
+        assert_eq!(read(d.join("save/a.meta")), "1.2.0");
+        let e = tmp("stopped");
+        put(&e.join("save/a.meta"), "x");
+        put(&e.join("save-131072/a.meta"), "y");
+        put(&e.join("save-1.2.0/a.meta"), "z");
+        assert!(flip(&e.join("save")).unwrap().is_some()); // the note says save-1.2.0 was left
+        assert_eq!(read(e.join("save/a.meta")), "x");
+        assert_eq!(read(e.join("save-131072/a.meta")), "y");
+        assert_eq!(read(e.join("save-1.2.0/a.meta")), "z");
+        assert!(is_flipped(&e.join("save")));
         let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn marked_or_missing_folder_is_left_alone() {
-        let d = tmp("marked");
-        put(&d.join("save").join(MARKER), "1.2.0\n");
-        put(&d.join("save/account/a.meta"), "x");
-        assert_eq!(flip(&d.join("save")).unwrap(), None);
-        assert_eq!(flip(&d.join("nothing")).unwrap(), None);
-        assert!(!d.join("nothing").exists());
-        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&e);
     }
 }

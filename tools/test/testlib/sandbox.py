@@ -83,12 +83,15 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
         sec, key = k.split('.', 1)
         text = ini_set(text, sec, key, v)
     # always a save folder of the run's own: the test saves, or empty with saves=False (a first start), never the PC's real one. The
-    # game is given `save`; update 131072 uses save-131072 beside it, the newest update `save` itself with the marker file in it
-    # (fefw_main.cpp version_saves): the test saves go into the folder of the version under test (used_save_dir)
+    # game is given `save`; update 131072 uses save-131072 beside it, the newest update `save` itself, with the marker file save.layout
+    # beside them (fefw_main.cpp version_saves): the test saves go into the folder of the version under test (used_save_dir)
     save_dir = os.path.join(case_dir, 'save')
     for d in (save_dir, save_dir + '-1.2.0', save_dir + OLD_SUFFIX):
         if os.path.exists(d):
             shutil.rmtree(d)
+    os.makedirs(case_dir, exist_ok=True)
+    with open(save_dir + LAYOUT_MARKER, 'w', encoding='utf-8') as f:   # the new layout already: the game moves nothing
+        f.write('save = update 1.2.0, save-131072 = update 131072\n')
     used = used_save_dir(cfg, save_dir, text)
     if saves:
         src = cfg['saves']
@@ -97,9 +100,6 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
         shutil.copytree(src, used, ignore=shutil.ignore_patterns('README.txt'))
     else:
         os.makedirs(used)
-    if used == save_dir:                 # the newest update's folder: marked, so the game does not take it for the layout before
-        with open(os.path.join(save_dir, LAYOUT_MARKER), 'w', encoding='utf-8') as f:
-            f.write('1.2.0\n')
     # the game's ini names the save folder too: the environment wins over it, and the ini copy says the same
     text = ini_set(text, 'fs', 'save_dir', save_dir.replace('\\', '/'))
     if 'play.controls' not in (ini_edits or {}):
@@ -112,7 +112,7 @@ def make(cfg, case_dir, ini_edits=None, saves=True):
     return ini, save_dir
 
 
-LAYOUT_MARKER = 'game_version.txt'                    # fefw_main.cpp kLayoutMarker
+LAYOUT_MARKER = '.layout'                             # beside the folder (fefw_main.cpp kLayoutMarker)
 OLD_SUFFIX = '-131072'
 BUILD_131072 = 'DB93B0125F4850601D61C3EDDE012F8EB2ECFE77'
 
@@ -148,8 +148,6 @@ def snapshot(folder):
         for n in files:
             p = os.path.join(root, n)
             rel = os.path.relpath(p, folder).replace('\\', '/')
-            if rel == LAYOUT_MARKER:     # the game's folder-layout marker, not a save
-                continue
             h = hashlib.sha1()
             with open(p, 'rb') as f:
                 for chunk in iter(lambda: f.read(1 << 20), b''):
