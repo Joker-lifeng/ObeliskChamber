@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The addresses of main that fefw_hle.cpp uses, for each supported build of main (recomp/games/fefw/config.py BUILDS). The build is chosen
+// The addresses of main that fefw_hle.cpp uses, and the build ID itself (fefw_stub.cpp), for each supported build of main (recomp/games/fefw/config.py BUILDS). The build is chosen
 // when fefw_hle.cpp is compiled, with the build the lifted libraries come from: FEFW_BUILD_<main's build ID> (Set up:
 // game-build/release/fefw_build.py; the developer build: game-build/fefw/CMakeLists.txt). Absolute guest addresses (main at 0x7100000000).
 // The 1.2.0 values were found by matching the two builds' functions and the code that references each global.
@@ -10,6 +10,7 @@
 namespace fefw_build {
 
 #if defined(FEFW_BUILD_DB93B0125F4850601D61C3EDDE012F8EB2ECFE77)   // update 131072
+constexpr const char kMainBuild[] = "DB93B0125F4850601D61C3EDDE012F8EB2ECFE77";   // the build itself (fefw_stub.cpp: FefwRtModules main_build)
 constexpr uint64_t kCullTypeKey = 0x710223e038ull;
 constexpr uint64_t kCullTypeGuard = 0x710223e048ull;
 constexpr uint64_t kCullPartsMin = 0x71021a7538ull;
@@ -30,6 +31,7 @@ constexpr uint64_t kSequenceSoundVtable = 0x7101fbc3f0ull;
 constexpr uint64_t kStreamSoundVtable = 0x7101fbc848ull;
 constexpr uint64_t kSound3DManagerAmbientUpdate = 0x7100277f50ull;
 #elif defined(FEFW_BUILD_BDE67CF40E0FE77113188F3AA9D01DD545C6B536)   // update 1.2.0
+constexpr const char kMainBuild[] = "BDE67CF40E0FE77113188F3AA9D01DD545C6B536";
 constexpr uint64_t kCullTypeKey = 0x710227e170ull;
 constexpr uint64_t kCullTypeGuard = 0x710227e180ull;
 constexpr uint64_t kCullPartsMin = 0x71021e7538ull;

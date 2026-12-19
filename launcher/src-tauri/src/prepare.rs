@@ -77,6 +77,9 @@ fn launcher_options(cfg: &mut Config) {
     let Ok(own) = serde_json::from_str::<Config>(&text) else { return };
     cfg.jobs = own.jobs;
     cfg.runner = own.runner;
+    // the Setup page's choices for a dump of more than one version: the version, and a patch dump's base game files (dump.rs)
+    cfg.game_build = own.game_build;
+    cfg.base_dump_dir = own.base_dump_dir;
 }
 
 /// Prints the last progress line again every few minutes while a step prints nothing (the lift of main runs for a long time without a

@@ -64,7 +64,8 @@ the game.
   ([details](https://github.com/xinthefreefallxai/ObeliskChamber/blob/master/docs/PLAYING.md#requirements))
 - A graphics card with Vulkan 1.3 and an up-to-date driver (on NVIDIA, 621.47 or newer)
 - 16 GB of RAM and about 30 GB of free disk space
-- Your own decrypted dump of the game at update **131072** (a folder or a `.nup` file)
+- Your own decrypted dump of the game at update **131072** or **1.2.0** (a folder or a `.nup` file; an update dumped as only the
+  files it changed works together with your 131072 dump)
 - On Linux: Steam with Proton, umu-launcher or Wine to run the game
 
 **With RecompLauncher** (from the next release): open
