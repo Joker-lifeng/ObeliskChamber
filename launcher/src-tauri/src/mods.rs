@@ -158,7 +158,7 @@ pub fn last_run(game_dir: &Path) -> Option<LastRun> {
     let mut run: LastRun = serde_json::from_slice(&bytes).ok()?;
     let written = mtime(&file)?;
     run.at = written.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let mods = game_dir.join("mods");
+    let mods = mods_root(game_dir);
     for d in &mut run.dlls {
         let dll = mods.join(&d.mod_folder).join("exefs").join(&d.dll);
         let bad = d.mod_folder.split('/').any(|c| c.is_empty() || c == "." || c == "..") || d.dll.contains(['/', '\\']);
@@ -496,9 +496,15 @@ fn recover_reorder(root: &Path) -> u32 {
     n
 }
 
+/// The mods folder of the update the run folder is set up for: mods for the newest update, mods-131072 for 131072 (layout.rs; the
+/// ini's [fs] mods names the same folder after Set up, settings.rs).
+pub fn mods_root(game_dir: &Path) -> PathBuf {
+    crate::layout::with_suffix(&game_dir.join("mods"), crate::saves::version_suffix(game_dir))
+}
+
 /// What the Mods page shows.
 pub fn list(game_dir: &Path) -> Snapshot {
-    let root = game_dir.join("mods");
+    let root = mods_root(game_dir);
     let _g = write_lock();
     let recovered = recover_reorder(&root);
     // compared exactly, as fs.cpp does (anything but "last" is first)
@@ -610,7 +616,7 @@ pub fn list(game_dir: &Path) -> Snapshot {
 
 /// `folder` as a path inside mods/, refusing anything that could leave it.
 fn resolve(game_dir: &Path, folder: &str) -> Result<PathBuf, String> {
-    let root = game_dir.join("mods");
+    let root = mods_root(game_dir);
     let rel = Path::new(folder);
     if folder.is_empty() || rel.is_absolute() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err("That is not a mod folder.".into());
@@ -662,7 +668,7 @@ pub fn set_parts(game_dir: &Path, folder: &str, romfs: bool, exefs: bool) -> Res
 /// names never collides; a pass that stops half way is undone at the next list(). Returns old folder -> new folder.
 pub fn reorder(game_dir: &Path, wins_first: &[String]) -> Result<BTreeMap<String, String>, String> {
     let _g = write_lock();
-    let root = game_dir.join("mods");
+    let root = mods_root(game_dir);
     let priority_last = game_setting(game_dir, "fs", "mod_priority").map(|s| s == "last").unwrap_or(false);
     let mut seen = std::collections::HashSet::new();
     for f in wins_first {

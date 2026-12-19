@@ -491,6 +491,36 @@ class Combine(unittest.TestCase):
             self.assertIn('menu_cursor = 1', f.read())
         shutil.rmtree(d)
 
+    def test_sandbox_saves_follow_the_version(self):
+        import tempfile
+        from testlib import sandbox
+        d = tempfile.mkdtemp()
+        run = os.path.join(d, 'run')
+        os.makedirs(os.path.join(run, 'exefs'))
+        with open(os.path.join(run, 'ObeliskChamber.ini'), 'w') as f:
+            f.write('[fs]\nexefs = exefs\n')
+        os.makedirs(os.path.join(d, 'saves', 'account'))
+        with open(os.path.join(d, 'saves', 'account', 'a.meta'), 'w') as f:
+            f.write('x')
+        cfg = {'base_ini': os.path.join(run, 'ObeliskChamber.ini'), 'saves': os.path.join(d, 'saves'), 'run_dir': run}
+        h = bytearray(0x60)
+        h[:4] = b'NSO0'
+        h[0x40:0x54] = bytes.fromhex(sandbox.BUILD_131072)
+        with open(os.path.join(run, 'exefs', 'main'), 'wb') as f:
+            f.write(h)
+        _, save = sandbox.make(cfg, os.path.join(d, 'case'))    # 131072: the test saves in save-131072, the game is given save
+        self.assertTrue(os.path.isfile(os.path.join(save + '-131072', 'account', 'a.meta')))
+        self.assertFalse(os.path.exists(save))
+        self.assertTrue(os.path.isfile(save + sandbox.LAYOUT_MARKER))  # marked: the game moves nothing
+        h[0x40] = 0                                             # the newest update (or unknown): save itself
+        with open(os.path.join(run, 'exefs', 'main'), 'wb') as f:
+            f.write(h)
+        _, save = sandbox.make(cfg, os.path.join(d, 'case'))
+        self.assertTrue(os.path.isfile(os.path.join(save, 'account', 'a.meta')))
+        self.assertFalse(os.path.exists(save + '-131072'))
+        self.assertEqual(list(sandbox.snapshot(save)), ['account/a.meta'])
+        shutil.rmtree(d)
+
     def test_too_few_runs(self):
         from testlib import abstats
         word, reasons = abstats.too_few('not exact', ['pictures differ'], 2, 2)

@@ -88,6 +88,22 @@ def select_build(bid):
     SITES = 'games/fefw/builds/%s/main.sites' % MAIN_BUILD
 
 
+def mods_dir(game, bid=None):
+    """The mods folder of main's build `bid` (default: the selected one, select_build): the newest supported update's mods are in
+    <game>/mods, an older update's in <game>/mods-<version> (mods-131072), so each version keeps its own. An unknown build counts as the
+    newest. The launcher moves the folder of the layout before (mods held 131072's mods) once (launcher/src-tauri/src/layout.rs) and
+    sets [fs] mods to the same folder. A `bid` that is not main's (an sdk or subsdk module's: collect_module_patches) means the selected
+    main build: the mods are the version's, whatever module they patch."""
+    b = (bid or '')[:40].upper()
+    if not b or not hash_build(b):
+        b = (MAIN_BUILD or '')[:40].upper()
+    builds = hash_builds()
+    e = hash_build(b)
+    if not e or not builds or builds[-1]['main_build_id'][:40].upper() == b:
+        return os.path.join(game, 'mods')
+    return os.path.join(game, 'mods-' + e['version'].split()[-1].replace(' ', '_'))
+
+
 def build_paths(game, bid):
     """Where a build of main `bid` keeps its compiled objects, and where the finished files of a build that is not the active one
     wait (Set up for another version moves them there, and back when that version is built again with the same tools):
@@ -1030,7 +1046,7 @@ def collect_exefs_patches(game, build_id, notes=None, rules_by_mod=None):
     of mod name -> emulator / recomp) when given."""
     default = patch_rules(game)
     found, left_out, unused = [], {}, []
-    for name, d in find_mod_dirs(os.path.join(game, 'mods')):
+    for name, d in find_mod_dirs(mods_dir(game, build_id)):
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex) or not mod_exefs_on(d):
             continue
@@ -1543,7 +1559,7 @@ WARNED_SITES = set()   # (file:line) of the sites of an unknown kind already rep
 def collect_mod_sites(game, build_id):
     """The hook sites the installed mods add to main: [(file:line, kind, guest address)], in mod order."""
     found = []
-    for name, d in find_mod_dirs(os.path.join(game, 'mods'), include_off=True):
+    for name, d in find_mod_dirs(mods_dir(game, build_id), include_off=True):
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex):        # exefs = off and a switched-off folder do not count here (see above)
             continue
@@ -1821,7 +1837,7 @@ def layered_picks(game, rules_by_mod):
     patch main by IPS / pchtxt only) are skipped."""
     picks = {}
     lower = {n.lower(): n for n in LAYERED_FILES}  # the first mod by name (code-point order, the UTF-8 byte order Eden sorts by) wins
-    for name, d in sorted(find_mod_dirs(os.path.join(game, 'mods')), key=lambda t: mod_sort_key(t[0])):   # name bytes, as Eden, whatever exefs_order
+    for name, d in sorted(find_mod_dirs(mods_dir(game)), key=lambda t: mod_sort_key(t[0])):   # name bytes, as Eden, whatever exefs_order
         ex = os.path.join(d, 'exefs')
         if not os.path.isdir(ex) or not mod_exefs_on(d):
             continue

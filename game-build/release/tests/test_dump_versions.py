@@ -138,6 +138,15 @@ class Versions(unittest.TestCase):
         self.assertEqual(cache, os.path.join(game, 'build', 'objcache-2'))
         self.assertEqual(shelf, os.path.join(game, 'build', 'versions', NEW.upper()))
 
+    def test_mods_dir(self):
+        game = os.path.join(self.tmp, 'game')
+        self.assertEqual(fb.mods_dir(game, NEW), os.path.join(game, 'mods'))           # the newest update: the plain folder
+        self.assertEqual(fb.mods_dir(game, OLD), os.path.join(game, 'mods-1'))         # an older one: its own, with its version
+        self.assertEqual(fb.mods_dir(game, 'cc' * 20), os.path.join(game, 'mods'))     # unknown: as the newest
+        fb.select_build(OLD)
+        self.assertEqual(fb.mods_dir(game), os.path.join(game, 'mods-1'))              # default: the selected build
+        self.assertEqual(fb.mods_dir(game, 'cc' * 20), os.path.join(game, 'mods-1'))   # an sdk module's build ID: the selected main's
+
     def test_select_build(self):
         fb.select_build(NEW)
         self.assertEqual(fb.MAIN_BUILD, NEW.upper())

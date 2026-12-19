@@ -162,6 +162,11 @@ pub fn run(args: &[String]) -> i32 {
         Ok(p) => p,
         Err(e) => return fail(&e),
     };
+    // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
+    match crate::saves::flip_folders_or_stop(&p.game_dir) {
+        Ok(lines) => lines.iter().for_each(|l| say(l)),
+        Err(e) => return fail(&e),
+    }
 
     // A new release runs this step again: when the game in the folder is already built for it, there is nothing to do but the paths.
     if setup::complete(&p) {
