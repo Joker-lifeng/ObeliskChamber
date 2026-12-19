@@ -81,12 +81,14 @@ pub fn flip(base: &Path) -> Result<Option<String>, String> {
         }
     }
     if let Some(parent) = m.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let _ = fs::create_dir_all(parent);
     }
-    fs::write(&m, format!("{} = update {NEWEST}, {}{OLD_SUFFIX} = update 131072\n",
+    if let Err(e) = fs::write(&m, format!("{} = update {NEWEST}, {}{OLD_SUFFIX} = update 131072\n",
                           base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                           base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
-        .map_err(|e| format!("{}: {e}", m.display()))?;
+    {
+        notes.push(format!("could not write {} ({e}): the folders are checked again at the next start", m.display()));
+    }
     Ok(if notes.is_empty() { None } else { Some(notes.join("; ")) })
 }
 

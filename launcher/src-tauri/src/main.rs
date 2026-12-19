@@ -594,6 +594,8 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
     unfinished_update(&app)?;
     let cfg = load_config(&app);
     let p = paths(&cfg)?;
+    // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
+    let moved = saves::flip_folders_or_stop(&p.game_dir)?;
     {
         let mut pr = state.progress.lock().unwrap();
         if pr.state == "running" {
@@ -613,8 +615,6 @@ fn start_setup(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), S
         let emit_log = move |lines: Vec<String>| {
             let _ = a2.emit("setup-log", lines);
         };
-        // each update's own saves and mods (layout.rs): the folders of the layout before change once, before Set up reads the mods
-        let moved = saves::flip_folders(&p.game_dir);
         if !moved.is_empty() {
             emit_log(moved);
         }
@@ -651,7 +651,7 @@ fn play(app: AppHandle, state: State<Arc<setup::Shared>>) -> Result<(), String> 
         }
         return Err("Setup is not finished: open Setup and press Set up.".into());
     }
-    for line in saves::flip_folders(&p.game_dir) {
+    for line in saves::flip_folders_or_stop(&p.game_dir)? {
         eprintln!("{line}");
     }
     settings::ensure_play_paths(&p.game_dir, &p)?;
@@ -806,7 +806,7 @@ fn open_game_dir(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn open_mods_dir(app: AppHandle) -> Result<(), String> {
     let cfg = load_config(&app);
-    let dir = mods::mods_root(&flipped(game_dir_of(&cfg, &need_repo(&cfg)?)));
+    let dir = mods::mods_root(&flipped(game_dir_of(&cfg, &need_repo(&cfg)?))?);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     play::open_with_shell(&dir)
 }
@@ -913,7 +913,7 @@ fn report_info(game_dir: &Path, p: Option<&setup::Paths>) -> String {
 /// The game's run folder (where save-backups/ goes).
 fn saves_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
-    Ok(flipped(game_dir_of(&cfg, &need_repo(&cfg)?)))
+    flipped(game_dir_of(&cfg, &need_repo(&cfg)?))
 }
 
 fn saves_may_change(app: &AppHandle) -> Result<(), String> {
@@ -971,15 +971,16 @@ fn saves_open_backups(app: AppHandle) -> Result<(), String> {
 /// The run folder whose mods/ the game reads.
 fn mods_game_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
-    Ok(flipped(game_dir_of(&cfg, &need_repo(&cfg)?)))
+    flipped(game_dir_of(&cfg, &need_repo(&cfg)?))
 }
 
-/// `game_dir` after the folders of the layout before changed (saves::flip_folders; not while the game runs: it has them open).
-fn flipped(game_dir: PathBuf) -> PathBuf {
-    for line in saves::flip_folders(&game_dir) {
+/// `game_dir` after the folders of the layout before changed (saves::flip_folders_or_stop; not while the game runs: it has them
+/// open). Err while they have not: the Saves and Mods pages would otherwise show and change the other update's folder.
+fn flipped(game_dir: PathBuf) -> Result<PathBuf, String> {
+    for line in saves::flip_folders_or_stop(&game_dir)? {
         eprintln!("{line}");
     }
-    game_dir
+    Ok(game_dir)
 }
 
 /// Changes to the mods wait while the game (it holds their files and reads mod.ini at its start) or Set up (it reads the patches) runs.

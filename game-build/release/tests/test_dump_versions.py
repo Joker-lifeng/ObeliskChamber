@@ -145,6 +145,7 @@ class Versions(unittest.TestCase):
         self.assertEqual(fb.mods_dir(game, 'cc' * 20), os.path.join(game, 'mods'))     # unknown: as the newest
         fb.select_build(OLD)
         self.assertEqual(fb.mods_dir(game), os.path.join(game, 'mods-1'))              # default: the selected build
+        self.assertEqual(fb.mods_dir(game, 'cc' * 20), os.path.join(game, 'mods-1'))   # an sdk module's build ID: the selected main's
 
     def test_select_build(self):
         fb.select_build(NEW)

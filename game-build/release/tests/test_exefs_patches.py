@@ -25,6 +25,19 @@ TEXT = (0x0000, 0x12F0)                  # memory offset, size: the padding afte
 RO = (0x2000, 0x100)
 DATA = (0x3000, 0x80)
 
+_BUILD = None
+
+
+def setUpModule():
+    """The tests' main is a build dump_hashes.json does not know: its mods are in <game>/mods (mods_dir)."""
+    global _BUILD
+    _BUILD = fb.MAIN_BUILD
+    fb.select_build(BID)
+
+
+def tearDownModule():
+    fb.select_build(_BUILD)
+
 
 def make_nso():
     """A plain NSO: header, then text, rodata and data back to back in the file, each filled with its own byte."""
@@ -851,11 +864,8 @@ class LayeredExeFS(unittest.TestCase):
         os.makedirs(self.dump)
         with open(os.path.join(self.dump, 'main'), 'wb') as f:
             f.write(make_nso())
-        self._build = fb.MAIN_BUILD
-        fb.select_build(BID)             # a build dump_hashes.json does not know: its mods are in <game>/mods (mods_dir)
 
     def tearDown(self):
-        fb.select_build(self._build)
         shutil.rmtree(self.game, ignore_errors=True)
 
     def put(self, mod, fname, data, ini=None):

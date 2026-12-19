@@ -169,10 +169,7 @@ pub fn backups_dir(game_dir: &Path) -> PathBuf {
 /// The folders of the layout before (save, save-backups and mods held 131072's files; layout.rs) changed once: what moved, and what
 /// could not be moved, one line each. Called before anything here or on the Mods page reads them, and before Set up and Play.
 pub fn flip_folders(game_dir: &Path) -> Vec<String> {
-    let mut bases = vec![game_dir.join(DIR), game_dir.join("mods")];
-    if let Some(s) = save_base(game_dir) {
-        bases.insert(0, s);
-    }
+    let bases = layout_bases(game_dir);
     if bases.iter().all(|b| crate::layout::is_flipped(b)) {
         return Vec::new(); // the usual case: no process list
     }
@@ -180,6 +177,25 @@ pub fn flip_folders(game_dir: &Path) -> Vec<String> {
         return vec!["The save and mods folders change to the new layout at the next start without the game running.".into()];
     }
     crate::layout::flip_all(&bases)
+}
+
+fn layout_bases(game_dir: &Path) -> Vec<PathBuf> {
+    let mut bases = vec![game_dir.join(DIR), game_dir.join("mods")];
+    if let Some(s) = save_base(game_dir) {
+        bases.insert(0, s);
+    }
+    bases
+}
+
+/// flip_folders for Set up and Play, which wait until every folder has changed: Err (what failed and what to do) while one has not.
+pub fn flip_folders_or_stop(game_dir: &Path) -> Result<Vec<String>, String> {
+    let lines = flip_folders(game_dir);
+    if layout_bases(game_dir).iter().all(|b| crate::layout::is_flipped(b)) {
+        return Ok(lines);
+    }
+    Err(format!("{} Each update now keeps its own saves and mods, and these folders have to change first: close the game, Explorer \
+                 windows and any program that may have files in them open (OneDrive, an antivirus scan), then try again.",
+                lines.join(" ")))
 }
 
 /// Files and bytes under `dir` (links not followed), stopping past the limits.

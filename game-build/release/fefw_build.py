@@ -92,8 +92,11 @@ def mods_dir(game, bid=None):
     """The mods folder of main's build `bid` (default: the selected one, select_build): the newest supported update's mods are in
     <game>/mods, an older update's in <game>/mods-<version> (mods-131072), so each version keeps its own. An unknown build counts as the
     newest. The launcher moves the folder of the layout before (mods held 131072's mods) once (launcher/src-tauri/src/layout.rs) and
-    sets [fs] mods to the same folder."""
-    b = (bid or MAIN_BUILD or '')[:40].upper()
+    sets [fs] mods to the same folder. A `bid` that is not main's (an sdk or subsdk module's: collect_module_patches) means the selected
+    main build: the mods are the version's, whatever module they patch."""
+    b = (bid or '')[:40].upper()
+    if not b or not hash_build(b):
+        b = (MAIN_BUILD or '')[:40].upper()
     builds = hash_builds()
     e = hash_build(b)
     if not e or not builds or builds[-1]['main_build_id'][:40].upper() == b:

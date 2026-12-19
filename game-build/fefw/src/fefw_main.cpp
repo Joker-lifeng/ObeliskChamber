@@ -737,15 +737,18 @@ void version_saves(const MainBuild& b) {
     std::error_code ec;
     const bool flipped = flip_layout(base);
     const std::string mine = base + b.save_suffix, old = base + kOldSuffix, test = base + kTestSuffix;
+    if (!flipped) {
+        // a move failed (logged): this start keeps the layout before (launcher layout.rs folder_for), so neither update writes the
+        // other's files: 131072 the plain folder (or -131072 once the plain one has moved), the newest the -1.2.0 folder; nothing copied
+        const bool moved = !fsys::exists(utf8_path(base), ec) && fsys::exists(utf8_path(old), ec);
+        const std::string dir = *b.save_suffix ? (moved ? old : base) : test;
+        if (dir != base) use(dir);
+        NXLOG_W("boot", "update %s: save data in %s this time (the folders were not changed, see above)", b.version, dir.c_str());
+        return;
+    }
     if (*b.save_suffix) {
         use(mine);
         NXLOG_I("boot", "update %s: save data in %s (its own folder)", b.version, mine.c_str());
-        return;
-    }
-    if (!flipped) {   // a move failed (logged): this start uses the folder of the layout before that holds 1.2.0's saves, copies nothing
-        const std::string dir = fsys::is_directory(utf8_path(test), ec) ? test : mine;
-        if (dir != mine) use(dir);
-        NXLOG_W("boot", "update %s: save data in %s this time (the folders were not changed, see above)", b.version, dir.c_str());
         return;
     }
     if (has_save_files(mine) || !has_save_files(old)) {
