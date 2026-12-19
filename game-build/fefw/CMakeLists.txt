@@ -172,7 +172,8 @@ else()
     message(WARNING "fefw: no ${FEFW_LIB_DIR}/main.build (libraries lifted before it existed, or not lifted yet): fefw_hle.cpp takes update "
                     "131072's addresses. Configure again after a lift of another build.")
 endif()
-set_property(SOURCE src/fefw_hle.cpp APPEND PROPERTY COMPILE_DEFINITIONS "FEFW_BUILD_${FEFW_MAIN_BUILD}")
+# on the whole target: fefw_main.cpp reads kMainBuild from the same header, to refuse another build's main at start-up
+target_compile_definitions(fefw PRIVATE "FEFW_BUILD_${FEFW_MAIN_BUILD}")
 # The target and this folder keep the name fefw (build scripts and build folders point at them); the program is ObeliskChamber.exe.
 set_target_properties(fefw PROPERTIES OUTPUT_NAME "ObeliskChamber")
 set_source_files_properties(res/fefw.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/fefw.manifest;${CMAKE_CURRENT_SOURCE_DIR}/res/fefw.ico")

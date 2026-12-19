@@ -288,6 +288,44 @@ NXTEST(rom_storage_with_mods) {
     CHECK_EQ(first_root_file(st2), std::string(1000, 'a'));
 }
 
+// [fs] romfs_patch: a patch dump's RomFS (the files an update changed or added) laid over [fs] romfs. Its file wins over the base's by
+// path (case ignored, as mods), and a RomFS mod wins over both.
+NXTEST(rom_storage_with_update_patch) {
+    Fixture f;
+    nxrt::services::profile_reload();
+    const stdfs::path patch = f.dir / "patch_romfs";
+    const stdfs::path mods = f.dir / "mods";
+    std::error_code ec;
+    stdfs::create_directories(patch, ec);
+    Fixture::write(patch / "A.bin", "update");
+    nxrt::config_set("fs", "romfs_patch", patch.string().c_str());
+    nxrt::config_set("fs", "mods", (f.dir / "no_mods").string().c_str());
+    nxrt::services::reset_all();
+    {
+        Session s = open_fsp();
+        Session st = s.sub(s.call(200));
+        REQUIRE(st.valid());
+        CHECK_EQ(first_root_file(st), std::string("update"));
+    }
+    stdfs::create_directories(mods / "m" / "romfs", ec);
+    Fixture::write(mods / "m" / "romfs" / "a.bin", "mod");
+    nxrt::config_set("fs", "mods", mods.string().c_str());
+    nxrt::services::reset_all();
+    {
+        Session s = open_fsp();
+        Session st = s.sub(s.call(200));
+        REQUIRE(st.valid());
+        CHECK_EQ(first_root_file(st), std::string("mod"));
+    }
+    nxrt::config_set("fs", "romfs_patch", "");
+    nxrt::config_set("fs", "mods", (f.dir / "no_mods").string().c_str());
+    nxrt::services::reset_all();
+    Session s = open_fsp();
+    Session st = s.sub(s.call(200));
+    REQUIRE(st.valid());
+    CHECK_EQ(first_root_file(st), std::string(1000, 'a'));
+}
+
 NXTEST(aoc_storage_by_data_id) {
     Fixture f;
     nxrt::services::profile_reload();

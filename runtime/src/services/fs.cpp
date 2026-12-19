@@ -601,6 +601,13 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
         NXLOG_I("mods", "RomFS mods: where two have the same file, the %s ([fs] mod_priority = %s)",
                 prio == "last" ? "one sorted last (ignoring case) wins" : "one sorted first (by name bytes) wins, as on Eden",
                 prio == "last" ? "last" : "first");
+    // [fs] romfs_patch: an update's own RomFS when the dump holds only the files it changed or added (a patch dump): laid over [fs] romfs
+    // first, so its files win over the base's by path and the mods' files win over both
+    const std::string patch = romfs_patch_dir();
+    if (!patch.empty()) {
+        overlays.push_back(patch);
+        NXLOG_I("fs", "RomFS: the update's files from %s over %s", patch.c_str(), dir.c_str());
+    }
     auto ext = lay_mods(romfs_mods, overlays);
     // romfs_ext stubs and .ips patches (Eden's ExtLayeredFS), then code mods' file edits (nxrt/mod_api.h edit_file), applied to the
     // tree with the RomFS mods laid over it; a code mod's edit sees the file as the .ips left it
@@ -629,7 +636,9 @@ std::shared_ptr<fs::RomfsImage> rom_image() {
     const fs::RomfsImage::Stats s = img->stats();
     NXLOG_I("fs", "RomFS image from %s: %u files, %u directories, %llu bytes of data, image size %llu", dir.c_str(), s.files, s.dirs,
             static_cast<unsigned long long>(s.data_bytes), static_cast<unsigned long long>(img->size()));
-    if (!overlays.empty()) NXLOG_I("mods", "%zu RomFS mod(s), %u files from mods", romfs_mods.size(), s.overlay_files);
+    if (!romfs_mods.empty()) NXLOG_I("mods", "%zu RomFS mod(s), %u files from mods%s", romfs_mods.size(), s.overlay_files,
+                                     patch.empty() ? "" : " and the update's RomFS");
+    else if (!patch.empty()) NXLOG_I("fs", "%u files from the update's RomFS", s.overlay_files);
     if (s.edited_files) NXLOG_I("mods", "%u file(s) edited by mods (romfs_ext .ips, code mods)", s.edited_files);
     // [fs] romfs_files: the file count of the complete RomFS of the supported version (the game sets it). A dump well short of it (the
     // base game's RomFS beside the update's code, a copy that stopped part way) boots and then crashes on a file that is not there (#64).
@@ -1083,6 +1092,7 @@ void start_romfs_prescan() {
     static const bool prescan = config_get_bool("fs", "prescan", true);
     if (!prescan) return;
     std::vector<std::string> folders{romfs_dir()};
+    if (!romfs_patch_dir().empty()) folders.push_back(romfs_patch_dir());
     for (const ModInfo& m : mods_list())   // the mods rom_image() lays over the game's files (installed_mods: romfs on in mod.ini)
         if (m.has_romfs && m.romfs_on) {
             const std::u8string u = (std::filesystem::u8path(m.dir) / "romfs").u8string();

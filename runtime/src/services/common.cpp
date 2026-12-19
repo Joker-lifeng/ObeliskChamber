@@ -377,6 +377,7 @@ uint64_t language_code_u64(Language l) {
 }
 
 std::string romfs_dir() { return config_get_str("fs", "romfs", "game/romfs"); }
+std::string romfs_patch_dir() { return config_get_str("fs", "romfs_patch", ""); }
 
 std::string save_dir() {
     std::string d = config_get_str("fs", "save_dir", "");
