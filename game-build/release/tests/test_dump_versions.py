@@ -227,5 +227,41 @@ class Versions(unittest.TestCase):
         self.assertFalse(fb.unshelve(game, shelf, stamp))
 
 
+class ShaderStampCheck(unittest.TestCase):
+    """check(): an unfinished shader stamp ({"complete": false}, written while translate_shaders works) keeps the exe; a finished
+    stamp from another translator version does not."""
+    def run_check(self, stamp):
+        from unittest import mock
+        game = tempfile.mkdtemp(prefix='fefw_stamp_')
+        self.addCleanup(shutil.rmtree, game, True)
+        os.makedirs(os.path.join(game, 'build'))
+        os.makedirs(os.path.join(game, 'shader_cache'))
+        open(os.path.join(game, 'ObeliskChamber.exe'), 'wb').close()
+        with open(os.path.join(game, 'build', 'done.json'), 'w') as f:
+            json.dump({'format': fb.FORMAT, 'tools': {'k': 'v'}, 'main_build_id': OLD}, f)
+        if stamp is not None:
+            with open(os.path.join(game, 'shader_cache', 'setup.json'), 'w') as f:
+                json.dump(stamp, f)
+        with mock.patch.multiple(fb, load_tune=mock.DEFAULT, select_build=mock.DEFAULT, hash_build=mock.Mock(return_value={'version': 'x'}),
+                                 collect_exefs_patches=mock.Mock(return_value=([], {}, None)), module_patches=mock.Mock(return_value=False),
+                                 layered_exefs=mock.Mock(return_value=False), exefs_patch_stamp=mock.DEFAULT,
+                                 mod_sites_stamp=mock.DEFAULT, collect_mod_sites=mock.DEFAULT, tool_stamp=mock.Mock(return_value={'k': 'v'})):
+            return fb.check(game, 'fma')
+
+    def test_unfinished_stamp_keeps_the_exe(self):
+        self.assertTrue(self.run_check({'complete': False, 'versions': {}})[0])
+
+    def test_no_stamp_keeps_the_exe(self):
+        self.assertTrue(self.run_check(None)[0])
+
+    def test_other_translator_version_rebuilds(self):
+        ok, why = self.run_check({'complete': True, 'translator_version': fb.SHADER_TRANSLATOR_VERSION - 1})
+        self.assertFalse(ok)
+        self.assertIn('shader translator', why)
+
+    def test_same_translator_version_keeps_the_exe(self):
+        self.assertTrue(self.run_check({'complete': True, 'translator_version': fb.SHADER_TRANSLATOR_VERSION})[0])
+
+
 if __name__ == '__main__':
     unittest.main()
