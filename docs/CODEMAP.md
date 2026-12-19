@@ -11,17 +11,18 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fefw_fma.c` (247) fma and fmaf for the compatible build of fefw.exe (processors without FMA3: tools/build/fefw_build.py, variant "compat").
 - `fefw_hle.cpp` (2035) Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies;
 - `fefw_hle_build.h` (58) The addresses of main that fefw_hle.cpp uses, and the build ID itself (fefw_stub.cpp), for each supported build of main (recomp/games/fefw/config.py BUILDS).
-- `fefw_main.cpp` (947) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
+- `fefw_main.cpp` (960) ObeliskChamber.exe: Fire Emblem: Fortune's Weave (Switch 2, 04007EF01F8AE000, update 131072 or 1.2.0) as a native Windows process.
 - `fefw_rt_api.h` (38) The one call between fefw.exe (linked on the player's PC: the lifted game libraries + fefw_stub.cpp) and fefw_rt.dll (the runtime, shipped prebuilt with no game code).
 - `fefw_stub.cpp` (44) fefw.exe of the release package: built on the player's PC (tools/build/fefw_build.py, bundled Zig) from this file and the six libraries lifted out of their own dump.
 
 ## game-build/release
 
-- `fefw_build.py` (2795) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `fefw_build.py` (2807) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
 - `object_cache_test.py` (84) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
 
+- `test_dump_versions.py` (222) Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump (the update's main and main.npdm, the other ...
 - `test_exefs_patches.py` (1293) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
 
 ## game-build/scripts
@@ -69,10 +70,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nup.rs` (267) Reads a `.nup` package (https://github.com/a55uka/nup, format 1) and unpacks it into the folder layout the rest of the launcher expects: `<out>/base/{exefs,romfs}`, `<out>/updat...
 - `pipelines.rs` (403) The pipeline build before play (S1). `ObeliskChamber.exe --build-pipelines` builds every pipeline the player's own earlier sessions recorded (pipeline_keys.bin in the run folder...
 - `play.rs` (487) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
-- `prepare.rs` (358) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
+- `prepare.rs` (361) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (631) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (406) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (1425) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `setup.rs` (1431) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `update.rs` (767) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
@@ -830,7 +831,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## tools/shaders/ampere
 
-- `extract_corpus.py` (555)
+- `extract_corpus.py` (560)
 
 ## tools/shaders/ampere/decoder
 
@@ -1059,7 +1060,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `routelint.py` (65) Finds route timing that only works on a warm boot (docs/TESTING.md, check `route_waits_for_load`).
 - `runfacts.py` (128) What a run really ran with and where it got to, read from its log and run record, so a comparison can't silently mix unlike runs.
 - `runrecord.py` (86) Reads a run record (runtime/include/nxrt/runlog.h): the JSON-lines file of one run.
-- `sandbox.py` (131) One run's own copy of everything the game may change: the ini, the play settings (controls.ini) and the save folder.
+- `sandbox.py` (133) One run's own copy of everything the game may change: the ini, the play settings (controls.ini) and the save folder.
 
 ## tools/textures/cli
 
