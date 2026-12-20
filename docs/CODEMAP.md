@@ -222,7 +222,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `boot_gpu.cpp` (18) [boot] gpu_thread: the wait every graphics entry point takes first (nxrt/boot_gpu.h).
 - `build_info.cpp` (16)
 - `dispatch.cpp` (442) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
-- `entry_patch.cpp` (192) Entry patches (include/nxrt/entry_patch.h): a lifted function's 5-byte entry no-op becomes `jmp rel32` to its new copy, or to a 14-byte `jmp [rip+0];
+- `entry_patch.cpp` (194) Entry patches (include/nxrt/entry_patch.h): a lifted function's 5-byte entry no-op becomes `jmp rel32` to its new copy, or to a 14-byte `jmp [rip+0];
 - `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `interp_glue.cpp` (100) [mods] interp_fallback: guest code with no lifted function runs in the guest interpreter (core/interp/interp.h) instead of stopping the game.
 - `nxmodule.cpp` (299) Registry of lifted modules (nxmodule.h) and import resolution for host_import(c, import_id).
