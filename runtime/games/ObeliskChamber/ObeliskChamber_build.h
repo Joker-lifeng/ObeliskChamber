@@ -246,6 +246,9 @@ struct BuildTable {
         uint64_t kGetText;
         uint64_t kShopA;
     } modmenu;
+    struct Achieve {   // ObeliskChamber_achieve.cpp (main offsets)
+        uint64_t kUnitPool;   // the unit pool object: its unit array at +0x38 (250 units, 0x8b0 bytes each)
+    } achieve;
 };
 
 constexpr int kMenuSlotsMax = 144;   // the most menu.kMenuSlots of any build: ObeliskChamber_optmenu.cpp sizes its vtable copies by it

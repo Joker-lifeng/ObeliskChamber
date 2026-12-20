@@ -39,6 +39,13 @@
 //                               clear record (best difficulty of the Part 3 route) and the mode.
 //   paralogue_<hero>, _all      the game's per-paralogue clear flags
 //   <deed>_<n>                  Notable Deeds counters crossing our thresholds (kDeeds); rewind_first from the rewind record
+//   chapter_no_loss             a chapter of Part 1 or later watched from its start in which none of the player's units fell (a rewind
+//                               past the fall takes it back); cleared = the chapter number going up on the route, or the part
+//   chapter_no_rewind_hard      a Part 3 chapter watched the same way, the rewind record unchanged, on Hard or Lunatic
+//   part1_hard_no_rewind        Part 1 ending (part 1 -> 2) on Hard or Lunatic with the rewind record what it was when Part 1 began (kept
+//                               beside the slot folders in rl_achievements_part1.txt, per playthrough id), or still 0
+// Boards (seconds / score, as the list says): 1-4 a lord's Part 1 time (play time, whole minutes, in their first Part 2 chapter file's header,
+// when that file first appears in play), 5 the foes counter at each chapter cleared in play.
 // A counter changed on a map can go back with a rewind; an event once sent stays sent. When the game state's variable table or playthrough
 // id changes (a load, New Game, Global re-read for another slot), what is already true is sent as earlier (after rl_ach_save_loaded); only
 // what becomes true after that is sent live. More than kBurst new at once also counts as a load.
@@ -49,6 +56,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -176,6 +184,26 @@ void send(const std::string& name, bool earlier) {
 }
 
 // After a write to the slot in use: what it held goes out as earlier (once), anything new goes out live.
+// The play time (seconds) in the header of a lord's first Part 2 chapter file: when their Part 1 ended. -1: none.
+int part1_seconds(const std::string& dir, const Lord& l) {
+    std::error_code ec;
+    const stdfs::path root(std::u8string(dir.begin(), dir.end()));
+    int best = -1;
+    stdfs::path file;
+    for (stdfs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        Chapter c;
+        if (!parse_chapter(utf8(it->path().filename()), &c) || c.code != l.code || c.part != 2) continue;
+        if (best < 0 || c.chapter < best) best = c.chapter, file = it->path();
+    }
+    SaveHeader h;
+    if (best < 0 || !saveslot_header(utf8(file), &h)) return -1;
+    return h.hours * 3600 + h.minutes * 60;
+}
+
+std::set<std::string> g_boarded;   // Part 1 times sent this session
+
+// After a write to the slot in use: what it held goes out as earlier (once), anything new goes out live. A lord's Part 1 that ends in
+// play (not already in the slot) also posts its time to that lord's board (boards 1-4, kLords order; minutes, as the header keeps them).
 void look() {
     if (!g_held_sent) {
         g_held_sent = true;
@@ -183,8 +211,19 @@ void look() {
         for (const std::string& e : g_held) send(e, true);
     }
     std::string presence;
-    for (const std::string& e : events_of(g_dir, &presence))
-        if (!g_held.count(e)) send(e, false);
+    for (const std::string& e : events_of(g_dir, &presence)) {
+        if (g_held.count(e)) continue;
+        send(e, false);
+        for (size_t i = 0; i < 4; ++i) {
+            if (e != std::string("part1_clear_") + kLords[i].key || g_boarded.count(e)) continue;
+            const int secs = part1_seconds(g_dir, kLords[i]);
+            if (secs > 0) {
+                g_boarded.insert(e);
+                rl_ach_lboard(static_cast<uint32_t>(i + 1), secs);
+                NXLOG_I(kTag, "leaderboard %zu: Part 1 time %d s", i + 1, secs);
+            }
+        }
+    }
     if (!presence.empty()) rl_ach_presence(presence.c_str());
 }
 
@@ -197,6 +236,9 @@ constexpr uint64_t kGsPlayId = 0x08;      // u32 playthrough id
 constexpr uint64_t kGsMode = 0x0c;        // u8: 0 Casual, 1 Classic
 constexpr uint64_t kGsDiff = 0x0d;        // u8: 0 Normal, 1 Hard, 2 Lunatic
 constexpr uint64_t kGsDiffStart = 0x0e;   // u8: difficulty when the part began
+constexpr uint64_t kGsRoute = 0x0f;       // u8: the route being played
+constexpr uint64_t kGsPart = 0x3c;        // s32
+constexpr uint64_t kGsChapter = 0x40;     // s32
 constexpr uint64_t kGsVars = 0x30;        // variable table
 constexpr uint64_t kGsRecords = 0xb0;     // clear records
 // Clear records: one entry per route, 0xd8 apart; best difficulty of a cleared part other than Part 2 (3 = none). The final clear's record
@@ -217,6 +259,14 @@ template <class T> bool rd(uint64_t a, T* out) {
 constexpr uint64_t kPart1Clear[4] = {0x33f552ae23e2b012, 0xad024be995d9ab10, 0x40de8cee2e7a5e76, 0xb93b88b6aa2d1b0b};   // kLords order
 constexpr uint64_t kPart3Clear = 0xe59acf3f155de609;
 constexpr uint64_t kPart2Skip = 0x37bd5d2512b70449;
+constexpr uint64_t kRewinds = 0x627ecba7f37fa16c;   // the rewind record (Fortuna's Blessing uses)
+constexpr uint64_t kFoes = 0x98e4bd2050126cb8;      // foes defeated (also board 5)
+// The unit pool (g_build.achieve.kUnitPool): units at +0x38, 250 of 0x8b0 bytes; a unit's person (0: empty slot), flags (bit 3: fallen) and
+// force node (its force type at +0x10, 0 = the player's; the nodes sit in the pool object at +0x87be0, 10 of 24 bytes).
+constexpr uint64_t kPoolUnits = 0x38, kPoolForces = 0x87be0;
+constexpr size_t kUnits = 250, kUnitSize = 0x8b0, kForces = 10, kForceSize = 24;
+constexpr uint64_t kUnitPerson = 0x188, kUnitFlags = 0x1a0, kUnitForce = 0x1b8, kForceType = 0x10;
+constexpr uint8_t kUnitFallen = 0x08;
 struct Flag {
     uint64_t hash;
     const char* event;
@@ -314,6 +364,130 @@ std::set<std::string> mem_events(uint64_t gs, uint64_t table, bool live_final) {
     return ev;
 }
 
+// The player's units: person -> fallen. Empty when the pool can't be read or holds none of the player's units (then nothing is judged).
+std::map<uint64_t, bool> player_units() {
+    std::map<uint64_t, bool> out;
+    uint64_t pool = 0, units = 0;
+    const uint64_t at = g_build.achieve.kUnitPool;
+    if (!at || !rd(g_base + at, &pool) || !pool || !rd(pool + kPoolUnits, &units) || !units || !mem::is_mapped(units, kUnits * kUnitSize) ||
+        !mem::is_mapped(pool + kPoolForces, kForces * kForceSize))
+        return out;
+    const auto* u = reinterpret_cast<const uint8_t*>(units);
+    const uint64_t forces = pool + kPoolForces;
+    for (size_t i = 0; i < kUnits; ++i, u += kUnitSize) {
+        uint64_t person = 0, force = 0;
+        std::memcpy(&person, u + kUnitPerson, 8);
+        std::memcpy(&force, u + kUnitForce, 8);
+        if (!person || force < forces || force >= forces + kForces * kForceSize || reinterpret_cast<const uint8_t*>(force)[kForceType] != 0)
+            continue;
+        out[person] = (u[kUnitFlags] & kUnitFallen) != 0;
+    }
+    return out;
+}
+
+// One chapter watched from its start in this session: the allies seen to fall (alive at one look, fallen at the next, same person), each
+// with the rewind record at the time (a later rewind that leaves them standing takes the fall back), and the rewind record when it began.
+// A chapter counts as cleared when the chapter number goes up on the same route (or the part goes up): the game has no single clear call.
+// A chapter in which the pool never showed a player's unit is not judged.
+struct Watch {
+    bool on = false;
+    int route = -1, part = -1, chapter = -1;
+    int32_t rewinds0 = 0;
+    std::map<uint64_t, bool> last;          // the player's units at the last look
+    std::map<uint64_t, int32_t> fell;       // person -> rewind record when seen falling
+    bool saw_units = false;
+};
+Watch g_watch;
+
+// Part 1 on Hard without a rewind: the rewind record when Part 1 began, per playthrough id, kept beside the slot folders (Part 1 takes
+// many sessions; a file inside a slot would count as a leftover at the next New Game there). One line per playthrough: "<id> <rewinds>".
+constexpr const char* kPart1File = "rl_achievements_part1.txt";
+stdfs::path part1_file(const std::string& dir) { return stdfs::path(std::u8string(dir.begin(), dir.end())).parent_path() / kPart1File; }
+std::map<uint32_t, int32_t> part1_read(const std::string& dir) {
+    std::map<uint32_t, int32_t> m;
+    std::ifstream f(part1_file(dir));
+    uint32_t id = 0;
+    int32_t r = 0;
+    while (f >> id >> r) m[id] = r;
+    return m;
+}
+void part1_note(const std::string& dir, uint32_t id, int32_t rewinds) {
+    if (dir.empty()) return;
+    std::map<uint32_t, int32_t> m = part1_read(dir);
+    if (!m.emplace(id, rewinds).second) return;   // the first time Part 1 began counts (a title round-trip can show 0 -> 1 again)
+    const stdfs::path p = part1_file(dir), tmp = p.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        for (const auto& [i, r] : m) f << i << ' ' << r << '\n';
+        if (!f) return;
+    }
+    std::error_code ec;
+    stdfs::rename(tmp, p, ec);
+    if (ec) NXLOG_W(kTag, "achievements: could not write %s", utf8(p).c_str());
+}
+bool part1_start_rewinds(const std::string& dir, uint32_t id, int32_t* out) {
+    if (dir.empty()) return false;
+    const std::map<uint32_t, int32_t> m = part1_read(dir);
+    const auto it = m.find(id);
+    if (it == m.end()) return false;
+    *out = it->second;
+    return true;
+}
+
+void watch_look(uint64_t gs, uint64_t table, uint32_t id, const std::string& dir, bool fresh_load) {
+    uint8_t route = 0, d = 0, d0 = 0;
+    int32_t part = 0, chapter = 0;
+    if (!rd(gs + kGsRoute, &route) || !rd(gs + kGsPart, &part) || !rd(gs + kGsChapter, &chapter) || !rd(gs + kGsDiff, &d) ||
+        !rd(gs + kGsDiffStart, &d0))
+        return;
+    const int32_t rewinds = var(table, kRewinds);
+    const bool hard = std::min(d, d0) >= 1;
+    Watch& w = g_watch;
+    if (fresh_load) {   // a load: the chapter in progress was not watched from its start
+        w = Watch{};
+        w.route = route, w.part = part, w.chapter = chapter;
+        return;
+    }
+    if (route != w.route || part != w.part || chapter != w.chapter) {
+        const bool forward = part > w.part || (part == w.part && route == w.route && chapter > w.chapter);
+        if (w.on && forward && w.part >= 1 && w.saw_units) {
+            if (w.fell.empty()) send("chapter_no_loss", false);
+            if (w.part == 3 && hard && rewinds == w.rewinds0) send("chapter_no_rewind_hard", false);
+        }
+        if (w.on && w.part == 0 && part == 1) part1_note(dir, id, rewinds);   // Part 1 began in play
+        if (w.on && w.part == 1 && part == 2 && hard) {
+            int32_t r0 = 0;
+            // the rewind record as Part 1 began, or (Part 1 begun before RecompLauncher saw it) never a rewind in this playthrough
+            if ((part1_start_rewinds(dir, id, &r0) && rewinds == r0) || rewinds == 0) send("part1_hard_no_rewind", false);
+        }
+        if (w.on && forward && w.part >= 1) {   // board 5: the foes counter, once per chapter
+            const int32_t foes = var(table, kFoes);
+            if (foes > 0) rl_ach_lboard(5, foes);
+        }
+        w.on = w.part >= 0;   // a change seen in play: the new chapter is watched from its start
+        w.route = route, w.part = part, w.chapter = chapter;
+        w.rewinds0 = rewinds;
+        w.last = player_units();
+        w.fell.clear();
+        w.saw_units = !w.last.empty();
+        return;
+    }
+    if (!w.on) return;
+    const std::map<uint64_t, bool> now = player_units();
+    if (now.empty()) return;
+    w.saw_units = true;
+    for (const auto& [person, down] : now) {
+        const auto was = w.last.find(person);
+        if (down && was != w.last.end() && !was->second) w.fell.emplace(person, rewinds);
+    }
+    for (auto it = w.fell.begin(); it != w.fell.end();) {   // standing again after a rewind since the fall: taken back
+        const auto n = now.find(it->first);
+        if (n != now.end() && !n->second && rewinds != it->second) it = w.fell.erase(it);
+        else ++it;
+    }
+    w.last = now;
+}
+
 void mem_look(const std::string& dir) {
     const uint64_t gs = game_state();
     uint64_t table = 0;
@@ -332,12 +506,14 @@ void mem_look(const std::string& dir) {
         g_mem_table = table, g_mem_id = id, g_mem_dir = dir, g_mem_based = true;
         g_mem_true = mem_events(gs, table, false);
         g_mem_pending.clear();
+        watch_look(gs, table, id, dir, true);
         if (!g_mem_true.empty()) {
             rl_ach_save_loaded();
             for (const std::string& e : g_mem_true) send(e, true);
         }
         return;
     }
+    watch_look(gs, table, id, dir, false);
     const bool final_was = g_mem_true.count("beat_game") != 0;
     std::set<std::string> now = mem_events(gs, table, !final_was);
     std::set<std::string> fresh;

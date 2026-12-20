@@ -279,6 +279,10 @@ constexpr BuildTable k131072 = {
             .kGetText = 0x1718dc0,
             .kShopA = 0x16d7330,
         },
+    .achieve =
+        {
+            .kUnitPool = 0x220a350,
+        },
 };
 
 constexpr BuildTable k120 = {
@@ -550,6 +554,10 @@ constexpr BuildTable k120 = {
             .kVtShop = 0x2105bd0,
             .kGetText = 0x1737850,
             .kShopA = 0x16f5ad0,
+        },
+    .achieve =
+        {
+            .kUnitPool = 0x224a358,
         },
 };
 
