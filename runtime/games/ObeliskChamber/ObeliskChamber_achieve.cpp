@@ -39,6 +39,11 @@
 //                               clear record (best difficulty of the Part 3 route) and the mode.
 //   paralogue_<hero>, _all      the game's per-paralogue clear flags
 //   <deed>_<n>                  Notable Deeds counters crossing our thresholds (kDeeds); rewind_first from the rewind record
+//   salvation_25                the in-battle support counter (the one the game's support salvation deed counts)
+//   repair_region               a Part 3 region's repair counter reaching its number of places (kRegions)
+//   skill_s                     any unit in the player's army (or resting) with a skill level at S or above (unit skill bytes)
+//   deeds_50, deeds_all         Notable Deed tiers earned (each tier's status variable; kDeedTiers), looked at every 10 s
+//   recruit_all_<lord>          in that lord's Part 1, everyone in kCompanies for the route has joined (in the army, resting, or fallen)
 //   chapter_no_loss             a chapter of Part 1 or later watched from its start in which none of the player's units fell (a rewind
 //                               past the fall takes it back); cleared = the chapter number going up on the route, or the part
 //   chapter_no_rewind_hard      a Part 3 chapter watched the same way, the rewind record unchanged, on Hard or Lunatic
@@ -290,7 +295,112 @@ constexpr Deed kDeeds[] = {
     {0x27328bd201aca43b, 1, "support_a_1"},    {0x27328bd201aca43b, 10, "support_a_10"}, {0xa6e562d523a7a96e, 50, "gifts_50"},
     {0x8749a7c6a0b99107, 100, "searches_100"}, {0x042cf71216f518a2, 25, "rare_25"},      {0xff66e516c2f3210d, 200, "ore_200"},
     {0xeab44f27730acddc, 10, "feasts_10"},     {0x6b85a3f7e7d753ab, 20, "perform_20"},   {0x75cf93712f6582a3, 10, "exams_10"},
-    {0xe0b74c36cf31971f, 10, "dungeons_10"},   {0x627ecba7f37fa16c, 1, "rewind_first"},
+    {0xe0b74c36cf31971f, 10, "dungeons_10"},   {0x627ecba7f37fa16c, 1, "rewind_first"},  {0xe63a21e08a922825, 25, "salvation_25"},
+};
+
+// Part 3 repairs: each region's repair counter and how many places it has (the game's own deed target for it). repair_region: any one
+// region complete.
+struct Region {
+    uint64_t hash;
+    int32_t places;
+};
+constexpr Region kRegions[] = {
+    {0x5130966f58c434de, 3}, {0x43839855c452ba0c, 4}, {0xdeef8e6358f4877f, 3}, {0xb3e2f27e198d15a5, 4}, {0x9946aba02fda91cd, 5},
+    {0x45d2494172176b4f, 6}, {0x426b0b96e111d5c7, 1}, {0xbdaef69ea6cf52bf, 4}, {0x58e12fd6920322ce, 4}, {0xb0dee2caf69a3c85, 3},
+    {0x825ed85c08f4fec3, 5}, {0x796a62ac7abd16ba, 3}, {0xdd7d237f505f1c4a, 1}, {0x574eebbc8686b65a, 1},
+};
+
+// Notable Deeds: every tier of every deed has its own status variable (0 not earned, 1 earned, 2 claimed), 418 in the base game's deed
+// list (read from its RomFS; an update that adds deeds isn't covered: only tiers found in the table count, and deeds_all needs them all).
+constexpr uint64_t kDeedTiers[] = {
+    0xc3699182ccc4bad6, 0x9de8820eb2da48d6, 0x9de8820eb2da48d5, 0x9de8820eb2da48d4, 0x9de8820eb2da48d3, 0x9de8820eb2da48d2,
+    0x9de8820eb2da48d1, 0x9de8820eb2da48d0, 0x9de8820eb2da48df, 0x98442e21cb038130, 0x1d204f74a17dab8c, 0x1d204f74a17dab8f,
+    0x1d204f74a17dab8e, 0x1d204f74a17dab89, 0x1d204f74a17dab88, 0x1d204f74a17dab8b, 0x1d204f74a17dab8a, 0x1d204f74a17dab85,
+    0x1d204f74a17dab84, 0x6664c50c5ed7a67b, 0x2abca3c3b61f588b, 0x2abca3c3b61f5888, 0x2abca3c3b61f5889, 0x2abca3c3b61f588e,
+    0x2abca3c3b61f588f, 0x2abca3c3b61f588c, 0x2abca3c3b61f588d, 0x2abca3c3b61f5882, 0x2abca3c3b61f5883, 0x7205467488516f72,
+    0x3df84d2ce9c145da, 0x3df84d2ce9c145d9, 0x3df84d2ce9c145d8, 0x3df84d2ce9c145df, 0x3df84d2ce9c145de, 0x3df84d2ce9c145dd,
+    0x3df84d2ce9c145dc, 0x3df84d2ce9c145d3, 0x3df84d2ce9c145d2, 0x99d6e610e0de8be2, 0x4ceff0d671725a0a, 0x4ceff0d671725a09,
+    0x4ceff0d671725a08, 0x4ceff0d671725a0f, 0x4ceff0d671725a0e, 0x4ceff0d671725a0d, 0x4ceff0d671725a0c, 0x4ceff0d671725a03,
+    0x4ceff0d671725a02, 0x2e104662c54efece, 0x2e104662c54efecf, 0x2e104662c54efecc, 0x2e104662c54efecd, 0xdb0971115a567e79,
+    0x3137082df53498f6, 0xd397f3cb4db9cfb7, 0xe37a1bbcc09f41a9, 0x5e355d9f5a79e76c, 0xde708b09aaa8f14b, 0x99a0aec05fbbd1cc,
+    0xc3c53a60835ccb35, 0x752b9ac4ad3f6a95, 0x899633b0da8ad7f2, 0x7a266d31cd9c825a, 0x7a266d31cd9c8259, 0x42e14a073ef2cbd6,
+    0x2f8164dff74e01d6, 0x2f8164dff74e01d5, 0xc49d45f32cfbd766, 0x5c218dcd33207c26, 0x5c218dcd33207c25, 0x5c218dcd33207c24,
+    0xf76c21fd8b35ccc5, 0x9c55f97799bab291, 0x9c55f97799bab292, 0x9c55f97799bab293, 0x9c55f97799bab294, 0x8bbca52aebeff8a6,
+    0xbd45e163d2fb6968, 0xdab1af03dd6e13ca, 0xd0e2645a04993a11, 0xd4d31a46aa1b7328, 0xc402d15e7bd15ff4, 0xc402d15e7bd15ff7,
+    0xc402d15e7bd15ff6, 0xc402d15e7bd15ff1, 0xd5f53d1adbb579a7, 0xef18b08a0e3d479f, 0xef18b08a0e3d479c, 0xef18b08a0e3d479d,
+    0xef18b08a0e3d479a, 0xef18b08a0e3d479b, 0xef18b08a0e3d4798, 0x4169e09ecf73f59c, 0x320fc94af7940740, 0x320fc94af7940743,
+    0x320fc94af7940742, 0x320fc94af7940745, 0x17cd02d8b9659b47, 0xecc0b2e6008463ff, 0xecc0b2e6008463fc, 0xecc0b2e6008463fd,
+    0xecc0b2e6008463fa, 0x83de73b842a71131, 0x0b19cfeaf361f1a5, 0x0b19cfeaf361f1a6, 0x0b19cfeaf361f1a7, 0x0b19cfeaf361f1a0,
+    0xd5bab9e2a4373d66, 0xfc296457c315d226, 0xfc296457c315d225, 0xfc296457c315d224, 0xfc296457c315d223, 0xfc296457c315d222,
+    0xfc296457c315d221, 0xd3ed0a1932bab6a9, 0xbddffa7a1d31982d, 0xbddffa7a1d31982e, 0xbddffa7a1d31982f, 0xbddffa7a1d319828,
+    0xbddffa7a1d319829, 0xbddffa7a1d31982a, 0x7c6acd01101c9db0, 0x7ac945ae2fc8bc0c, 0x7ac945ae2fc8bc0f, 0x7ac945ae2fc8bc0e,
+    0x7ac945ae2fc8bc09, 0x79ae530f23c044f6, 0x210c60a0c0ddc836, 0x210c60a0c0ddc835, 0x210c60a0c0ddc834, 0x210c60a0c0ddc833,
+    0x210c60a0c0ddc832, 0x210c60a0c0ddc831, 0x9a59f5f31d27e65e, 0x0248d019d965882e, 0x0248d019d965882d, 0x0248d019d965882c,
+    0x0248d019d965882b, 0x0248d019d965882a, 0x0248d019d9658829, 0x947cb94ee0f46bda, 0x796f00039a7b2c72, 0x796f00039a7b2c71,
+    0x796f00039a7b2c70, 0x796f00039a7b2c77, 0x12283c07eab37f7f, 0x1105d6c8bfcaa427, 0x1105d6c8bfcaa424, 0x1105d6c8bfcaa425,
+    0x1105d6c8bfcaa422, 0x848f26c4dd0a314c, 0x1b601e9bd2f0dd30, 0x1b601e9bd2f0dd33, 0x1b601e9bd2f0dd32, 0x1b601e9bd2f0dd35,
+    0x10793b9a2888f541, 0x0bf32db3d9e971f5, 0x0bf32db3d9e971f6, 0x0bf32db3d9e971f7, 0x0bf32db3d9e971f0, 0x68d66a513cfcfda4,
+    0x853b291114b583d8, 0x853b291114b583db, 0x853b291114b583da, 0x853b291114b583dd, 0x853b291114b583dc, 0x3dceb4b215491583,
+    0xf8d462f761cde743, 0xf8d462f761cde740, 0xf8d462f761cde741, 0xf8d462f761cde746, 0xf8d462f761cde747, 0xf8d462f761cde744,
+    0xf8d462f761cde745, 0xf8d462f761cde74a, 0xf8d462f761cde74b, 0x9ecb6d5b30dff6e9, 0x9ecb6d5b30dff6e8, 0x9ecb6d5b30dff6eb,
+    0x9ecb6d5b30dff6ea, 0x9ecb6d5b30dff6ed, 0x9ecb6d5b30dff6ec, 0x9ecb6d5b30dff6ef, 0x9ecb6d5b30dff6ee, 0x9ecb6d5b30dff6e1,
+    0x9ecb6d5b30dff6e0, 0x20fb02749cf47dbf, 0xc3a164c2ea26f5e7, 0xc3a164c2ea26f5e4, 0xc3a164c2ea26f5e5, 0xc3a164c2ea26f5e2,
+    0xc3a164c2ea26f5e3, 0xc3a164c2ea26f5e0, 0xc3a164c2ea26f5e1, 0xc3a164c2ea26f5ee, 0xc3a164c2ea26f5ef, 0x92341e33e033d7b5,
+    0x92341e33e033d7b4, 0x92341e33e033d7b7, 0x92341e33e033d7b6, 0x92341e33e033d7b1, 0x097defd7e2c74c19, 0x5d243c38a296c71d,
+    0x5d243c38a296c71e, 0x5d243c38a296c71f, 0x5d243c38a296c718, 0x5d243c38a296c719, 0x5d243c38a296c71a, 0x5d243c38a296c71b,
+    0x5d243c38a296c714, 0xe35b975bf04d71d5, 0x007343690c00af21, 0x007343690c00af22, 0x007343690c00af23, 0x007343690c00af24,
+    0x007343690c00af25, 0x007343690c00af26, 0x007343690c00af27, 0x007343690c00af28, 0x8186366cc5f6ea38, 0x4d9555e37aabb104,
+    0x4d9555e37aabb107, 0x4d9555e37aabb106, 0x4d9555e37aabb101, 0x4d9555e37aabb100, 0x4d9555e37aabb103, 0x4d9555e37aabb102,
+    0x4d9555e37aabb10d, 0x4509918be97babe4, 0xf7d7d16866015298, 0xf7d7d1686601529b, 0xf7d7d1686601529a, 0xf7d7d1686601529d,
+    0xf7d7d1686601529c, 0xf7d7d1686601529f, 0xf7d7d1686601529e, 0xf7d7d16866015291, 0xe98b48a7e91290c7, 0x920ff7b4ebe8357f,
+    0x920ff7b4ebe8357c, 0x920ff7b4ebe8357d, 0x920ff7b4ebe8357a, 0x920ff7b4ebe8357b, 0x920ff7b4ebe83578, 0x920ff7b4ebe83579,
+    0x920ff7b4ebe83576, 0x920ff7b4ebe83577, 0x1957676cdb92e6fd, 0x76086ae252306e85, 0xcb7c1080f8cb00d1, 0xcb7c1080f8cb00d2,
+    0xcb7c1080f8cb00d3, 0xcb7c1080f8cb00d4, 0xcb7c1080f8cb00d5, 0xcb7c1080f8cb00d6, 0xcb7c1080f8cb00d7, 0xcb7c1080f8cb00d8,
+    0xcb7c1080f8cb00d9, 0x8ed0dc26c0f26313, 0x19eec9f8362bf7ad, 0xe3fb7c2199028b49, 0xe3fb7c2199028b4a, 0xe3fb7c2199028b4b,
+    0xe3fb7c2199028b4c, 0xe3fb7c2199028b4d, 0xe3fb7c2199028b4e, 0xe3fb7c2199028b4f, 0xe3fb7c2199028b40, 0xe3fb7c2199028b41,
+    0x66df3616ff52ad3b, 0x3bfdc235854d6c27, 0x40d0f960d89a9e1f, 0x40d0f960d89a9e1c, 0x40d0f960d89a9e1d, 0x40d0f960d89a9e1a,
+    0x40d0f960d89a9e1b, 0x40d0f960d89a9e18, 0x40d0f960d89a9e19, 0x40d0f960d89a9e16, 0x40d0f960d89a9e17, 0xbdb5de900ebaae9d,
+    0x639d9ee49e78dad1, 0xad8f07144104f585, 0xad8f07144104f586, 0xad8f07144104f587, 0xad8f07144104f580, 0xad8f07144104f581,
+    0xad8f07144104f582, 0xad8f07144104f583, 0xad8f07144104f58c, 0xad8f07144104f58d, 0xeefe8c6a7b6d30cf, 0x6d934388a536f229,
+    0x6380e4d012d99fad, 0x6380e4d012d99fae, 0x6380e4d012d99faf, 0x6380e4d012d99fa8, 0x6380e4d012d99fa9, 0x6380e4d012d99faa,
+    0x6380e4d012d99fab, 0x6380e4d012d99fa4, 0xc470b37838fb4b5e, 0xce4269be8acfb52e, 0xce4269be8acfb52d, 0xce4269be8acfb52c,
+    0xce4269be8acfb52b, 0xce4269be8acfb52a, 0xce4269be8acfb529, 0xce4269be8acfb528, 0xce4269be8acfb527, 0xce4269be8acfb526,
+    0x1a00ac94b00c5b56, 0x1ab37b03dda47d56, 0x1ab37b03dda47d55, 0x1ab37b03dda47d54, 0x1ab37b03dda47d53, 0x1ab37b03dda47d52,
+    0x1ab37b03dda47d51, 0x5e98411545568214, 0xa8527290d459f9c8, 0xa8527290d459f9cb, 0xa8527290d459f9ca, 0xa8527290d459f9cd,
+    0xa8527290d459f9cc, 0xa8527290d459f9cf, 0x48d50e9d62cd7e14, 0x0dc74a6c05dc55c8, 0x0dc74a6c05dc55cb, 0x0dc74a6c05dc55ca,
+    0x0dc74a6c05dc55cd, 0x0dc74a6c05dc55cc, 0x0dc74a6c05dc55cf, 0x771e16705e2d5158, 0xf10956dbe7139564, 0xf10956dbe7139567,
+    0xf10956dbe7139566, 0xf10956dbe7139561, 0xf10956dbe7139560, 0xf10956dbe7139563, 0xaa2ed56245bf7ad8, 0x2ef53b14eb48bae4,
+    0x2ef53b14eb48bae7, 0x2ef53b14eb48bae6, 0x2ef53b14eb48bae1, 0x2ef53b14eb48bae0, 0x4145b931b94ad607, 0x0d20d1d9b4d2333f,
+    0x0d20d1d9b4d2333c, 0x0d20d1d9b4d2333d, 0x0d20d1d9b4d2333a, 0x0d20d1d9b4d2333b, 0x0d20d1d9b4d23338, 0x0d20d1d9b4d23339,
+    0x0d20d1d9b4d23336, 0x569678ac1f0dadf1, 0xb9939035765025e5, 0xb9939035765025e6, 0xb9939035765025e7, 0xb9939035765025e0,
+    0xb9939035765025e1, 0xb9939035765025e2, 0xb9939035765025e3, 0xb9939035765025ec, 0x44f3d4fdfdf654fa, 0x0fafafcbc3c0e252,
+    0x0fafafcbc3c0e251, 0x0fafafcbc3c0e250, 0x0fafafcbc3c0e257, 0x0fafafcbc3c0e256, 0x0fafafcbc3c0e255, 0x0fafafcbc3c0e254,
+    0x0fafafcbc3c0e25b, 0x72f7fb9082de5d4d, 0xf5fcd2ecdcf1b229, 0xf5fcd2ecdcf1b22a, 0xf5fcd2ecdcf1b22b, 0xf5fcd2ecdcf1b22c,
+    0xf5fcd2ecdcf1b22d, 0xf5fcd2ecdcf1b22e, 0xf5fcd2ecdcf1b22f, 0xf5fcd2ecdcf1b220, 0x67a1fae6d5aa44cd, 0xd609e8c2bce045a9,
+    0xd609e8c2bce045aa, 0xd609e8c2bce045ab, 0xd609e8c2bce045ac, 0xd609e8c2bce045ad, 0xd609e8c2bce045ae, 0x4a4fcc5692c88cd7,
+    0xd048029670aeb3cf, 0xd048029670aeb3cc, 0xd048029670aeb3cd, 0x44dc51dfdffc2716, 0xf476ff6fc4368596, 0xf476ff6fc4368595,
+    0xf476ff6fc4368594, 0xb410f9014ae773da, 0x48c15fad0be08450, 0xb827686abace313b, 0x1dd87289d7a8f639, 0x1f7f51c02bbb10c9,
+    0xb54be9e4b50c867b, 0x2cbe0ad77310a7e3, 0xffc1a40391050113, 0x7172bef15725be22, 0xe632a8a25e15a5c9, 0xdc279e4b53c4d05f,
+    0xa56522013b0a5846, 0xb019c0911db14746, 0x6dd97c688b12e37e, 0x8d27e79b9d75970a, 0x6c45ee76aad670a2, 0x6c45ee76aad670a1,
+    0x6c45ee76aad670a0, 0x6c45ee76aad670a7, 0x6c45ee76aad670a6, 0x6c45ee76aad670a5,
+};
+constexpr int kDeedsSome = 50;
+constexpr auto kDeedsEvery = std::chrono::seconds(10);   // 418 lookups: not every second
+
+// Recruitment: who can have joined by the end of each lord's Part 1, by the person's id (the serial byte at +0x30 of their person row):
+// the starting army besides the lord, and the people a scout can win on that route. Only ones we're sure a Part 1 player can get are listed
+// (other lords' retainers that need their lord's paralogue first, joins with later dates and unsure story joins are left out), so the
+// achievement may ask for a few less than everyone, never for someone out of reach. Hand-made from the game's scout conditions (Dec 20 2026).
+constexpr uint64_t kPersonId = 0x30;
+struct Company {
+    uint8_t route;   // the game's route number (1-4: Cai, Dietrich, Theodora, Leda; kLords order)
+    std::vector<uint8_t> ids;
+};
+const Company kCompanies[] = {
+    {1, {2, 3, 7, 8, 9, 12, 13, 16, 17, 18, 22, 23, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
+    {2, {11, 3, 7, 8, 9, 16, 18, 22, 23, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
+    {3, {20, 21, 3, 7, 8, 12, 13, 16, 17, 18, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
+    {4, {30, 31, 33, 3, 7, 8, 9, 12, 13, 16, 17, 18, 22, 23, 26, 27, 28, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
 };
 
 uint64_t game_state() {
@@ -301,25 +411,38 @@ uint64_t game_state() {
 
 uint64_t reduce(uint64_t h, uint64_t count) { return (count & (count - 1)) == 0 ? h & (count - 1) : h % count; }
 
-// The value of the variable with this hash; missing (or the table not there): 0.
-int32_t var(uint64_t table, uint64_t key) {
-    uint64_t buckets = 0, count = 0, size = 0;
-    if (!rd(table + kMapBuckets, &buckets) || !rd(table + kMapCount, &count) || !rd(table + kMapSize, &size) || !count || !size ||
-        count > (1u << 24))
-        return 0;
+// The variable with this hash: true and its value, or false when it isn't in the table (or the table can't be read).
+struct VarMap {
+    uint64_t buckets = 0, count = 0;
+};
+bool read_map(uint64_t table, VarMap* m) {
+    uint64_t size = 0;
+    return rd(table + kMapBuckets, &m->buckets) && rd(table + kMapCount, &m->count) && rd(table + kMapSize, &size) && m->count && size &&
+           m->count <= (1u << 24);
+}
+bool find_in(const VarMap& m, uint64_t key, int32_t* out) {
+    const uint64_t buckets = m.buckets, count = m.count;
     const uint64_t idx = reduce(key, count);
     uint64_t p = 0;
-    if (!rd(buckets + idx * 8, &p) || !p || !rd(p + kNodeNext, &p)) return 0;   // the bucket holds the node before its first one
+    if (!rd(buckets + idx * 8, &p) || !p || !rd(p + kNodeNext, &p)) return false;   // the bucket holds the node before its first one
     for (int steps = 0; p && steps < 256; ++steps) {
         uint64_t h = 0, k = 0, v = 0;
-        if (!rd(p + kNodeHash, &h)) return 0;
+        if (!rd(p + kNodeHash, &h)) return false;
         if (h == key) {
-            int32_t value = 0;
-            if (rd(p + kNodeKey, &k) && k == key && rd(p + kNodeVar, &v) && rd(v + kVarValue, &value)) return value;
-        } else if (reduce(h, count) != idx) return 0;
-        if (!rd(p + kNodeNext, &p)) return 0;
+            if (rd(p + kNodeKey, &k) && k == key && rd(p + kNodeVar, &v) && rd(v + kVarValue, out)) return true;
+        } else if (reduce(h, count) != idx) return false;
+        if (!rd(p + kNodeNext, &p)) return false;
     }
-    return 0;
+    return false;
+}
+bool find_var(uint64_t table, uint64_t key, int32_t* out) {
+    VarMap m;
+    return read_map(table, &m) && find_in(m, key, out);
+}
+// Its value; missing: 0.
+int32_t var(uint64_t table, uint64_t key) {
+    int32_t v = 0;
+    return find_var(table, key, &v) ? v : 0;
 }
 
 uint64_t g_mem_table = 0;
@@ -329,11 +452,39 @@ uint64_t g_mem_writes = 0;           // the game's save writes at the last look
 bool g_mem_based = false;
 std::set<std::string> g_mem_true;    // what the variables showed (sticky)
 std::set<std::string> g_mem_pending; // new at the last look: sent if the next look still shows them
+int g_mem_grace = 0;                 // looks after a re-base in which anything new still counts as the load's (units fill in after it)
+constexpr int kGrace = 5;
 Clock::time_point g_mem_at{};
+
+bool any_skill_s();                      // below, with the unit pool
+std::set<uint8_t> joined_ids();          // the same
+
+// Deed tiers earned and found, looked at every kDeedsEvery (or now, `fresh`).
+int g_deeds_earned = 0, g_deeds_found = 0, g_deeds_prev = 0;   // earned at this count and the one before
+Clock::time_point g_deeds_at{};
+void deeds_count(uint64_t table, bool fresh) {
+    const Clock::time_point now = Clock::now();
+    if (!fresh && now < g_deeds_at) return;
+    g_deeds_at = now + kDeedsEvery;
+    int earned = 0, found = 0;
+    VarMap m;
+    if (!read_map(table, &m)) return;
+    for (uint64_t h : kDeedTiers) {
+        int32_t v = 0;
+        if (!find_in(m, h, &v)) continue;
+        ++found;
+        if (v >= 1) ++earned;
+    }
+    if (found != g_deeds_found)
+        NXLOG_I(kTag, "achievements: %d of %zu deed tiers found in the game's variables", found, std::size(kDeedTiers));
+    g_deeds_prev = fresh ? earned : g_deeds_earned;
+    g_deeds_earned = earned, g_deeds_found = found;
+}
 
 // What the variables show now. `live_final`: if the final clear flag is on, read the difficulty as it is now (a clear happening in play)
 // rather than from the clear record (a loaded save).
-std::set<std::string> mem_events(uint64_t gs, uint64_t table, bool live_final) {
+// `fresh_deeds`: count the deed tiers now (a re-base) rather than at their 10 s pace.
+std::set<std::string> mem_events(uint64_t gs, uint64_t table, bool live_final, bool fresh_deeds = false) {
     std::set<std::string> ev;
     for (size_t i = 0; i < 4; ++i)
         if (var(table, kPart1Clear[i]) != 0) ev.insert(std::string("part1_clear_") + kLords[i].key);
@@ -343,6 +494,24 @@ std::set<std::string> mem_events(uint64_t gs, uint64_t table, bool live_final) {
         ev.insert("paralogue_all");
     for (const Deed& d : kDeeds)
         if (var(table, d.hash) >= d.at_least) ev.insert(d.event);
+    for (const Region& r : kRegions)
+        if (var(table, r.hash) >= r.places) ev.insert("repair_region");
+    if (any_skill_s()) ev.insert("skill_s");
+    deeds_count(table, fresh_deeds);
+    // two counts 10 s apart must agree (the one-second two-look check would see one cached count twice)
+    const int earned = std::min(g_deeds_earned, g_deeds_prev);
+    if (earned >= kDeedsSome) ev.insert("deeds_50");
+    if (g_deeds_found == static_cast<int>(std::size(kDeedTiers)) && earned == g_deeds_found) ev.insert("deeds_all");
+    uint8_t route = 0;
+    int32_t part = 0;
+    if (rd(gs + kGsRoute, &route) && rd(gs + kGsPart, &part) && part == 1) {
+        for (const Company& c : kCompanies) {
+            if (c.route != route || c.route < 1 || c.route > 4) continue;
+            const std::set<uint8_t> joined = joined_ids();
+            if (std::all_of(c.ids.begin(), c.ids.end(), [&](uint8_t id) { return joined.count(id) != 0; }))
+                ev.insert(std::string("recruit_all_") + kLords[c.route - 1].key);
+        }
+    }
     if (var(table, kPart3Clear) != 0) {
         ev.insert("beat_game");
         uint8_t mode = 0, best = kRecNone;
@@ -364,24 +533,56 @@ std::set<std::string> mem_events(uint64_t gs, uint64_t table, bool live_final) {
     return ev;
 }
 
-// The player's units: person -> fallen. Empty when the pool can't be read or holds none of the player's units (then nothing is judged).
-std::map<uint64_t, bool> player_units() {
-    std::map<uint64_t, bool> out;
+// Each unit in the pool with a person: fn(unit bytes, person row, force type). False when the pool can't be read.
+template <class Fn> bool each_unit(Fn&& fn) {
     uint64_t pool = 0, units = 0;
     const uint64_t at = g_build.achieve.kUnitPool;
     if (!at || !rd(g_base + at, &pool) || !pool || !rd(pool + kPoolUnits, &units) || !units || !mem::is_mapped(units, kUnits * kUnitSize) ||
         !mem::is_mapped(pool + kPoolForces, kForces * kForceSize))
-        return out;
+        return false;
     const auto* u = reinterpret_cast<const uint8_t*>(units);
     const uint64_t forces = pool + kPoolForces;
     for (size_t i = 0; i < kUnits; ++i, u += kUnitSize) {
         uint64_t person = 0, force = 0;
         std::memcpy(&person, u + kUnitPerson, 8);
         std::memcpy(&force, u + kUnitForce, 8);
-        if (!person || force < forces || force >= forces + kForces * kForceSize || reinterpret_cast<const uint8_t*>(force)[kForceType] != 0)
-            continue;
-        out[person] = (u[kUnitFlags] & kUnitFallen) != 0;
+        if (!person || force < forces || force >= forces + kForces * kForceSize) continue;
+        fn(u, person, reinterpret_cast<const uint8_t*>(force)[kForceType]);
     }
+    return true;
+}
+constexpr uint8_t kForcePlayer = 0, kForceAbsent = 4, kForceDead = 5;   // the game's force types (1-3 enemy / third / ally, 6 away)
+constexpr uint64_t kUnitSkills = 0x21c;   // 13 skill levels: 7 weapon / magic, an unused slot (7), 5 more; 11 = S, 12 = S+
+constexpr size_t kSkillCount = 13, kSkillUnused = 7;
+constexpr uint8_t kSkillS = 11;
+
+// Any unit in the player's army (or resting) with a skill at S or above.
+bool any_skill_s() {
+    bool found = false;
+    each_unit([&](const uint8_t* u, uint64_t, uint8_t force) {
+        if (force != kForcePlayer && force != kForceAbsent) return;
+        for (size_t k = 0; k < kSkillCount; ++k)
+            if (k != kSkillUnused && u[kUnitSkills + k] >= kSkillS) found = true;
+    });
+    return found;
+}
+
+// The people who have joined the player's army: in it, resting, or fallen after joining.
+std::set<uint8_t> joined_ids() {
+    std::set<uint8_t> out;
+    each_unit([&](const uint8_t*, uint64_t person, uint8_t force) {
+        uint8_t id = 0;
+        if ((force == kForcePlayer || force == kForceAbsent || force == kForceDead) && rd(person + kPersonId, &id)) out.insert(id);
+    });
+    return out;
+}
+
+// The player's units: person -> fallen. Empty when the pool can't be read or holds none of the player's units (then nothing is judged).
+std::map<uint64_t, bool> player_units() {
+    std::map<uint64_t, bool> out;
+    each_unit([&](const uint8_t* u, uint64_t person, uint8_t force) {
+        if (force == kForcePlayer) out[person] = (u[kUnitFlags] & kUnitFallen) != 0;
+    });
     return out;
 }
 
@@ -504,8 +705,9 @@ void mem_look(const std::string& dir) {
     } else if (!g_mem_based || table != g_mem_table || id != g_mem_id || dir != g_mem_dir) {
         // a load (or the first look): what is already true was earned before
         g_mem_table = table, g_mem_id = id, g_mem_dir = dir, g_mem_based = true;
-        g_mem_true = mem_events(gs, table, false);
+        g_mem_true = mem_events(gs, table, false, true);
         g_mem_pending.clear();
+        g_mem_grace = kGrace;
         watch_look(gs, table, id, dir, true);
         if (!g_mem_true.empty()) {
             rl_ach_save_loaded();
@@ -519,6 +721,15 @@ void mem_look(const std::string& dir) {
     std::set<std::string> fresh;
     for (const std::string& e : now)
         if (!g_mem_true.count(e)) fresh.insert(e);
+    if (g_mem_grace > 0) {   // just after a re-base: what shows up now came with the load
+        --g_mem_grace;
+        for (const std::string& e : fresh) {
+            send(e, true);
+            g_mem_true.insert(e);
+        }
+        g_mem_pending.clear();
+        return;
+    }
     // Two looks in a row (a second apart) before anything is sent, so a value read half-way through a change never counts.
     std::vector<std::string> ready;
     for (const std::string& e : fresh)
