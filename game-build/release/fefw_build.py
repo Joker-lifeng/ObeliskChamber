@@ -25,7 +25,9 @@ The build stamp (state.json, done.json) is the dump (main build ID, module hashe
 package that goes into ObeliskChamber.exe (lifter sources, main.sites, compile flags and processor variant, the SDK files with fefw_rt.lib). A release that
 changes any of them makes an older stamp stale: Set up then lifts and links again (the old ObeliskChamber.exe stays until the new
 one is linked over it) and compiles the units whose inputs changed (object_key: the unit's source, the headers, the flags, Zig's
-version). Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools only (no
+version). A build whose lifter inputs and compile inputs are those of the last finished one skips the lift and the compile and only links
+(lift_key, kept_objects: a release that changes the runtime alone); FEFW_BUILD_ALWAYS_LIFT=1 in the environment lifts anyway.
+Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools only (no
 dump check, well under a second) and prints one JSON line {"current": bool, "reason": text}; exit 0 current, 3 not.
 
 Resumable: a module's lift counts once its marker file is written, an object once it is renamed into place (its name carries
@@ -2406,6 +2408,55 @@ def prune_objects(cache, objects):
                     pass
 
 
+# A release that changes only the runtime or the files of the link step (tool_stamp: 'runtime', 'sdk') leaves the lifted code as it
+# was, yet Set up used to lift all six modules again just to find every object already in the cache (the generated sources are
+# deleted after each build). So a finished build records what its objects were made from in <objcache>/units.json, and a later
+# build with the same inputs goes straight to the link.
+UNITS_FORMAT = 1
+
+
+def lift_key(exefs, sites, plain_ranges=None, layout=None, entries=None):
+    """Everything the lifter's output depends on, as one hash: the lifter and its headers and game files (LIFTER), the Python that
+    runs it, and per module its NSO as lifted (after the mods' patches), its place and unit count, and the files lift() passes
+    (main's site list, the patched ranges, the code file layout, the mod entries)."""
+    if not isinstance(plain_ranges, dict):
+        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
+
+    def h(path):
+        return sha256(path) if path and os.path.isfile(path) else None
+    parts = [UNITS_FORMAT, tree_hash(RECOMP, LIFTER), sys.version]
+    for name, nso, base, index, shards in MODULES:
+        plain = plain_ranges.get(name)
+        parts.append([name, base, index, module_shards(name, shards), h(os.path.join(exefs, nso)), h(sites) if name == 'main' else None,
+                      h(plain), h(layout) if plain else None, h((entries or {}).get(name))])
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def kept_objects(cache, key, shared):
+    """{module: [object paths]} of the last finished build when it lifted the same inputs (lift_key) and compiled with the same
+    compiler, flags and headers (compile_inputs) and every one of its objects is still intact; else None (lift and compile)."""
+    rec = read_json(os.path.join(cache, 'units.json'))
+    if not isinstance(rec, dict) or rec.get('format') != UNITS_FORMAT or rec.get('lift') != key or rec.get('shared') != shared:
+        return None
+    objects = {}
+    for name, _, _, _, _ in MODULES:
+        d = os.path.join(cache, name)
+        names = (rec.get('objects') or {}).get(name)
+        if not names or not isinstance(names, list) or not os.path.isdir(d):
+            return None
+        have = {os.path.basename(p) for p in cached_objects(d).values()}
+        if not set(names) <= have:
+            return None
+        objects[name] = [os.path.join(d, n) for n in names]
+    return objects
+
+
+def write_units(cache, key, shared, objects):
+    """Record what the objects of a finished build were made from (kept_objects)."""
+    write_json(os.path.join(cache, 'units.json'), {'format': UNITS_FORMAT, 'lift': key, 'shared': shared,
+                                                   'objects': {n: sorted(os.path.basename(p) for p in ps) for n, ps in objects.items()}})
+
+
 def compile_all(runner, gen, cache, jobs, env, variant):
     """Compile every unit that has no object in the cache yet -> {module: [object paths]} for link."""
     units = []
@@ -2784,16 +2835,27 @@ def main():
         env['ZIG_LOCAL_CACHE_DIR'] = os.path.join(build, 'zig-cache')
         gen, obj = os.path.join(build, 'lift'), os.path.join(build, 'obj')
         t = time.time()
-        lift(runner, plain, gen, a.jobs, sites, plain_ranges, layout_path, entry_paths)
-        times['lift'] = round(time.time() - t, 1)
-        t = time.time()
         # a profile-guided build's objects are not kept: the key does not cover the profile's contents
-        cache = os.path.join(obj, 'objcache') if PGO['gen'] or PGO['use'] else cache_dir
-        objects = compile_all(runner, gen, cache, a.jobs, env, variant)
-        times['compile'] = round(time.time() - t, 1)
+        pgo = bool(PGO['gen'] or PGO['use'])
+        cache = os.path.join(obj, 'objcache') if pgo else cache_dir
+        # the same game code as the last finished build (lift_key) compiled the same way: its objects are linked as they are
+        units_key = lift_key(plain, sites, plain_ranges, layout_path, entry_paths)
+        shared = compile_inputs(runner, env, variant)
+        objects = None if pgo or os.environ.get('FEFW_BUILD_ALWAYS_LIFT') else kept_objects(cache, units_key, shared)
+        if objects:
+            progress('lift', len(MODULES), len(MODULES), 'The game code is unchanged since the last build: nothing to translate or compile')
+            times['lift'] = times['compile'] = 0.0
+        else:
+            lift(runner, plain, gen, a.jobs, sites, plain_ranges, layout_path, entry_paths)
+            times['lift'] = round(time.time() - t, 1)
+            t = time.time()
+            objects = compile_all(runner, gen, cache, a.jobs, env, variant)
+            times['compile'] = round(time.time() - t, 1)
         t = time.time()
         exe = link(runner, objects, obj, game, env, variant, lambda: shelve_other(game, want['main_build_id']))
         prune_objects(cache, objects)
+        if not pgo:
+            write_units(cache, units_key, shared, objects)
         live = os.path.join(game, 'exefs')
         os.makedirs(live, exist_ok=True)
         for n in EXEFS_FILES:

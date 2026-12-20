@@ -77,6 +77,41 @@ def main():
             pass                                                         # an object a power loss left empty
         write(os.path.join(cache, 'main', 'c_000.0.o.tmp'), 'half')      # a stopped build's leftover
         assert build()[0] == ['rtld/module_rtld.cpp']
+
+        # units.json: a later build with the same lifter inputs and compile inputs links the kept objects without lifting
+        exefs = os.path.join(d, 'exefs')
+        for _, nso, _, _, _ in f.MODULES:
+            write(os.path.join(exefs, nso), 'code of ' + nso)
+        sites = os.path.join(d, 'main.sites')
+        write(sites, 'inline 7100000000\n')
+        write(os.path.join(f.RECOMP, 'nxrecomp', 'program.py'), 'lifter')
+        objects = build()[1]
+        shared = f.compile_inputs(zig, {}, 'fma')
+        key = f.lift_key(exefs, sites)
+        assert f.kept_objects(cache, key, shared) is None                # no record yet
+        f.write_units(cache, key, shared, objects)
+        kept = f.kept_objects(cache, key, shared)
+        assert {n: sorted(p) for n, p in kept.items()} == {n: sorted(p) for n, p in objects.items()}
+        assert f.lift_key(exefs, sites) == key
+        write(sites, 'inline 7100000004\n')                              # a mod's site, a patched NSO, a changed lifter: lift
+        assert f.kept_objects(cache, f.lift_key(exefs, sites), shared) is None
+        write(sites, 'inline 7100000000\n')
+        write(os.path.join(exefs, 'sdk'), 'patched')
+        assert f.lift_key(exefs, sites) != key
+        write(os.path.join(exefs, 'sdk'), 'code of sdk')
+        write(os.path.join(f.RECOMP, 'nxrecomp', 'program.py'), 'lifter 2')
+        assert f.lift_key(exefs, sites) != key
+        write(os.path.join(f.RECOMP, 'nxrecomp', 'program.py'), 'lifter')
+        assert f.lift_key(exefs, sites) == key
+        ranges = os.path.join(d, 'plain_main.txt')
+        write(ranges, '0 4\n')
+        assert f.lift_key(exefs, sites, {'main': ranges}) != key        # mod code lifted from patched ranges
+        zig.version = '1.2'                                              # another compiler: compile
+        assert f.kept_objects(cache, key, f.compile_inputs(zig, {}, 'fma')) is None
+        zig.version = '1.1'
+        assert f.kept_objects(cache, key, f.compile_inputs(zig, {}, 'compat')) is None
+        os.remove(kept['subsdk1'][0])                                    # an object gone: lift and compile
+        assert f.kept_objects(cache, key, shared) is None
     print('ok')
 
 
