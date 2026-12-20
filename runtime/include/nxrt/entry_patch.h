@@ -21,15 +21,16 @@ struct EntryPatch {
 // The bytes -fpatchable-function-entry=5 puts at a function's start (clang/LLVM on x86-64: `nopl 0x8(%rax,%rax)`).
 extern const uint8_t kEntryNop[5];
 
-// Whether host code at `code` starts with kEntryNop (a build with patch_entry), or already with an entry jump (patched before).
+// Whether host code at `code` starts with kEntryNop (a build with patch_entry), or with a jump entry_patch_host wrote there.
 bool entry_patchable(const void* code);
 
-// Redirects each patch's function: its entry no-op becomes a jump to `fn`, and `fn` is registered for indirect calls (fn_register).
-// A function that is not registered, or whose code has no entry no-op, is left alone and named in *problems (one line each).
-// Returns how many were redirected. Not thread safe: call before guest threads start.
+// Redirects each patch's function: its entry no-op (or a jump an earlier call wrote there) becomes a jump to `fn`. Indirect calls
+// reach `fn` through that jump (the function table keeps the original). All or nothing: if any function is not registered or has
+// no entry no-op (a build without patch_entry, a native routine), nothing is written and each is named in *problems (one line
+// each). Returns how many were redirected. Not thread safe: call before guest threads start.
 size_t entry_patch_apply(const EntryPatch* patches, size_t count, std::string* problems = nullptr);
 
-// Test hook: redirect host function `from` (which must start with kEntryNop or an earlier entry jump) to `to`.
+// Redirect host function `from` (which must be entry_patchable) to `to`. Also the test hook.
 bool entry_patch_host(void* from, const void* to);
 
 }  // namespace nxrt

@@ -35,7 +35,15 @@ struct Block {
     size_t used = 0, size = 0;
 };
 std::vector<Block> g_blocks;
+std::vector<uintptr_t> g_patched;               // functions this file redirected (a second patch may replace their jump)
 std::mutex g_lock;
+
+bool patched_here(const void* code) {
+    const uintptr_t a = reinterpret_cast<uintptr_t>(code);
+    for (uintptr_t p : g_patched)
+        if (p == a) return true;
+    return false;
+}
 
 #ifdef _WIN32
 uint8_t* alloc_near(uintptr_t at, size_t size) {
@@ -52,11 +60,22 @@ uint8_t* alloc_near(uintptr_t at, size_t size) {
             want &= ~(gran - 1);
             MEMORY_BASIC_INFORMATION mbi;
             if (!VirtualQuery(reinterpret_cast<void*>(want), &mbi, sizeof(mbi)) || mbi.State != MEM_FREE) continue;
-            void* p = VirtualAlloc(reinterpret_cast<void*>(want), size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            void* p = VirtualAlloc(reinterpret_cast<void*>(want), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
             if (p) return static_cast<uint8_t*>(p);
         }
     }
     return nullptr;
+}
+
+void seal(void* at, size_t n) {           // a jump block: executable, not writable, between writes
+    DWORD old = 0;
+    VirtualProtect(at, n, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, n);
+}
+
+void unseal(void* at, size_t n) {
+    DWORD old = 0;
+    VirtualProtect(at, n, PAGE_READWRITE, &old);
 }
 
 bool write_code(void* at, const void* bytes, size_t n) {
@@ -70,6 +89,8 @@ bool write_code(void* at, const void* bytes, size_t n) {
 }
 #else
 uint8_t* alloc_near(uintptr_t, size_t) { return nullptr; }
+void seal(void*, size_t) {}
+void unseal(void*, size_t) {}
 bool write_code(void*, const void*, size_t) { return false; }
 #endif
 
@@ -90,24 +111,29 @@ uint8_t* far_jump(uintptr_t from_next, const void* to) {
         b = &g_blocks.back();
     }
     uint8_t* j = b->base + b->used;
+    unseal(b->base, b->size);
     const uint8_t head[6] = {0xFF, 0x25, 0, 0, 0, 0};
     std::memcpy(j, head, 6);
     const uint64_t target = reinterpret_cast<uint64_t>(to);
     std::memcpy(j + 6, &target, 8);
     b->used += kFarJump;
+    seal(b->base, b->size);
     return j;
 }
 
 }  // namespace
 
 bool entry_patchable(const void* code) {
-    const uint8_t* p = static_cast<const uint8_t*>(code);
-    return p && (std::memcmp(p, kEntryNop, 5) == 0 || p[0] == 0xE9);
+    if (!code) return false;
+    if (std::memcmp(code, kEntryNop, 5) == 0) return true;
+    std::lock_guard<std::mutex> lk(g_lock);
+    return patched_here(code);       // only a jump written here: a function that merely starts with a jmp is not ours to change
 }
 
 bool entry_patch_host(void* from, const void* to) {
-    if (!from || !to || !entry_patchable(from)) return false;
+    if (!from || !to) return false;
     std::lock_guard<std::mutex> lk(g_lock);
+    if (std::memcmp(from, kEntryNop, 5) != 0 && !patched_here(from)) return false;
     const uintptr_t next = reinterpret_cast<uintptr_t>(from) + 5;
     uintptr_t dest = reinterpret_cast<uintptr_t>(to);
     if (!in_reach(next, dest)) {
@@ -118,29 +144,48 @@ bool entry_patch_host(void* from, const void* to) {
     uint8_t jmp[5] = {0xE9};
     const int32_t rel = static_cast<int32_t>(static_cast<int64_t>(dest) - static_cast<int64_t>(next));
     std::memcpy(jmp + 1, &rel, 4);
-    return write_code(from, jmp, 5);
+    if (!write_code(from, jmp, 5)) return false;
+    if (!patched_here(from)) g_patched.push_back(reinterpret_cast<uintptr_t>(from));
+    return true;
 }
 
 size_t entry_patch_apply(const EntryPatch* patches, size_t count, std::string* problems) {
-    size_t done = 0;
+    // every function is checked first and nothing is written unless all can be redirected: a mod patch half applied would run
+    // some of a mod's hooks and not others
+    std::vector<GuestFn> olds(count);
+    bool ok = true;
     for (size_t i = 0; i < count; ++i) {
         const EntryPatch& p = patches[i];
         char line[160];
-        GuestFn old = fn_lookup(p.guest);
-        if (!old || !p.fn) {
+        line[0] = 0;
+        olds[i] = fn_lookup(p.guest);
+        if (!olds[i] || !p.fn) {
             std::snprintf(line, sizeof(line), "0x%llx: no lifted function there\n", static_cast<unsigned long long>(p.guest));
-        } else if (!entry_patchable(reinterpret_cast<const void*>(old))) {
-            std::snprintf(line, sizeof(line), "0x%llx: built without patch_entry (no entry no-op)\n",
+        } else if (!entry_patchable(reinterpret_cast<const void*>(olds[i]))) {
+            std::snprintf(line, sizeof(line), "0x%llx: no entry no-op (built without patch_entry, or a native routine)\n",
                           static_cast<unsigned long long>(p.guest));
-        } else if (!entry_patch_host(reinterpret_cast<void*>(old), reinterpret_cast<const void*>(p.fn))) {
-            std::snprintf(line, sizeof(line), "0x%llx: the jump could not be written\n", static_cast<unsigned long long>(p.guest));
-        } else {
-            fn_register(p.guest, p.fn);
-            ++done;
+        }
+        if (line[0]) {
+            ok = false;
+            if (problems) *problems += line;
+        }
+    }
+    if (!ok) return 0;
+    size_t done = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!entry_patch_host(reinterpret_cast<void*>(olds[i]), reinterpret_cast<const void*>(patches[i].fn))) {
+            if (problems) {
+                char line[96];
+                std::snprintf(line, sizeof(line), "0x%llx: the jump could not be written\n",
+                              static_cast<unsigned long long>(patches[i].guest));
+                *problems += line;
+            }
             continue;
         }
-        if (problems) *problems += line;
+        ++done;
     }
+    // fn_lookup keeps answering with the original: an indirect call reaches the new copy through its jump, and a later patch set
+    // finds that jump (patched_here) and replaces it
     return done;
 }
 
