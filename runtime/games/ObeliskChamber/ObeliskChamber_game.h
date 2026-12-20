@@ -180,7 +180,8 @@ void optmenu_release_help();            // a Load from the list goes ahead: give
 // and Save entries ([fefw] save_slots, [fefw] save_slot)
 void saveslot_install(uint64_t base);
 void saveslot_frame();                 // main thread, once per frame
-std::string saveslot_dir();            // the host folder (UTF-8) of the slot in use; empty before the game's first save access or without slots
+bool saveslot_dir(std::string* out);   // the host folder (UTF-8) of the slot in use (empty before the game's first save access or without slots); false: busy, try later
+std::string saveslot_route_name(const std::string& code);   // a route code's name in the game's language, read from its RomFS; the code when none
 uint64_t saveslot_writes();            // how many writes the game made to its save so far (any thread)
 struct SaveHeader {
     int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;

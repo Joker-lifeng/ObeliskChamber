@@ -1383,13 +1383,17 @@ void patch(uint64_t vt, int slot, uint64_t thunk) {
 }
 }  // namespace
 
-std::string saveslot_dir() {
-    std::lock_guard<std::mutex> lk(g_mu);
-    if (!g_on || g_root.empty()) return {};
-    const stdfs::path p = dir_of(g_active);
-    const std::u8string u = p.u8string();
-    return std::string(u.begin(), u.end());
+bool saveslot_dir(std::string* out) {
+    // never waits: the path hook can hold the lock for a while (a save to another slot copies a whole folder under it)
+    std::unique_lock<std::mutex> lk(g_mu, std::try_to_lock);
+    if (!lk.owns_lock()) return false;
+    out->clear();
+    if (!g_on || g_root.empty()) return true;
+    const std::u8string u = dir_of(g_active).u8string();
+    out->assign(u.begin(), u.end());
+    return true;
 }
+std::string saveslot_route_name(const std::string& code) { return route_name(code); }
 uint64_t saveslot_writes() { return g_writes.load(std::memory_order_relaxed); }
 bool saveslot_header(const std::string& file, SaveHeader* out) {
     const SaveInfo v = read_info(stdfs::path(std::u8string(file.begin(), file.end())));

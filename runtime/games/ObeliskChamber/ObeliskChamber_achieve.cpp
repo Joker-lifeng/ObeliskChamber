@@ -16,17 +16,20 @@
 //   all_paths                           part1_clear_ of all four lords
 //   hours_100                           Auto's header says 100 hours or more
 // Route codes (the game's own short names, as the save's file names use them): Kai = Cai, Dit = Dietrich, Seo = Theodora, Led = Leda.
-// Ism (the hero) is the prologue's. The now-playing line comes from the newest chapter file and Auto's play time.
+// Ism (the hero) is the prologue's. The now-playing line comes from the newest chapter file (the route named as the game names it, read from
+// its RomFS by ObeliskChamber_saveslot.cpp, so no text of the game is kept here) and Auto's play time.
 //
-// When the slot in use changes (the first look at the save, a Load, Continue on another slot, New Game), what that slot already holds is
-// sent as "earlier" after rl_ach_save_loaded: RecompLauncher keeps those, never as Ranked. After that, a chapter file that appears while
-// playing is sent live. The files are looked at only after the game writes to its save (a few seconds later, when the journalled save has
-// committed them, and again later), never every frame. Needs [fefw] save_slots (default on): without it the save folder is not known here
-// and only the library itself runs.
+// Only when RecompLauncher started the game (RL_SESSION) or Test Mode is on (RL_ACH_TEST): otherwise nothing here runs, not even a look at
+// the save folder. When the slot in use changes (left / right on the title, a Load, New Game), what that slot holds is noted, not sent: a
+// slot only looked at on the title is not a load. At the game's first write to the slot after that (the player is playing it), what it held
+// is sent as "earlier" after rl_ach_save_loaded (RecompLauncher keeps those, never as Ranked), and a chapter file that was not in it is sent
+// live. The files are looked at a few seconds after each write, when the journalled save has committed them, and again later; never every
+// frame. Needs [fefw] save_slots (default on): without it the save folder is not known here and only the library itself runs.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -53,16 +56,17 @@ constexpr auto kLookAgain = std::chrono::seconds(20);     // and once more, for 
 struct Lord {
     const char* code;   // in the save's file names
     const char* key;    // in the event names
-    const char* name;   // in the now-playing line
 };
-constexpr Lord kLords[] = {{"Kai", "cai", "Cai"}, {"Dit", "dietrich", "Dietrich"}, {"Seo", "theodora", "Theodora"}, {"Led", "leda", "Leda"}};
+constexpr Lord kLords[] = {{"Kai", "cai"}, {"Dit", "dietrich"}, {"Seo", "theodora"}, {"Led", "leda"}};
 
 bool g_on = false;
 bool g_noted_no_dir = false;
-std::string g_dir;                       // the slot folder the events so far came from
-std::set<std::string> g_sent;            // events sent this session (earlier or live)
+std::string g_dir;                       // the slot folder in use
+std::set<std::string> g_held;            // the events that folder showed when it came into use (sent as earlier once it is played)
+bool g_held_sent = false;
+std::set<std::string> g_earlier, g_live;  // sent this session
 uint64_t g_writes_seen = 0;
-Clock::time_point g_look_at{}, g_look_again_at{};
+Clock::time_point g_dir_at{}, g_look_at{}, g_look_again_at{};
 bool g_look = false, g_look_again = false;
 
 struct Chapter {
@@ -130,7 +134,7 @@ std::set<std::string> events_of(const std::string& dir, std::string* presence) {
             char buf[96];
             const Lord* l = lord_of(newest->code);
             if (newest->part == 0) std::snprintf(buf, sizeof buf, "Prologue");
-            else if (l) std::snprintf(buf, sizeof buf, "%s's path, Part %d chapter %d", l->name, newest->part, newest->chapter);
+            else if (l) std::snprintf(buf, sizeof buf, "%s, Part %d chapter %d", saveslot_route_name(newest->code).c_str(), newest->part, newest->chapter);
             else std::snprintf(buf, sizeof buf, "Part %d chapter %d", newest->part, newest->chapter);
             *presence = buf;
             if (have_auto) {
@@ -143,33 +147,52 @@ std::set<std::string> events_of(const std::string& dir, std::string* presence) {
 }
 
 void send(const std::string& name, bool earlier) {
-    if (!g_sent.insert(name).second) return;
+    // an event sent as earlier can still go live later (the library: "firing it again live later moves it up"), never the other way
+    if (!(earlier ? g_earlier : g_live).insert(name).second || (earlier && g_live.count(name))) return;
     if (earlier) rl_ach_event_earlier(name.c_str());
     else rl_ach_event(name.c_str());
     NXLOG_I(kTag, "achievement event %s%s", name.c_str(), earlier ? " (already in the save)" : "");
 }
 
-void look(bool baseline) {
+// After a write to the slot in use: what it held goes out as earlier (once), anything new goes out live.
+void look() {
+    if (!g_held_sent) {
+        g_held_sent = true;
+        rl_ach_save_loaded();
+        for (const std::string& e : g_held) send(e, true);
+    }
     std::string presence;
-    const std::set<std::string> ev = events_of(g_dir, &presence);
-    if (baseline) rl_ach_save_loaded();
-    for (const std::string& e : ev) send(e, baseline);
+    for (const std::string& e : events_of(g_dir, &presence))
+        if (!g_held.count(e)) send(e, false);
     if (!presence.empty()) rl_ach_presence(presence.c_str());
+}
+
+bool env_set(const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v;
 }
 }  // namespace
 
 void achieve_install() {
-    g_on = config_get_bool("fefw", "achievements", true);
-    if (!g_on) return;
+    if (!config_get_bool("fefw", "achievements", true)) return;
+    if (!env_set("RL_SESSION") && !env_set("RL_ACH_TEST")) {
+        NXLOG_I(kTag, "achievements: RecompLauncher did not start this game, nothing to send");
+        return;
+    }
+    g_on = true;
     rl_ach_set_info("obeliskchamber", nullptr);
     const int connected = rl_ach_init("", nullptr, nullptr);
-    NXLOG_I(kTag, "achievements: %s ([fefw] achievements)", connected ? "connected to RecompLauncher" : "on; RecompLauncher did not start this game, so nothing is sent");
+    NXLOG_I(kTag, "achievements: %s ([fefw] achievements)", connected ? "connected to RecompLauncher" : "not connected yet (the library keeps trying)");
 }
 
 void achieve_frame() {
     if (!g_on) return;
     rl_ach_frame();
-    const std::string dir = saveslot_dir();
+    const Clock::time_point now = Clock::now();
+    if (now < g_dir_at) return;      // the slot in use, four times a second
+    g_dir_at = now + std::chrono::milliseconds(250);
+    std::string dir;
+    if (!saveslot_dir(&dir)) return;  // the save is busy: next time
     if (dir.empty()) {
         if (!g_noted_no_dir && !config_get_bool("fefw", "save_slots", true)) {
             g_noted_no_dir = true;
@@ -177,15 +200,21 @@ void achieve_frame() {
         }
         return;
     }
-    const Clock::time_point now = Clock::now();
-    if (dir != g_dir) {      // another slot, or the first look: what it holds was earned before
-        g_dir = dir;
-        g_writes_seen = saveslot_writes();
-        g_look = g_look_again = false;
-        look(true);
-        return;
-    }
     const uint64_t w = saveslot_writes();
+    if (dir != g_dir) {
+        // A save to another slot can move the slot in use and write the new save before this sees it: then what the old slot held, and
+        // what was sent since, is what the playthrough had before.
+        std::set<std::string> held;
+        if (w != g_writes_seen && !g_dir.empty()) {
+            held = g_held;
+            held.insert(g_live.begin(), g_live.end());
+        } else held = events_of(dir, nullptr);
+        g_dir = dir;
+        g_held = std::move(held);
+        g_held_sent = false;
+        g_look = g_look_again = false;
+        if (w == g_writes_seen) return;
+    }
     if (w != g_writes_seen) {
         g_writes_seen = w;
         g_look = g_look_again = true;
@@ -193,11 +222,11 @@ void achieve_frame() {
     }
     if (g_look && now >= g_look_at) {
         g_look = false;
-        look(false);
+        look();
     }
     if (g_look_again && now >= g_look_again_at) {
         g_look_again = false;
-        look(false);
+        look();
     }
 }
 
