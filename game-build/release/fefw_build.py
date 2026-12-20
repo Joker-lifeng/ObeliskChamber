@@ -180,9 +180,14 @@ CXXFLAGS_COMMON = ['-std=c++20', '-O1', '-g0', '-fomit-frame-pointer', '-w', '-f
 #                  multiply then an add (two roundings, inline), false calls the exactly rounded fma / fmaf of sdk/fefw_fma.c. Savage
 #                  Wind measured the compatible build 130 -> 151 fps that way (big win #4). Results may differ in a float's last bit;
 #                  false gives the FMA3 build's bits exactly.
+#   "patch_entry": false (the release's) or true. Every lifted function starts with a 5-byte instruction that does nothing
+#                  (-fpatchable-function-entry=5), which the runtime can overwrite with a jump at launch: the groundwork of mod patch
+#                  builds (a mod's hooked functions built into a small DLL instead of a new ObeliskChamber.exe). Costs about 450 KB
+#                  of code and one no-op per call; off until an A/B shows it costs nothing measurable.
 # Every key that differs from the release's is part of the build stamp, so changing the file makes Set up build again.
-TUNE_DEFAULTS = {'cpu': '', 'opt': 'O1', 'main_shards': MODULES[0][4], 'job_gib': 2, 'fast_fma': True}
+TUNE_DEFAULTS = {'cpu': '', 'opt': 'O1', 'main_shards': MODULES[0][4], 'job_gib': 2, 'fast_fma': True, 'patch_entry': False}
 TUNE = dict(TUNE_DEFAULTS)
+PATCH_ENTRY_BYTES = 5                                  # a rel32 jmp
 
 
 def native_cpu():
@@ -218,7 +223,7 @@ def load_tune(game, quiet=False):
         if k.startswith('_'):
             continue                                     # "_comment" keys
         if k not in TUNE_DEFAULTS:
-            raise Fail('build_options.json: unknown key "%s" (cpu, opt, main_shards, job_gib, fast_fma)' % k)
+            raise Fail('build_options.json: unknown key "%s" (cpu, opt, main_shards, job_gib, fast_fma, patch_entry)' % k)
         if k == 'cpu':
             if not isinstance(v, str) or not re.fullmatch(r'[A-Za-z0-9_]*', v):
                 raise Fail('build_options.json: "cpu" is "native", a CPU name such as "raptorlake", or ""')
@@ -236,9 +241,9 @@ def load_tune(game, quiet=False):
         elif k == 'job_gib':
             if not isinstance(v, (int, float)) or not 1 <= v <= 16:
                 raise Fail('build_options.json: "job_gib" is a number from 1 to 16')
-        elif k == 'fast_fma':
+        elif k in ('fast_fma', 'patch_entry'):
             if not isinstance(v, bool):
-                raise Fail('build_options.json: "fast_fma" is true or false')
+                raise Fail('build_options.json: "%s" is true or false' % k)
         TUNE[k] = v
     changed = {k: TUNE[k] for k in TUNE if TUNE[k] != TUNE_DEFAULTS[k]}
     if changed and not quiet:
@@ -247,7 +252,7 @@ def load_tune(game, quiet=False):
 
 def tune_stamp():
     """The build options that change ObeliskChamber.exe (job_gib does not), when any differs from the release's; else None."""
-    st = {k: TUNE[k] for k in ('cpu', 'opt', 'main_shards', 'fast_fma') if TUNE[k] != TUNE_DEFAULTS[k]}
+    st = {k: TUNE[k] for k in ('cpu', 'opt', 'main_shards', 'fast_fma', 'patch_entry') if TUNE[k] != TUNE_DEFAULTS[k]}
     return st or None
 
 
@@ -279,6 +284,10 @@ def cxxflags(variant):
     if PGO['use']:
         extra += ['-fprofile-use=' + PGO['use'], '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled',
                   '-mllvm', '-enable-ext-tsp-block-placement']   # profile-driven block order (ext-TSP) for the instruction cache
+    if TUNE['patch_entry']:
+        # one 5-byte no-op at every function's start (zig's flag parser takes the single-number form only; tested with Zig 0.17 for
+        # x86_64-windows-gnu: `nopl 0x8(%rax,%rax)` before the prologue). The technique is Windows hotpatching's / Linux ftrace's.
+        extra += ['-fpatchable-function-entry=%d' % PATCH_ENTRY_BYTES]
     if variant == 'compat' and TUNE['fast_fma'] and not TUNE['cpu']:
         extra += ['-DNX_FAST_FMA']   # recomp fpexact.h / cxx.h / neon.h: fused multiply-adds as a multiply and an add (no FMA3 here)
     return ['-target', 'x86_64-windows-gnu', '-mcpu=' + mcpu(variant)] + common + extra
