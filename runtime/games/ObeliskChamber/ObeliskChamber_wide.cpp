@@ -129,10 +129,12 @@ constexpr uint32_t kInv960 = 0x3a888889;          // 1/960: a 1920 wide ortho
 constexpr uint32_t kInv540 = 0x3af2b9d6;          // 1/540: 1080 high
 constexpr uint32_t kOne = 0x3f800000;
 
-enum Counter { kCCamera, kCUi, kCBackdrop, kCScissor, kCMarker, kCEdge, kCFxOrtho, kCFxScissor, kCMovie, kCStatGraph, kCMapRoutes, kCSpot, kCCount };
+enum Counter { kCCamera, kCUi, kCBackdrop, kCScissor, kCMarker, kCEdge, kCFxOrtho, kCFxScissor, kCMovie, kCStatGraph, kCMapRoutes, kCSpot,
+               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCPopup, kCSpotInfo, kCCount };
 constexpr const char* kCounterNames[kCCount] = {"camera",     "UI projection", "full-width pane",   "list scissor", "world marker",
                                                "off-screen marker", "2D effect", "2D effect scissor", "movie", "stat chart",
-                                               "map batch", "map spot"};
+                                               "map batch", "map spot", "minimap icon", "world map effect", "unit info",
+                                               "small-object cull", "battle popup", "spot info"};
 static_assert(kCCount == WideInfo::kCounters, "ObeliskChamber_game.h WideInfo::kCounters");
 
 struct Wide {
@@ -180,6 +182,8 @@ uint64_t vfn(uint64_t obj, uint64_t slot) {
     if (!vt || !mem::is_mapped(vt + slot, 8)) return 0;
     return rdv<uint64_t>(vt + slot);
 }
+
+bool guest_ptr(uint64_t v);   // below
 
 // Calls fn(x0..x4) on the guest thread's context and puts every register back: the site's code goes on as if nothing ran.
 void call_keep(::Ctx* c, uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
@@ -275,6 +279,30 @@ void log_edge_pane(uint64_t pane, float pw, float ph, float left, float right, c
             what);
 }
 
+// One log line per distinct full-screen picture (its name and its parent's; at most 32), so overlays drawn under other panes (issue #357:
+// the Perch quiz's frame, zoomed by `fill` away from its orbs) can be found and kept at 16:9 in keep_16_9.
+void log_full_screen(uint64_t pane, float pw, float ph) {
+    thread_local uint64_t recent[8] = {};         // the pictures this thread just logged or looked up: no lock, no string, every frame
+    thread_local unsigned next = 0;
+    for (uint64_t r : recent)
+        if (r == pane) return;
+    recent[next++ & 7] = pane;
+    static std::mutex mu;
+    static std::vector<std::string> seen;
+    char name[25] = {}, parent[25] = {};
+    std::memcpy(name, reinterpret_cast<const char*>(pane + kPaneName), 24);
+    const uint64_t p = rdv<uint64_t>(pane + kPaneParent);
+    if (p && mem::is_mapped(p + kPaneName, 24)) std::memcpy(parent, reinterpret_cast<const char*>(p + kPaneName), 24);
+    const std::string key = std::string(parent) + "/" + name;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (seen.size() >= 32 || std::find(seen.begin(), seen.end(), key) != seen.end()) return;
+        seen.push_back(key);
+    }
+    NXLOG_I(kTag, "ultrawide: full-screen picture '%s' under '%s' (%.0fx%.0f, vtable 0x%llx)", name, parent, pw, ph,
+            static_cast<unsigned long long>(rdv<uint64_t>(pane) - ws().base));
+}
+
 void widen_pane(uint64_t pane, uint64_t info) {
     Wide& w = ws();
     if (rdv<uint32_t>(info + 0x10) != w.ui_scale) return;
@@ -300,6 +328,7 @@ void widen_pane(uint64_t pane, uint64_t info) {
             for (int i = 0; i < 4; ++i) wrv<float>(mv + 4 * i, rdv<float>(mv + 4 * i) * w.k);                 // x row
             for (int i = 0; i < 4; ++i) wrv<float>(mv + 0x10 + 4 * i, rdv<float>(mv + 0x10 + 4 * i) * w.k);   // y row
         }
+        log_full_screen(pane, pw, ph);
         static std::atomic<bool> logged{false};
         if (!logged.exchange(true))
             NXLOG_I(kTag, "ultrawide: full-screen picture (vtable 0x%llx, %.0fx%.0f) %s", static_cast<unsigned long long>(rdv<uint64_t>(pane) - w.base), pw,
@@ -511,6 +540,66 @@ void hook_route_bounds(::Ctx* c, uint64_t, void*) {
     wrv<float>(sp + 0x128, hi + d);
     wrv<float>(sp + 0x12c, lo - d);   // also the y low bound (one slot for both): routes just above the screen are then kept too, harmless
     if (first(kCSpot)) NXLOG_I(kTag, "ultrawide: world map route bounds x %.0f..%.0f -> %.0f..%.0f", lo, hi, lo - d, hi + d);
+}
+
+// ---- gaps found by the Dec 2026 audit (this port's own) ----------------------------------------------------------------------------------
+// minimap  the world map's minimap (L_MiniMap, 0x178f340 calibration from two named spots and the panes N_Marker00/01, 0x1790c00 placement
+//          of IconUnit%02d / IconSpot) projects world points through the draw info of the layout that owns it (projection at Layout + 0x110),
+//          which hook_projection widened, and takes sx = (ndc.x * 0.5 + 0.5) * 1920: the ndc.x came out k times too small, so the icons
+//          drifted off their places on the map. Before each `fmadd s3, s0, s2, s2` (s2 = 0.5) s0 is that ndc.x: x k gives the console value.
+//          Only with the ui group on (otherwise the projection is not widened and the ndc is right).
+void hook_minimap_ndc(::Ctx* c, uint64_t, void*) {
+    c->v[0].f[0] *= ws().k;
+    if (first(kCMinimap)) NXLOG_I(kTag, "ultrawide: world map minimap icon x scaled back by %.4f", ws().k);
+}
+// world map effects  five functions take a spot's screen position from the world-to-screen helper 0xa7f080 (x already widened by the
+//          marker hook) and act only for 0 <= x <= 1920 (`fcmp s0, #0.0`, then `fcmp s0, s1` with s1 = 1920): the spot start / crash
+//          splash / warp in / warp out effects (0x13501e0, 0x14fce60, 0x1555780, 0x1556790) and the encounter marker's position
+//          (0x15754c0), so spots in the side bands got none. Before the first compare x is moved toward the centre by 1/k for the two
+//          compares; s0 is overwritten with y right after (`mov s0, v0.s[1]`), and either branch target is also reached with y in s0, so
+//          it does not read x. The encounter marker reads x again (0x157565c, the pane's x): it is put back before `mov s1, v0.s[1]`.
+thread_local float t_fx_x = 0.0f, t_fx_squeezed = 0.0f;
+void hook_gmap_fx_test(::Ctx* c, uint64_t, void*) {
+    const float x = c->v[0].f[0];
+    t_fx_x = x;
+    t_fx_squeezed = c->v[0].f[0] = 960.0f + (x - 960.0f) * ws().inv_k;
+    if (first(kCGmapFx)) NXLOG_I(kTag, "ultrawide: world map spot effects and the encounter marker tested against the output's width");
+}
+void hook_gmap_fx_restore(::Ctx* c, uint64_t, void*) {
+    if (c->v[0].f[0] == t_fx_squeezed) c->v[0].f[0] = t_fx_x;
+}
+// unit info  the battle map drawer's per-unit lambda (0x80ecf0, from MapDrawer::DrawMap 0x80d6e0) refreshes a unit's on-map info box
+//          (MapOnMapInfo 0x1634600) only for |x - 960| < 960 after the widened projection: `fccmp s2, s1` with s2 = |x - 960| and
+//          s1 = 960 just loaded; the bound becomes 960k.
+void hook_unit_info_gate(::Ctx* c, uint64_t, void*) {
+    c->v[1].f[0] *= ws().k;
+    if (first(kCUnitInfo)) NXLOG_I(kTag, "ultrawide: battle map unit info refreshed out to the output's edges");
+}
+// small-object cull  the screen-area culler (made in 0xb962a0, tested in 0x1978d50, natively in fefw_hle.cpp cull_screen_area) hides a
+//          box whose projected size on a virtual 1000 x 1000 screen (s32 w, h at +0xd0, +0xd4) is under 1024 or 256 units; with the
+//          wider camera a box covers 1/k of the ndc width it did, so small objects went k times sooner. Right after the setup stores
+//          1000, 1000 (`str x8, [x0, #0xd0]`, three places: the setup makes a screen-area culler for three of its five passes) the width becomes 1000k, which both the lifted and native tests read.
+void hook_cull_area(::Ctx* c, uint64_t, void*) {
+    const uint64_t o = c->x[0];
+    if (!mem::is_mapped(o + 0xd0, 8) || rdv<int32_t>(o + 0xd0) != 1000 || rdv<int32_t>(o + 0xd4) != 1000) return;
+    wrv<int32_t>(o + 0xd0, static_cast<int32_t>(std::lround(1000.0 * ws().k)));
+    if (first(kCCull)) NXLOG_I(kTag, "ultrawide: small-object cull screen 1000 x 1000 -> %d x 1000", rdv<int32_t>(o + 0xd0));
+}
+
+// battle popups  the damage / heal / blaze popups over units (0x18f3760; the off-screen indicator above is the same function) are clamped
+//          into a box (1920 - w) / 2 either side of the centre and hidden past (w + 1920) / 2, both from s13 = 1920; their x is widened
+//          (kEdgeMarker), so popups over units in the side bands were pinned to the 16:9 edge or hidden: s13 becomes 1920k.
+void hook_popup_box(::Ctx* c, uint64_t, void*) {
+    c->v[13].f[0] *= ws().k;
+    if (first(kCPopup)) NXLOG_I(kTag, "ultrawide: battle popups clamped to the output's width (%.0f layout units)", c->v[13].f[0]);
+}
+// spot info  the world map's spot info (0x16924a0: pins, HP, cost) is hidden outside x -300..2220 and faded by min(|x - 960| / 960, 1), x
+//          from the widened 0xa7f080: the bounds move out by 960 (k - 1), the fade's 960 becomes 960k.
+void hook_spot_info_lo(::Ctx* c, uint64_t, void*) { c->v[1].f[0] -= 960.0f * (ws().k - 1.0f); }
+void hook_spot_info_hi(::Ctx* c, uint64_t, void*) { c->v[1].f[0] += 960.0f * (ws().k - 1.0f); }
+void hook_spot_info_fade(::Ctx* c, uint64_t, void*) {
+    c->v[1].f[0] *= ws().k;
+    if (first(kCSpotInfo)) NXLOG_I(kTag, "ultrawide: world map spot info shown and faded across the output's width");
 }
 
 // ---- 2D effects -----------------------------------------------------------------------------------------------------------------------------
@@ -949,7 +1038,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     w.cam_aspect_num = static_cast<float>(9.0 * out_w / out_h);
     w.active = true;
     // [fefw] ultrawide_skip (debug): a comma-separated list of hook groups to leave out: camera, ui, backdrop, scissor, markers, fx, fxclip,
-    // movie, statgraph, maproutes
+    // movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo
     std::string skip = "," + config_get_str("fefw", "ultrawide_skip", "") + ",";
     skip.erase(std::remove(skip.begin(), skip.end(), ' '), skip.end());
     auto on = [&](const char* g) { return skip.find(std::string(",") + g + ",") == std::string::npos; };
@@ -986,6 +1075,33 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     if (on("movie")) {
         add(kMovieTarget, &hook_movie_target);
         w.hooks.push_back(hook_add_mid(base + kMovieDraw, &hook_movie_draw));
+    }
+    // the Dec 2026 audit's groups: left out on a build whose table has no address for them
+    auto mapped = [&](const char* g, std::initializer_list<uint64_t> offs) {
+        for (uint64_t o : offs)
+            if (!o) {
+                NXLOG_I(kTag, "ultrawide: the %s hooks are not mapped for this build of main: left out", g);
+                return false;
+            }
+        return true;
+    };
+    const auto& gw = g_build.wide;
+    if (on("minimap") && on("ui") &&
+        mapped("minimap", {gw.kMinimapNdc[0], gw.kMinimapNdc[1], gw.kMinimapNdc[2], gw.kMinimapNdc[3], gw.kMinimapNdc[4], gw.kMinimapNdc[5]}))
+        for (uint64_t off : gw.kMinimapNdc) add(off, &hook_minimap_ndc);
+    if (on("gmapfx") && on("markers") &&
+        mapped("gmapfx", {gw.kGmapFxTests[0], gw.kGmapFxTests[1], gw.kGmapFxTests[2], gw.kGmapFxTests[3], gw.kGmapFxTests[4], gw.kGmapFxRestore})) {
+        for (uint64_t off : gw.kGmapFxTests) add(off, &hook_gmap_fx_test);
+        add(gw.kGmapFxRestore, &hook_gmap_fx_restore);
+    }
+    if (on("unitinfo") && on("markers") && mapped("unitinfo", {gw.kUnitInfoGate})) add(gw.kUnitInfoGate, &hook_unit_info_gate);
+    if (on("cull") && on("camera") && mapped("cull", {gw.kCullArea[0], gw.kCullArea[1], gw.kCullArea[2]}))
+        for (uint64_t off : gw.kCullArea) add(off, &hook_cull_area);
+    if (on("popup") && on("markers") && mapped("popup", {gw.kPopupBox})) add(gw.kPopupBox, &hook_popup_box);
+    if (on("spotinfo") && on("markers") && mapped("spotinfo", {gw.kSpotInfoBounds[0], gw.kSpotInfoBounds[1], gw.kSpotInfoFade})) {
+        add(gw.kSpotInfoBounds[0], &hook_spot_info_lo);
+        add(gw.kSpotInfoBounds[1], &hook_spot_info_hi);
+        add(gw.kSpotInfoFade, &hook_spot_info_fade);
     }
     NXLOG_I(kTag, "ultrawide: output %dx%d (%.3f:1, %.4fx 16:9): wider camera, UI / movies / 2D effects in the centred %dx%d, %zu hooks "
                   "(sites after Kompas9's ultrawide patch)",

@@ -108,6 +108,14 @@ constexpr BuildTable k131072 = {
             .kWrapperVt = 0x214de98,
             .kTalkCallbackVt = 0x214e580,
             .kCaptureInfoVt = 0x203f6b0,
+            .kMinimapNdc = {0x178f55c, 0x178f6ac, 0x178f7b8, 0x178f908, 0x1790d44, 0x1790e7c},
+            .kGmapFxTests = {0x13503c0, 0x14fcfac, 0x155587c, 0x15568d0, 0x1575610},
+            .kGmapFxRestore = 0x1575628,
+            .kUnitInfoGate = 0x80edb0,
+            .kCullArea = {0xb96958, 0xb96a84, 0xb96bc0},
+            .kPopupBox = 0x18f382c,
+            .kSpotInfoBounds = {0x1692ba4, 0x1692bb8},
+            .kSpotInfoFade = 0x1692cb4,
         },
     .res =
         {

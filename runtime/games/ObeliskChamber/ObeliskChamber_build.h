@@ -87,6 +87,15 @@ struct BuildTable {
         uint64_t kWrapperVt;
         uint64_t kTalkCallbackVt;
         uint64_t kCaptureInfoVt;
+        // found by the Dec 2026 audit; 0 where a build has no mapping (that hook group is then left out, with a log line)
+        uint64_t kMinimapNdc[6];
+        uint64_t kGmapFxTests[5];
+        uint64_t kGmapFxRestore;
+        uint64_t kUnitInfoGate;
+        uint64_t kCullArea[3];
+        uint64_t kPopupBox;          // battle popups: s13 = 1920 just loaded
+        uint64_t kSpotInfoBounds[2]; // world map spot info: x against -300, against 2220
+        uint64_t kSpotInfoFade;      // ... its fade: `fdiv s0, s0, s1` with s1 = 960
     } wide;
     struct Res {   // ObeliskChamber_res.cpp (main offsets)
         uint64_t kConfigs;
