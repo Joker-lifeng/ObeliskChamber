@@ -8,7 +8,7 @@
 // to rl_achievements_test.log with its achievement's title.
 //
 // The runtime only sends event names; the list on RecompLauncher's side maps them to achievements, points and titles. This file sends the
-// story events, read from the save's own files (the slot in use, ObeliskChamber_saveslot.cpp), so it needs no game addresses:
+// story events read from the save's own files (the slot in use, ObeliskChamber_saveslot.cpp), and (below) events from the game's variables:
 //   Chapter_<route>_<part>_<chapter>    the game writes one per chapter it saves in (Chapter_Kai_1_6: Cai's path, Part 1, chapter 6)
 //   part1_start                         a Part 1 chapter file of any of the four lords' routes
 //   part1_clear_<lord>                  a chapter file of that lord's route in Part 2 or later (the first one marks the end of their Part 1)
@@ -25,11 +25,29 @@
 // is sent as "earlier" after rl_ach_save_loaded (RecompLauncher keeps those, never as Ranked), and a chapter file that was not in it is sent
 // live. The files are looked at a few seconds after each write, when the journalled save has committed them, and again later; never every
 // frame. Needs [fefw] save_slots (default on): without it the save folder is not known here and only the library itself runs.
+//
+// The rest come from the game's own variables, read once a second from the game state (g_build.saveslot.kGameState, main offset per build):
+// the game keeps its flags and Notable Deeds counters in a table of named variables, a libc++ unordered_map<u64, variable*> keyed by the
+// 64-bit FNV-1 hash of the name. Only those hashes are kept here, with our own labels (no text of the game); the lookup reads the map the way
+// the game's own find does and never calls the game. Read from main of update 131072, the same layout and offsets in 1.2.0 (Dec 20 2026):
+//   part1_clear_<lord>          the game's Part 1 clear flag for that lord (as it turns on; the save-file rule above stays for old saves)
+//   beat_game                   the Part 3 (final) clear flag
+//   beat_game_hard / _classic / _hard_classic: read as the final clear flag turns on: the lowest difficulty used since the part began
+//                               (min of the current difficulty and the part's starting one: what the game's own clear record stores, so a
+//                               run lowered to Normal partway counts as Normal) and the mode chosen at New Game (1 = Classic). Not when the
+//                               game's Part 2 skip flag is set (the game keeps no clear record then). Already in a loaded save: the game's
+//                               clear record (best difficulty of the Part 3 route) and the mode.
+//   paralogue_<hero>, _all      the game's per-paralogue clear flags
+//   <deed>_<n>                  Notable Deeds counters crossing our thresholds (kDeeds); rewind_first from the rewind record
+// A counter changed on a map can go back with a rewind; an event once sent stays sent. When the game state's variable table or playthrough
+// id changes (a load, New Game, Global re-read for another slot), what is already true is sent as earlier (after rl_ach_save_loaded); only
+// what becomes true after that is sent live. More than kBurst new at once also counts as a load.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -39,8 +57,11 @@
 
 #include "ObeliskChamber_game.h"
 
+#include "ObeliskChamber_build.h"
+
 #include "nxrt/config.h"
 #include "nxrt/log.h"
+#include "nxrt/memory.h"
 
 #include "rl_achievements.h"
 
@@ -167,13 +188,186 @@ void look() {
     if (!presence.empty()) rl_ach_presence(presence.c_str());
 }
 
+// ---- the game's variables -----------------------------------------------------------------------------------------------------------------
+uint64_t g_base = 0;
+constexpr auto kMemEvery = std::chrono::seconds(1);
+constexpr size_t kBurst = 4;          // more new events than this in one look: a load, not play
+// Game state fields (same in 131072 and 1.2.0)
+constexpr uint64_t kGsPlayId = 0x08;      // u32 playthrough id
+constexpr uint64_t kGsMode = 0x0c;        // u8: 0 Casual, 1 Classic
+constexpr uint64_t kGsDiff = 0x0d;        // u8: 0 Normal, 1 Hard, 2 Lunatic
+constexpr uint64_t kGsDiffStart = 0x0e;   // u8: difficulty when the part began
+constexpr uint64_t kGsVars = 0x30;        // variable table
+constexpr uint64_t kGsRecords = 0xb0;     // clear records
+// Clear records: one entry per route, 0xd8 apart; best difficulty of a cleared part other than Part 2 (3 = none). The final clear's record
+// is taken to be route 9's (inferred from the record code; only used for a save that already had the final clear when loaded).
+constexpr uint64_t kRecStride = 0xd8, kRecBest = 0x1b8, kRecFinalRoute = 9;
+constexpr uint8_t kRecNone = 3;
+// The variable map (libc++ unordered_map): buckets, bucket count, size; node: next, cached hash, key, variable*; variable: s32 value.
+constexpr uint64_t kMapBuckets = 0x08, kMapCount = 0x10, kMapSize = 0x20;
+constexpr uint64_t kNodeNext = 0x00, kNodeHash = 0x08, kNodeKey = 0x10, kNodeVar = 0x18, kVarValue = 0x20;
+
+template <class T> bool rd(uint64_t a, T* out) {
+    if (!a || !mem::is_mapped(a, sizeof(T))) return false;
+    std::memcpy(out, reinterpret_cast<const void*>(a), sizeof(T));
+    return true;
+}
+
+// Variable hashes: FNV-1 64 (multiply, then xor) of the name's UTF-8 bytes, as the game's lookup uses. Labels are ours.
+constexpr uint64_t kPart1Clear[4] = {0x33f552ae23e2b012, 0xad024be995d9ab10, 0x40de8cee2e7a5e76, 0xb93b88b6aa2d1b0b};   // kLords order
+constexpr uint64_t kPart3Clear = 0xe59acf3f155de609;
+constexpr uint64_t kPart2Skip = 0x37bd5d2512b70449;
+struct Flag {
+    uint64_t hash;
+    const char* event;
+};
+constexpr Flag kParalogues[] = {
+    {0x935a0df04caad4f5, "paralogue_cai"},      {0xe8be90424f7c0997, "paralogue_dietrich"}, {0xdfc142531a1458c9, "paralogue_theodora"},
+    {0x4b3a77760a3798e2, "paralogue_leda"},     {0x8d030298234bbfc8, "paralogue_bertrand"}, {0x2013c3752ebb5e79, "paralogue_talimun"},
+    {0xa8328e8c57ca9c29, "paralogue_orchel"},   {0x59f32fbcf58ae278, "paralogue_anatolia"},
+    {0x146f166995648c59, "paralogue_anna"},     // the ninth hero's paralogue, which our list files as Anna's
+};
+struct Deed {
+    uint64_t hash;
+    int32_t at_least;
+    const char* event;
+};
+constexpr Deed kDeeds[] = {
+    {0x98e4bd2050126cb8, 100, "foes_100"},     {0x98e4bd2050126cb8, 1000, "foes_1000"},  {0xf9e9b0c81be28238, 100, "undead_100"},
+    {0xae2de25d9bd7c8ca, 50, "beasts_50"},     {0x0d602c8de997585d, 100, "crits_100"},   {0x911feb106614ae03, 200, "avoid_200"},
+    {0x2b7481e2f222c6fe, 100, "links_100"},    {0x7af74daad423a64f, 50, "blaze_50"},     {0x93b195c9444e1de9, 25, "gambit_25"},
+    {0x4d29460ac989a067, 25, "skirmish_25"},   {0x49406f41c449c893, 25, "clash_25"},     {0x7ad0be656e05ea11, 10, "support_c_10"},
+    {0x27328bd201aca43b, 1, "support_a_1"},    {0x27328bd201aca43b, 10, "support_a_10"}, {0xa6e562d523a7a96e, 50, "gifts_50"},
+    {0x8749a7c6a0b99107, 100, "searches_100"}, {0x042cf71216f518a2, 25, "rare_25"},      {0xff66e516c2f3210d, 200, "ore_200"},
+    {0xeab44f27730acddc, 10, "feasts_10"},     {0x6b85a3f7e7d753ab, 20, "perform_20"},   {0x75cf93712f6582a3, 10, "exams_10"},
+    {0xe0b74c36cf31971f, 10, "dungeons_10"},   {0x627ecba7f37fa16c, 1, "rewind_first"},
+};
+
+uint64_t game_state() {
+    uint64_t gs = 0;
+    const uint64_t at = g_build.saveslot.kGameState;
+    return at && g_base && rd(g_base + at, &gs) ? gs : 0;
+}
+
+uint64_t reduce(uint64_t h, uint64_t count) { return (count & (count - 1)) == 0 ? h & (count - 1) : h % count; }
+
+// The value of the variable with this hash; missing (or the table not there): 0.
+int32_t var(uint64_t table, uint64_t key) {
+    uint64_t buckets = 0, count = 0, size = 0;
+    if (!rd(table + kMapBuckets, &buckets) || !rd(table + kMapCount, &count) || !rd(table + kMapSize, &size) || !count || !size ||
+        count > (1u << 24))
+        return 0;
+    const uint64_t idx = reduce(key, count);
+    uint64_t p = 0;
+    if (!rd(buckets + idx * 8, &p) || !p || !rd(p + kNodeNext, &p)) return 0;   // the bucket holds the node before its first one
+    for (int steps = 0; p && steps < 256; ++steps) {
+        uint64_t h = 0, k = 0, v = 0;
+        if (!rd(p + kNodeHash, &h)) return 0;
+        if (h == key) {
+            int32_t value = 0;
+            if (rd(p + kNodeKey, &k) && k == key && rd(p + kNodeVar, &v) && rd(v + kVarValue, &value)) return value;
+        } else if (reduce(h, count) != idx) return 0;
+        if (!rd(p + kNodeNext, &p)) return 0;
+    }
+    return 0;
+}
+
+uint64_t g_mem_table = 0;
+uint32_t g_mem_id = 0;
+std::string g_mem_dir;
+uint64_t g_mem_writes = 0;           // the game's save writes at the last look
+bool g_mem_based = false;
+std::set<std::string> g_mem_true;    // what the variables showed (sticky)
+std::set<std::string> g_mem_pending; // new at the last look: sent if the next look still shows them
+Clock::time_point g_mem_at{};
+
+// What the variables show now. `live_final`: if the final clear flag is on, read the difficulty as it is now (a clear happening in play)
+// rather than from the clear record (a loaded save).
+std::set<std::string> mem_events(uint64_t gs, uint64_t table, bool live_final) {
+    std::set<std::string> ev;
+    for (size_t i = 0; i < 4; ++i)
+        if (var(table, kPart1Clear[i]) != 0) ev.insert(std::string("part1_clear_") + kLords[i].key);
+    for (const Flag& f : kParalogues)
+        if (var(table, f.hash) != 0) ev.insert(f.event);
+    if (std::all_of(std::begin(kParalogues), std::end(kParalogues), [&](const Flag& f) { return ev.count(f.event) != 0; }))
+        ev.insert("paralogue_all");
+    for (const Deed& d : kDeeds)
+        if (var(table, d.hash) >= d.at_least) ev.insert(d.event);
+    if (var(table, kPart3Clear) != 0) {
+        ev.insert("beat_game");
+        uint8_t mode = 0, best = kRecNone;
+        rd(gs + kGsMode, &mode);
+        if (live_final) {
+            uint8_t d = 0, d0 = 0;
+            if (rd(gs + kGsDiff, &d) && rd(gs + kGsDiffStart, &d0)) best = std::min(d, d0);
+        } else {
+            uint64_t rec = 0;
+            if (rd(gs + kGsRecords, &rec) && rec) rd(rec + kRecStride * kRecFinalRoute + kRecBest, &best);
+        }
+        if (var(table, kPart2Skip) == 0) {
+            const bool hard = best == 1 || best == 2, classic = mode == 1;
+            if (hard) ev.insert("beat_game_hard");
+            if (classic) ev.insert("beat_game_classic");
+            if (hard && classic) ev.insert("beat_game_hard_classic");
+        }
+    }
+    return ev;
+}
+
+void mem_look(const std::string& dir) {
+    const uint64_t gs = game_state();
+    uint64_t table = 0;
+    uint32_t id = 0;
+    if (!save_idle() || !gs || !rd(gs + kGsVars, &table) || !table) return;   // never while a load may be rebuilding the table
+    rd(gs + kGsPlayId, &id);
+    const uint64_t writes = saveslot_writes();
+    const bool wrote = writes != g_mem_writes;
+    g_mem_writes = writes;
+    if (g_mem_based && table == g_mem_table && id == g_mem_id && dir != g_mem_dir && wrote) {
+        // the slot folder moved with a save (a save into another slot): the same playthrough in memory, nothing was loaded. Without a
+        // write (browsing slots on the title re-reads that slot's Global) it counts as a load below.
+        g_mem_dir = dir;
+    } else if (!g_mem_based || table != g_mem_table || id != g_mem_id || dir != g_mem_dir) {
+        // a load (or the first look): what is already true was earned before
+        g_mem_table = table, g_mem_id = id, g_mem_dir = dir, g_mem_based = true;
+        g_mem_true = mem_events(gs, table, false);
+        g_mem_pending.clear();
+        if (!g_mem_true.empty()) {
+            rl_ach_save_loaded();
+            for (const std::string& e : g_mem_true) send(e, true);
+        }
+        return;
+    }
+    const bool final_was = g_mem_true.count("beat_game") != 0;
+    std::set<std::string> now = mem_events(gs, table, !final_was);
+    std::set<std::string> fresh;
+    for (const std::string& e : now)
+        if (!g_mem_true.count(e)) fresh.insert(e);
+    // Two looks in a row (a second apart) before anything is sent, so a value read half-way through a change never counts.
+    std::vector<std::string> ready;
+    for (const std::string& e : fresh)
+        if (g_mem_pending.count(e)) ready.push_back(e);
+    g_mem_pending = std::move(fresh);
+    if (ready.empty()) return;
+    // the final clear and its difficulty / mode events come together: they don't count towards a burst
+    const size_t counted = std::count_if(ready.begin(), ready.end(), [](const std::string& e) { return e.rfind("beat_game", 0) != 0; });
+    const bool burst = counted > kBurst;
+    if (burst) rl_ach_save_loaded();
+    for (const std::string& e : ready) {
+        send(e, burst);
+        g_mem_true.insert(e);   // sticky: a rewind that takes a counter back doesn't send it again
+        g_mem_pending.erase(e);
+    }
+}
+
 bool env_set(const char* name) {
     const char* v = std::getenv(name);
     return v && *v;
 }
 }  // namespace
 
-void achieve_install() {
+void achieve_install(uint64_t base) {
+    g_base = base;
     if (!config_get_bool("fefw", "achievements", true)) return;
     if (!env_set("RL_SESSION") && !env_set("RL_ACH_TEST")) {
         NXLOG_I(kTag, "achievements: RecompLauncher did not start this game, nothing to send");
@@ -189,6 +383,10 @@ void achieve_frame() {
     if (!g_on) return;
     rl_ach_frame();
     const Clock::time_point now = Clock::now();
+    if (now >= g_mem_at) {           // the game's variables, once a second
+        g_mem_at = now + kMemEvery;
+        mem_look(g_dir);
+    }
     if (now < g_dir_at) return;      // the slot in use, four times a second
     g_dir_at = now + std::chrono::milliseconds(250);
     std::string dir;

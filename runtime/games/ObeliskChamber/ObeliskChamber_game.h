@@ -183,12 +183,13 @@ void saveslot_frame();                 // main thread, once per frame
 bool saveslot_dir(std::string* out);   // the host folder (UTF-8) of the slot in use (empty before the game's first save access or without slots); false: busy, try later
 std::string saveslot_route_name(const std::string& code);   // a route code's name in the game's language, read from its RomFS; the code when none
 uint64_t saveslot_writes();            // how many writes the game made to its save so far (any thread)
+bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
 struct SaveHeader {
     int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;
 };
 bool saveslot_header(const std::string& file, SaveHeader* out);   // a save file's header (path UTF-8), opened so the game's commit can rename
-// ObeliskChamber_achieve.cpp: achievements in RecompLauncher ([fefw] achievements): story events from the save files, the now-playing line
-void achieve_install();
+// ObeliskChamber_achieve.cpp: achievements in RecompLauncher ([fefw] achievements): story events from the save files and the game's variables, the now-playing line
+void achieve_install(uint64_t base);
 void achieve_frame();                  // main thread, once per frame
 void achieve_remove();
 // ObeliskChamber_modmenu.cpp: the title's DLC entry reads "DLC / Mods" and opens a list of the mods folder with an on / off switch per mod

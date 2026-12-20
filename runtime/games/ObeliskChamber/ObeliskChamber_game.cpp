@@ -107,7 +107,7 @@ void install_all(uint64_t base, play::GameHost* host, const play::Settings& s) {
         optmenu_install(base);
         saveslot_install(base);
         modmenu_install(base);
-        achieve_install();
+        achieve_install(base);
     } else {
         const std::string& id = game::main_build_id();
         NXLOG_W("fefw", "main's build %s is not one this version knows (131072, 1.2.0): the game's hooks are off", id.empty() ? "(not read)" : id.c_str());
