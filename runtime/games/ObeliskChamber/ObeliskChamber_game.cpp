@@ -107,6 +107,7 @@ void install_all(uint64_t base, play::GameHost* host, const play::Settings& s) {
         optmenu_install(base);
         saveslot_install(base);
         modmenu_install(base);
+        achieve_install(base);
     } else {
         const std::string& id = game::main_build_id();
         NXLOG_W("fefw", "main's build %s is not one this version knows (131072, 1.2.0): the game's hooks are off", id.empty() ? "(not read)" : id.c_str());
@@ -116,12 +117,16 @@ void install_all(uint64_t base, play::GameHost* host, const play::Settings& s) {
         NXLOG_W("fefw", "unknown build: Recomp Options screen off");
         NXLOG_W("fefw", "unknown build: save slot screens off");
         NXLOG_W("fefw", "unknown build: mod menu off");
+        NXLOG_W("fefw", "unknown build: achievements off");
     }
     prompts_install(host);
 }
 void remove_all() {
     prompts_remove();
-    if (g_build_known) play_remove();
+    if (g_build_known) {
+        achieve_remove();
+        play_remove();
+    }
 }
 void frame_all(bool, double, play::GameFrame*) {
     prompts_frame();
@@ -132,6 +137,7 @@ void frame_all(bool, double, play::GameFrame*) {
     res_frame();
     saveslot_frame();
     modmenu_frame();
+    achieve_frame();
 }
 
 // The picture's shape for play mode's pointer geometry (window <-> picture, the Joy-Con 2 mouse's pointer hand-over): the output when it

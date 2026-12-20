@@ -115,6 +115,7 @@ std::string g_new_row;                  // the Save tab's New Slot folder when t
 bool g_prompt_made = false;             // "<root>/prompt" may exist (prompt_drop removes it)
 Clock::time_point g_written_at{};       // the game's last write to the save
 std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
+std::atomic<uint64_t> g_writes{0};     // the game's writes to its save so far (saveslot_writes)
 std::vector<std::string> g_cache;      // the slots, for the labels
 Clock::time_point g_cache_at;
 bool g_cache_ok = false;
@@ -773,6 +774,7 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     if (write) {
         g_cache_ok = false;
         g_written_at = Clock::now();      // the list's rows follow (rows_dirty)
+        g_writes.fetch_add(1, std::memory_order_relaxed);   // achievements look at the files again (ObeliskChamber_achieve.cpp)
     }
     // The game asks for its save (does it exist, open it). When the slot in use had one and has none now, Delete Save removed it: after
     // that the game goes back into its title sequence and, finding no save, starts a new game. Another slot with a save takes over, so the
@@ -1380,6 +1382,25 @@ void patch(uint64_t vt, int slot, uint64_t thunk) {
     wr<uint64_t>(at, thunk);
 }
 }  // namespace
+
+bool saveslot_dir(std::string* out) {
+    // never waits: the path hook can hold the lock for a while (a save to another slot copies a whole folder under it)
+    std::unique_lock<std::mutex> lk(g_mu, std::try_to_lock);
+    if (!lk.owns_lock()) return false;
+    out->clear();
+    if (!g_on || g_root.empty()) return true;
+    const std::u8string u = dir_of(g_active).u8string();
+    out->assign(u.begin(), u.end());
+    return true;
+}
+std::string saveslot_route_name(const std::string& code) { return route_name(code); }
+uint64_t saveslot_writes() { return g_writes.load(std::memory_order_relaxed); }
+bool saveslot_header(const std::string& file, SaveHeader* out) {
+    const SaveInfo v = read_info(stdfs::path(std::u8string(file.begin(), file.end())));
+    if (!v.ok) return false;
+    out->route = v.route, out->part = v.part, out->chapter = v.chapter, out->hours = v.hours, out->minutes = v.minutes;
+    return true;
+}
 
 void saveslot_install(uint64_t base) {
     g_base = base;

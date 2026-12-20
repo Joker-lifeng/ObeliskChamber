@@ -187,6 +187,8 @@ The idea and its findings; our own code, written here.
   (MIT or public domain), ISPC (BSD-3-Clause).
 - AMD FidelityFX / FSR SDK headers (MIT), NVIDIA Image Scaling (MIT), NVIDIA Streamline headers (MIT). No AMD or NVIDIA binaries
   are included; FSR and DLSS files are not distributed.
+- [Recomp Achievements](https://github.com/elripalda/RecompAchievements) by Ripalda (its own licence, which lets open-source games use it
+  under theirs), with [rcheevos](https://github.com/RetroAchievements/rcheevos) and cJSON inside it (MIT): RecompLauncher achievements.
 - [RenHDrum](https://github.com/trzz1214/RenHDrum) (MIT or Apache-2.0): the DualSense haptics library (`renhdrum.dll`).
 - [Kenney input prompts](https://kenney.nl/assets/input-prompts) (CC0), DejaVu fonts, [Tauri](https://tauri.app), [Lucide](https://lucide.dev) icons (ISC).
 
