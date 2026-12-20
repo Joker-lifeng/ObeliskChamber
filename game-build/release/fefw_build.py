@@ -1722,6 +1722,7 @@ def write_sites(main_path, mod_sites, build):
             lines.append('%s 0x%x   # %s' % (kind, addr, where))
     out = os.path.join(build, 'main.sites')
     with open(out, 'w', encoding='utf-8') as f:
+        # the lifter keeps the sites after this line out of what every unit shares (recomp/nxrecomp/program.py MOD_SITES_MARK)
         f.write(own.rstrip('\n') + '\n\n# ---- added by mods (exefs/*.sites)\n' + ''.join(l + '\n' for l in lines))
     progress('verify', 1, 1, 'Hook sites from mods: %d (%s)' % (len(lines), ', '.join(sorted({w.rsplit(':', 1)[0] for w, _, _ in mod_sites}))))
     return out
