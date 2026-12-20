@@ -1001,7 +1001,10 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
-            for n, b, wanted, al in mapper(_worker_scan, parts):
+            tick = max(1, len(parts) // 10)
+            for i, (n, b, wanted, al) in enumerate(mapper(_worker_scan, parts)):
+                if len(parts) >= 20 and (i + 1) % tick == 0:   # a sign of life (fefw_build.py restarts a silent lift)
+                    log('discovery: %d of %d batches  (%.1fs)' % (i + 1, len(parts), time.time() - t0))
                 total += n
                 bad += b
                 alien_of.update(al)

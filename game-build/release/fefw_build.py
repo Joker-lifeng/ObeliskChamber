@@ -1766,8 +1766,6 @@ def write_lifted_sites(game, sites, build_id):
 def popen(cmd, **kw):
     if WINDOWS:
         kw['creationflags'] = CREATE_NO_WINDOW | BELOW_NORMAL
-    else:
-        kw['start_new_session'] = True   # its own process group, so kill_tree reaches the processes it starts
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
 
 
@@ -1787,10 +1785,7 @@ class Runner:
                 self.cancelled = True
                 with self.lock:
                     for p in list(self.procs):
-                        try:
-                            p.kill()
-                        except OSError:
-                            pass
+                        kill_tree(p)         # with the lifter's workers, which keep the output pipe open
             time.sleep(0.3)
 
     def check(self):
@@ -1806,19 +1801,19 @@ class Runner:
         with self.lock:
             self.procs.add(p)
         tail = []
-        last = [time.time()]
+        last = [time.monotonic()]
         stalled = [False]
         done = threading.Event()
         if idle:
             def watch():
                 while not done.wait(5):
-                    if time.time() - last[0] > idle:
+                    if time.monotonic() - last[0] > idle:
                         stalled[0] = True
                         kill_tree(p)
                         return
             threading.Thread(target=watch, daemon=True).start()
         for raw in p.stdout:
-            last[0] = time.time()
+            last[0] = time.monotonic()
             line = raw.decode('utf-8', 'replace').rstrip()
             tail.append(line)
             del tail[:-30]
@@ -1835,6 +1830,27 @@ class Runner:
 STALLED = 'stalled'
 
 
+def descendants(pid):
+    """pid's children, their children and so on (Linux /proc; [] where it cannot be read). The tools stay in the launcher's process
+    group, whose Pause signals the whole group (launcher/src-tauri/src/setup.rs kill_tree)."""
+    out, todo = [], [pid]
+    while todo:
+        q = todo.pop()
+        try:
+            tasks = os.listdir('/proc/%d/task' % q)
+        except OSError:
+            continue
+        for t in tasks:
+            try:
+                with open('/proc/%d/task/%s/children' % (q, t)) as f:
+                    kids = [int(x) for x in f.read().split()]
+            except (OSError, ValueError):
+                continue
+            out += kids
+            todo += kids
+    return out
+
+
 def kill_tree(p):
     """Kill process p and the processes it started (the lifter's worker pool, which would keep the output pipe open)."""
     try:
@@ -1842,7 +1858,11 @@ def kill_tree(p):
             subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            stdin=subprocess.DEVNULL, timeout=60, **NO_WINDOW)
         else:
-            os.killpg(p.pid, 9)          # popen starts every tool in its own process group here
+            for pid in reversed(descendants(p.pid)):
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
     except (OSError, subprocess.SubprocessError):
         pass
     try:
@@ -2321,7 +2341,8 @@ def write_plain_ranges(path, written, module='main'):
 
 
 LIFT_INPUT_FLAGS = ('--sites', '--plain', '--layout', '--entries')
-LIFT_IDLE = 600     # seconds without a line from the lifter before it counts as stalled (its slowest step prints every ~10% of main)
+LIFT_IDLE = 900     # seconds without a line from the lifter before it counts as stalled: discovery and the text phase print every
+                    # tenth of their work; the single-process analysis before them prints nothing until it ends
 LIFT_TRIES = 3
 
 
@@ -2783,6 +2804,7 @@ def main():
     PGO['use'] = os.path.abspath(a.pgo_use) if a.pgo_use else None
     PGO['mcpu'] = a.mcpu
     if a.lift_one:                       # child process: one lifter run (keeps the lifter's own pool out of this process)
+        sys.stdout.reconfigure(line_buffering=True)   # each line reaches Runner.run's stall watch as it is printed (a pipe buffers)
         sys.path.insert(0, RECOMP)
         from nxrecomp.__main__ import main as nx_main
         return nx_main(json.loads(a.lift_one)) or 0
