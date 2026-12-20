@@ -125,6 +125,7 @@ void live_hitch() {   // the summary period is the thread's argument: start it a
 constexpr IniKey kIni[] = {
     {"fefw", "output", "console", Norm::Text, true, "output size"},
     {"fefw", "ultrawide", "auto", Norm::Text, true, "ultrawide"},
+    {"fefw", "ultrawide_hud", "centre", Norm::Text, true, "ultrawide HUD"},
     {"fefw", "render_ratio", "0", Norm::Number, false, "render scale", live_scale},
     {"fefw", "render", "", Norm::Text, false, "fixed render size", live_scale},
     {"fefw", "shadow_size", "0", Norm::Number, false, "shadow resolution", live_rebuild},
@@ -627,6 +628,8 @@ const OutputList& output_list() {
 }
 constexpr const char* kWideNames[] = {"Auto (outputs wider than 16:9)", "Off (16:9, stretched)"};
 constexpr const char* kWideVals[] = {"auto", "off"};
+constexpr const char* kHudNames[] = {"Centre (with the menus)", "Edges of the screen", "Edges of a 21:9 area"};
+constexpr const char* kHudVals[] = {"centre", "edges", "21:9"};
 constexpr const char* kRatioNames[] = {"Game default (half per side)", "33% (ultra performance)", "50% (performance)", "59% (balanced)",
                                        "67% (quality)", "75%", "85%", "98% (near native)", "100% (native: anti-aliasing only)"};
 constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
@@ -751,6 +754,11 @@ void resolution_group(Menu& m) {
                       "(16:10) gets the 16:9 picture letterboxed. Off: the game's 16:9 picture is stretched to a wide output.",
                       kWideNames, kWideVals, 2);
         wide_notes();
+        ini_combo_row(m, *ini_key("fefw", "ultrawide_hud"), "Ultrawide HUD",
+                      "With Ultrawide on a wider than 16:9 output: where the HUD goes. Centre keeps it in the 16:9 area with the menus. Edges "
+                      "moves the battle map's unit and terrain windows, the minimaps, the gauges and the button guides out to the screen's "
+                      "sides; menus, dialogs and talk stay centred. Edges of a 21:9 area keeps them closer together on a 32:9 screen.",
+                      kHudNames, kHudVals, 3);
         ini_combo_row(m, *ini_key("fefw", "render_ratio"), "Render scale",
                       "The 3D render size per side as a share of the output; the game's upscaler (Graphics > Upscaler) fills the rest. "
                       "100% renders at the output size and only anti-aliases; 98% looks nearly the same and was a little faster at 4K with DLSS.",

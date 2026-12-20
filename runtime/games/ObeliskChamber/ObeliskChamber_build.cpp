@@ -116,6 +116,12 @@ constexpr BuildTable k131072 = {
             .kPopupBox = 0x18f382c,
             .kSpotInfoBounds = {0x1692ba4, 0x1692bb8},
             .kSpotInfoFade = 0x1692cb4,
+            .kHudSetup = 0x13892b8,
+            .kHudBuilt = 0x1389ba8,
+            .kHudCalc = 0x57c5f4,
+            .kHudLayoutDtor = 0x1388fe0,
+            .kHelpBalloon = {0x18d9c54, 0x18d9c60, 0x18d9c7c, 0x18d9c84},
+            .kHelpCursor = 0x18e2ee4,
         },
     .res =
         {

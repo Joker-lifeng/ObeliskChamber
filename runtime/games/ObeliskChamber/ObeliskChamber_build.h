@@ -96,6 +96,12 @@ struct BuildTable {
         uint64_t kPopupBox;          // battle popups: s13 = 1920 just loaded
         uint64_t kSpotInfoBounds[2]; // world map spot info: x against -300, against 2220
         uint64_t kSpotInfoFade;      // ... its fade: `fdiv s0, s0, s1` with s1 = 960
+        uint64_t kHudSetup;          // [fefw] ultrawide_hud: layout setup, layout built, layout Calculate, layout destructor
+        uint64_t kHudBuilt;
+        uint64_t kHudCalc;
+        uint64_t kHudLayoutDtor;
+        uint64_t kHelpBalloon[4];    // left test, left push, right test, right push
+        uint64_t kHelpCursor;
     } wide;
     struct Res {   // ObeliskChamber_res.cpp (main offsets)
         uint64_t kConfigs;

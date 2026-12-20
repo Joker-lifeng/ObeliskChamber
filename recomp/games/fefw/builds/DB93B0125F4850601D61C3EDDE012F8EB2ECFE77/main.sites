@@ -190,6 +190,20 @@ inline 0x71018f382c
 inline 0x7101692ba4
 inline 0x7101692bb8
 inline 0x7101692cb4
+# HUD at the edges ([fefw] ultrawide_hud; this port's own): the layout setup 0x1389280 after its prologue (x0 = the ui::Layout, x2 = its
+# name); right after Build (x19 = the ui::Layout); nn::ui2d::Layout::Calculate before the root pane's Calculate (x19 = the nn::ui2d::Layout);
+# the ui::Layout destructor after its prologue (x0 = the layout)
+inline 0x71013892b8
+inline 0x7101389ba8
+inline 0x710057c5f4
+inline 0x7101388fe0
+# ... the help balloon's clamp (0x18d9860): s5 = -960 before the left test, s1 = 960 before the left push, s2 = 960 before the right test,
+# s2 = -960 before the right push; the help cursor's (0x18e2ea0): before `fcmp s2, s0`, s1 / s2 = its x bounds
+inline 0x71018d9c54
+inline 0x71018d9c60
+inline 0x71018d9c7c
+inline 0x71018d9c84
+inline 0x71018e2ee4
 # hub NPCs (runtime games/ObeliskChamber/ObeliskChamber_crowd.cpp, [fefw] npc_distance; moistman7, fefw-recomp #76): the crowd update
 # (map::zv crowd, 0x1041880). model limit: before `str w8, [x19, #16]`, w8 = the game parameter "hub character model hash limit" (how many
 # distinct NPC models the crowd keeps loaded; at the limit an NPC whose model is not loaded yet is not shown, even close by)

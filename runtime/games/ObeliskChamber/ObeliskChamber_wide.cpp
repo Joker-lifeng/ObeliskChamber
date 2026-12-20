@@ -130,11 +130,11 @@ constexpr uint32_t kInv540 = 0x3af2b9d6;          // 1/540: 1080 high
 constexpr uint32_t kOne = 0x3f800000;
 
 enum Counter { kCCamera, kCUi, kCBackdrop, kCScissor, kCMarker, kCEdge, kCFxOrtho, kCFxScissor, kCMovie, kCStatGraph, kCMapRoutes, kCSpot,
-               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCPopup, kCSpotInfo, kCCount };
+               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCHud, kCPopup, kCSpotInfo, kCCount };
 constexpr const char* kCounterNames[kCCount] = {"camera",     "UI projection", "full-width pane",   "list scissor", "world marker",
                                                "off-screen marker", "2D effect", "2D effect scissor", "movie", "stat chart",
                                                "map batch", "map spot", "minimap icon", "world map effect", "unit info",
-                                               "small-object cull", "battle popup", "spot info"};
+                                               "small-object cull", "HUD layout", "battle popup", "spot info"};
 static_assert(kCCount == WideInfo::kCounters, "ObeliskChamber_game.h WideInfo::kCounters");
 
 struct Wide {
@@ -602,6 +602,198 @@ void hook_spot_info_fade(::Ctx* c, uint64_t, void*) {
     if (first(kCSpotInfo)) NXLOG_I(kTag, "ultrawide: world map spot info shown and faded across the output's width");
 }
 
+// ---- HUD at the output's edges: [fefw] ultrawide_hud = centre (default) | edges | 21:9 ------------------------------------------------------
+// The UI projection keeps every layout in the centred 16:9 area. With `edges` the HUD's pieces on the left and right of its layouts move out
+// to the output's edges, d = 960 (kh - 1) layout units (kh = k; with `21:9` kh = min(k, 4/3), the edges of a centred 21:9 area); menus,
+// dialogs and talk stay centred. Ideas (where to look, moving a HUD's side pieces by half the extra width) from the Super Ultrawide 32:9 mod;
+// it has no licence, so no code or tables are taken: the layout list, the side rule and the hooks here are this port's own.
+//   names      every game layout is set up by 0x1389280 (x0 = the ui::Layout, x2 = its name, a C string); a layout whose name is on the
+//              HUD list is noted there, before its pane tree exists.
+//   sides      right after Build (0x1389ba8: x19 = the ui::Layout, its root pane at +0xb0, the tree with its authored values) each child of
+//              the root gets a side from its rect in the parent's space (translate x +0x30, plus half the parent's width when its parent
+//              origin, +0x5b bits 4-5, is left / right; width +0x50 x scale +0x48; own origin bits 0-1): wholly left of the centre and
+//              reaching past -480 is left, the mirror right; a centred group (about x 0, scale 1, spanning the centre) is opened, two
+//              levels; anything else stays. Panes added after Build (the battle HUD's damage popups) are never moved.
+//   shift      once a frame per layout, in nn::ui2d::Layout::Calculate (0x57c5f4, before the root's Calculate; x19 = the nn::ui2d::Layout,
+//              the ui::Layout's + 0x98) each moved pane's translate x becomes the game's value -/+ d and the pane is marked for a new
+//              matrix (+0x58 bit 4). The game's value is taken again whenever the pane holds another than ours (an animation or the game
+//              wrote it), so nothing is compounded. Children, the scissor pane, hit tests and help mode read the global matrix and follow.
+//              (A hook in the matrix build itself, 0x58ea40, would run for every pane every frame.)
+//   help       the help balloon's clamp (0x18d9860: its left edge against -960, its right against 960, in layout units) and the help
+//              cursor's (0x18e2ea0: x between the bounds at +0x10c / +0x114) reach the moved pieces while a HUD layout is up.
+//   end        the ui::Layout's destructor (0x1388fc0) forgets its panes.
+// [fefw] ultrawide_hud_layouts replaces the built-in list (comma separated, for tests); [fefw] ultrawide_hud_log = N logs N census lines
+// (each layout built, each root child's name, rect, origin bits and side).
+const char* const kHudLayouts[] = {"Battle_UnitInfoSimple", "Battle_TerrainInfo", "Common_MiniMap",  "Battle_MiniMap_Base",
+                                   "Battle_BlazeGaugeInfo", "Common_MouseGuide",  "Common_Footer",   "Hub_UI",
+                                   "Hub_MiniMap"};
+constexpr uint64_t kLayoutRoot = 0xb0;            // ui::Layout: the root pane, after Build
+constexpr uint64_t kUiToNnLayout = 0x98;          // ui::Layout: its nn::ui2d::Layout
+constexpr uint64_t kPaneChildHead = 0x20;         // nn::ui2d::Pane: the child list's sentinel node; [+0x28] the first node, a node = child + 8
+constexpr uint64_t kPaneTranslate = 0x30;         // f32 x, y, z
+constexpr uint64_t kPaneScale = 0x48;             // f32 x, y
+constexpr uint64_t kPaneFlags = 0x58;             // u8: bit 0 visible, bit 4 the global matrix is to be rebuilt
+
+struct Hud {
+    float d = 0.0f;                               // layout units a side
+    std::vector<std::string> names;
+    std::atomic<int> log_left{0};
+    std::atomic<int> live{0};                     // HUD layouts with moved panes
+    std::mutex mu;
+    struct Moved {
+        uint64_t pane;
+        float dx;
+        float game = 0.0f, ours = 0.0f;           // the translate x the game set, and ours
+        bool set = false;
+    };
+    struct Owned {
+        uint64_t layout;                          // the ui::Layout
+        std::vector<Moved> panes;
+    };
+    std::vector<Owned> owned;
+    std::vector<uint64_t> pending;                // layouts noted at setup, before their Build
+};
+Hud& hd() {
+    static Hud h;
+    return h;
+}
+bool hud_log() { return hd().log_left.load(std::memory_order_relaxed) > 0 && hd().log_left.fetch_sub(1) > 0; }
+
+void hook_hud_setup(::Ctx* c, uint64_t, void*) {
+    Hud& H = hd();
+    const uint64_t layout = c->x[0], name = c->x[2];
+    if (!guest_ptr(layout) || !name || !mem::is_mapped(name, 1)) return;
+    char buf[48] = {};
+    for (size_t i = 0; i + 1 < sizeof buf && mem::is_mapped(name + i, 1); ++i) {
+        buf[i] = rdv<char>(name + i);
+        if (!buf[i]) break;
+    }
+    const bool listed = std::find(H.names.begin(), H.names.end(), std::string(buf)) != H.names.end();
+    if (hud_log()) NXLOG_I(kTag, "ultrawide_hud: layout '%s' (0x%llx) %s", buf, static_cast<unsigned long long>(layout), listed ? "is HUD" : "stays");
+    if (!listed) return;
+    std::lock_guard<std::mutex> lk(H.mu);
+    if (std::find(H.pending.begin(), H.pending.end(), layout) == H.pending.end()) H.pending.push_back(layout);
+}
+
+// -1 left, 1 right, 0 neither; *open: a centred group worth opening. pw = the parent's width.
+int hud_side(uint64_t pane, float pw, bool* open) {
+    *open = false;
+    const uint8_t base = rdv<uint8_t>(pane + kPaneBase);
+    const int porigin = (base >> 4) & 3, o = base & 3;
+    const float sx = rdv<float>(pane + kPaneScale);
+    const float tx = rdv<float>(pane + kPaneTranslate) + (porigin == 1 ? -0.5f * pw : porigin == 2 ? 0.5f * pw : 0.0f);
+    const float w = rdv<float>(pane + kPaneSize) * sx;
+    if (!std::isfinite(tx) || !std::isfinite(w)) return 0;
+    const float left = tx + (o == 1 ? 0.0f : o == 2 ? -w : -0.5f * w), right = left + w;
+    if (right <= 1.0f && left < -480.0f) return -1;
+    if (left >= -1.0f && right > 480.0f) return 1;
+    *open = std::fabs(tx) < 1.0f && std::fabs(sx - 1.0f) < 1e-3f && (w <= 1.0f || (left < 0.0f && right > 0.0f));
+    return 0;
+}
+
+void hud_walk(uint64_t parent, int depth, Hud::Owned& own) {
+    Hud& H = hd();
+    const uint64_t head = parent + kPaneChildHead;
+    if (!mem::is_mapped(head, 0x10)) return;
+    const float pw = rdv<float>(parent + kPaneSize);
+    uint64_t node = rdv<uint64_t>(head + 8);
+    for (int n = 0; node && node != head && n < 256; ++n, node = rdv<uint64_t>(node + 8)) {
+        const uint64_t pane = node - 8;
+        if (!guest_ptr(pane) || !mem::is_mapped(pane, 0xd0)) return;
+        bool open = false;
+        const int side = hud_side(pane, pw, &open);
+        if (hud_log()) {
+            char nm[25] = {};
+            std::memcpy(nm, reinterpret_cast<const char*>(pane + kPaneName), 24);
+            NXLOG_I(kTag, "ultrawide_hud: %*s'%s' x %.0f w %.0f scale %.2f base 0x%02x: %s", depth * 2, "", nm, rdv<float>(pane + kPaneTranslate),
+                    rdv<float>(pane + kPaneSize), rdv<float>(pane + kPaneScale), rdv<uint8_t>(pane + kPaneBase),
+                    side < 0 ? "to the left edge" : side > 0 ? "to the right edge" : open && depth < 2 ? "opened" : "stays");
+        }
+        if (side) own.panes.push_back(Hud::Moved{pane, side * H.d});
+        else if (open && depth < 2) hud_walk(pane, depth + 1, own);
+    }
+}
+
+void hook_hud_built(::Ctx* c, uint64_t, void*) {
+    Hud& H = hd();
+    const uint64_t layout = c->x[19];
+    std::lock_guard<std::mutex> lk(H.mu);
+    const auto it = std::find(H.pending.begin(), H.pending.end(), layout);
+    if (it == H.pending.end()) return;
+    H.pending.erase(it);
+    const uint64_t root = rdv<uint64_t>(layout + kLayoutRoot);
+    if (!guest_ptr(root)) return;
+    Hud::Owned own{layout, {}};
+    hud_walk(root, 0, own);
+    if (own.panes.empty()) return;
+    if (first(kCHud)) NXLOG_I(kTag, "ultrawide_hud: HUD pieces moved %.0f layout units out to the edges (layout 0x%llx: %zu panes)", H.d,
+                              static_cast<unsigned long long>(layout), own.panes.size());
+    H.owned.push_back(std::move(own));
+    H.live.store(static_cast<int>(H.owned.size()), std::memory_order_relaxed);
+}
+
+void hook_hud_layout_dtor(::Ctx* c, uint64_t, void*) {
+    Hud& H = hd();
+    const uint64_t layout = c->x[0];
+    std::lock_guard<std::mutex> lk(H.mu);
+    H.pending.erase(std::remove(H.pending.begin(), H.pending.end(), layout), H.pending.end());
+    H.owned.erase(std::remove_if(H.owned.begin(), H.owned.end(), [&](const Hud::Owned& o) { return o.layout == layout; }), H.owned.end());
+    H.live.store(static_cast<int>(H.owned.size()), std::memory_order_relaxed);
+}
+
+void hook_hud_calc(::Ctx* c, uint64_t, void*) {
+    Hud& H = hd();
+    if (H.live.load(std::memory_order_relaxed) <= 0) return;
+    const uint64_t layout = c->x[19] - kUiToNnLayout;
+    std::lock_guard<std::mutex> lk(H.mu);
+    for (auto& o : H.owned) {
+        if (o.layout != layout) continue;
+        for (auto& m : o.panes) {
+            const float cur = rdv<float>(m.pane + kPaneTranslate);
+            if (!(m.set && cur == m.ours)) m.game = cur;
+            m.ours = m.game + m.dx;
+            m.set = true;
+            if (cur != m.ours) {
+                wrv<float>(m.pane + kPaneTranslate, m.ours);
+                wrv<uint8_t>(m.pane + kPaneFlags, rdv<uint8_t>(m.pane + kPaneFlags) | 0x10);
+            }
+        }
+        return;
+    }
+}
+
+// Only while a HUD layout with moved pieces is up (menus alone keep the 16:9 bounds).
+// help balloon (0x18d9860): s5 = -960 before the left test, s1 = 960 for the left push, s2 = 960 before the right test, s2 = -960 for the right push
+void hook_help_lo(::Ctx* c, uint64_t, void*) {
+    if (hd().live.load(std::memory_order_relaxed) > 0) c->v[5].f[0] -= hd().d;
+}
+void hook_help_lo_push(::Ctx* c, uint64_t, void*) {
+    if (hd().live.load(std::memory_order_relaxed) > 0) c->v[1].f[0] += hd().d;
+}
+void hook_help_hi(::Ctx* c, uint64_t, void*) {
+    if (hd().live.load(std::memory_order_relaxed) > 0) c->v[2].f[0] += hd().d;
+}
+void hook_help_hi_push(::Ctx* c, uint64_t, void*) {
+    if (hd().live.load(std::memory_order_relaxed) > 0) c->v[2].f[0] -= hd().d;
+}
+// help cursor (0x18e2ea0): before `fcmp s2, s0`, s1 / s2 = its x bounds (+0x10c / +0x114)
+void hook_help_cursor(::Ctx* c, uint64_t, void*) {
+    if (hd().live.load(std::memory_order_relaxed) <= 0 || !(c->v[1].f[0] < 0.0f && c->v[2].f[0] > 0.0f)) return;
+    c->v[1].f[0] -= hd().d;
+    c->v[2].f[0] += hd().d;
+}
+
+// [fefw] ultrawide_hud: 0 centre, else the HUD's kh
+float hud_kh(float k) {
+    std::string m = config_get_str("fefw", "ultrawide_hud", "centre");
+    for (char& ch : m) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (m == "edges" || m == "edge") return k;
+    if (m == "21:9" || m == "21x9") return std::min(k, 4.0f / 3.0f);
+    if (m != "centre" && m != "center" && m != "off" && m != "0")
+        NXLOG_W(kTag, "[fefw] ultrawide_hud = %s is not known: centre", m.c_str());
+    return 0.0f;
+}
+
 // ---- 2D effects -----------------------------------------------------------------------------------------------------------------------------
 struct FxCall {
     uint64_t sp = 0;        // the effect draw's frame (0: none of ours)
@@ -1038,7 +1230,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     w.cam_aspect_num = static_cast<float>(9.0 * out_w / out_h);
     w.active = true;
     // [fefw] ultrawide_skip (debug): a comma-separated list of hook groups to leave out: camera, ui, backdrop, scissor, markers, fx, fxclip,
-    // movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo
+    // movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
     std::string skip = "," + config_get_str("fefw", "ultrawide_skip", "") + ",";
     skip.erase(std::remove(skip.begin(), skip.end(), ' '), skip.end());
     auto on = [&](const char* g) { return skip.find(std::string(",") + g + ",") == std::string::npos; };
@@ -1102,6 +1294,38 @@ void wide_install(uint64_t base, int out_w, int out_h) {
         add(gw.kSpotInfoBounds[0], &hook_spot_info_lo);
         add(gw.kSpotInfoBounds[1], &hook_spot_info_hi);
         add(gw.kSpotInfoFade, &hook_spot_info_fade);
+    }
+    if (const float kh = hud_kh(w.k); kh > 1.01f && on("hud") && on("ui") &&
+                                      mapped("hud", {gw.kHudSetup, gw.kHudBuilt, gw.kHudCalc, gw.kHudLayoutDtor, gw.kHelpBalloon[0], gw.kHelpBalloon[1],
+                                                     gw.kHelpBalloon[2], gw.kHelpBalloon[3], gw.kHelpCursor})) {
+        Hud& H = hd();
+        H.d = 960.0f * (kh - 1.0f);
+        H.log_left = static_cast<int>(config_get_int("fefw", "ultrawide_hud_log", 0));
+        const std::string list = config_get_str("fefw", "ultrawide_hud_layouts", "");
+        if (list.empty()) {
+            H.names.assign(std::begin(kHudLayouts), std::end(kHudLayouts));
+        } else {
+            size_t a = 0;
+            while (a <= list.size()) {
+                size_t b = list.find(',', a);
+                if (b == std::string::npos) b = list.size();
+                std::string n = list.substr(a, b - a);
+                n.erase(std::remove(n.begin(), n.end(), ' '), n.end());
+                if (!n.empty()) H.names.push_back(n);
+                a = b + 1;
+            }
+        }
+        add(gw.kHudSetup, &hook_hud_setup);
+        add(gw.kHudBuilt, &hook_hud_built);
+        add(gw.kHudCalc, &hook_hud_calc);
+        add(gw.kHudLayoutDtor, &hook_hud_layout_dtor);
+        add(gw.kHelpBalloon[0], &hook_help_lo);
+        add(gw.kHelpBalloon[1], &hook_help_lo_push);
+        add(gw.kHelpBalloon[2], &hook_help_hi);
+        add(gw.kHelpBalloon[3], &hook_help_hi_push);
+        add(gw.kHelpCursor, &hook_help_cursor);
+        NXLOG_I(kTag, "[fefw] ultrawide_hud: the HUD of %zu layouts at the edges of a %.3f:9 area (%.0f layout units out a side)", H.names.size(),
+                static_cast<double>(16.0f * kh), static_cast<double>(H.d));
     }
     NXLOG_I(kTag, "ultrawide: output %dx%d (%.3f:1, %.4fx 16:9): wider camera, UI / movies / 2D effects in the centred %dx%d, %zu hooks "
                   "(sites after Kompas9's ultrawide patch)",
