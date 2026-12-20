@@ -26,7 +26,8 @@ package that goes into ObeliskChamber.exe (lifter sources, main.sites, compile f
 changes any of them makes an older stamp stale: Set up then lifts and links again (the old ObeliskChamber.exe stays until the new
 one is linked over it) and compiles the units whose inputs changed (object_key: the unit's source, the headers, the flags, Zig's
 version). A build whose lifter inputs and compile inputs are those of the last finished one skips the lift and the compile and only links
-(lift_key, kept_objects: a release that changes the runtime alone); FEFW_BUILD_ALWAYS_LIFT=1 in the environment lifts anyway.
+(lift_key, kept_objects: a release that changes the runtime alone); FEFW_BUILD_ALWAYS_LIFT=1 in the environment, or no done.json (the
+launcher's Rebuild moves it aside), lifts anyway.
 Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools only (no
 dump check, well under a second) and prints one JSON line {"current": bool, "reason": text}; exit 0 current, 3 not.
 
@@ -2282,30 +2283,44 @@ def write_plain_ranges(path, written, module='main'):
     return path
 
 
+LIFT_INPUT_FLAGS = ('--sites', '--plain', '--layout', '--entries')
+
+
+def lift_args(name, exefs, out, jobs, sites, plain_ranges=None, layout=None, entries=None):
+    """The lifter's arguments for module `name` (lift; lift_key hashes the same list, so an argument added here is in both)."""
+    if not isinstance(plain_ranges, dict):
+        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
+    _, nso, base, index, shards = next(m for m in MODULES if m[0] == name)
+    args = ['lift', os.path.join(exefs, nso), out, '--name', name, '--base', hex(base), '--shards', str(module_shards(name, shards)),
+            '--jobs', str(jobs), '--game', 'fefw', '--index', str(index)]
+    if name == 'main':
+        args += ['--sites', sites]
+    if plain_ranges.get(name):
+        args += ['--plain', plain_ranges[name]]
+        if layout:
+            args += ['--layout', layout]
+    if (entries or {}).get(name):
+        args += ['--entries', entries[name]]
+    return args
+
+
+def hashed_args(args):
+    """args with each input file named after a LIFT_INPUT_FLAGS flag replaced by the hash of its contents."""
+    return [sha256(a) if i and args[i - 1] in LIFT_INPUT_FLAGS and os.path.isfile(a) else a for i, a in enumerate(args)]
+
+
 def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entries=None):
     """One lifter process per module (the lifter itself runs `jobs` worker processes); main with the site list `sites`; each module
     with the ranges the mods patched in it (`plain_ranges`: {module name: path} from write_plain_ranges, or main's path alone), and
     with [mods] cross_file_jumps Eden's module layout (`layout`: path, write_emulator_file_layout) and the entries found in mod code (`entries`:
     {module name: path}, write_mod_entries) when there are any."""
-    if not isinstance(plain_ranges, dict):
-        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
     for k, (name, nso, base, index, shards) in enumerate(MODULES):
         out = os.path.join(gen, name)
         marker = os.path.join(out, '.lifted')
-        args = ['lift', os.path.join(exefs, nso), out, '--name', name, '--base', hex(base), '--shards', str(module_shards(name, shards)),
-                '--jobs', str(jobs), '--game', 'fefw', '--index', str(index)]
-        if name == 'main':
-            args += ['--sites', sites]
-        if plain_ranges.get(name):
-            args += ['--plain', plain_ranges[name]]
-            if layout:
-                args += ['--layout', layout]
-        if (entries or {}).get(name):
-            args += ['--entries', entries[name]]
+        args = lift_args(name, exefs, out, jobs, sites, plain_ranges, layout, entries)
         # the marker holds what the module was lifted from: the arguments, with each input file's contents hashed (the Set up stamp
         # does not cover the files Set up itself writes, such as the mod entries of [mods] cross_file_jumps); any change lifts it again
-        key = json.dumps([sha256(a) if i and args[i - 1] in ('--sites', '--plain', '--layout', '--entries') and os.path.isfile(a) else a
-                          for i, a in enumerate(args)])
+        key = json.dumps(hashed_args(args))
         if os.path.isfile(marker):
             with open(marker, encoding='utf-8') as f:
                 if f.read() == key:
@@ -2416,19 +2431,22 @@ UNITS_FORMAT = 1
 
 
 def lift_key(exefs, sites, plain_ranges=None, layout=None, entries=None):
-    """Everything the lifter's output depends on, as one hash: the lifter and its headers and game files (LIFTER), the Python that
-    runs it, and per module its NSO as lifted (after the mods' patches), its place and unit count, and the files lift() passes
-    (main's site list, the patched ranges, the code file layout, the mod entries)."""
-    if not isinstance(plain_ranges, dict):
-        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
-
-    def h(path):
-        return sha256(path) if path and os.path.isfile(path) else None
-    parts = [UNITS_FORMAT, tree_hash(RECOMP, LIFTER), sys.version]
-    for name, nso, base, index, shards in MODULES:
-        plain = plain_ranges.get(name)
-        parts.append([name, base, index, module_shards(name, shards), h(os.path.join(exefs, nso)), h(sites) if name == 'main' else None,
-                      h(plain), h(layout) if plain else None, h((entries or {}).get(name))])
+    """Everything the lifter's output depends on, as one hash: the lifter with its headers and game files (LIFTER), this script
+    (which writes the lifter's arguments and input files), the Python and capstone that run it, NXRECOMP_* settings in the
+    environment, and per module the lifter's arguments (lift_args) with the NSO as lifted (after the mods' patches) and every input
+    file hashed. Output folders and the job count do not change the output and are left out."""
+    try:
+        from importlib import metadata
+        capstone = metadata.version('capstone')
+    except Exception:                    # not installed or unreadable: the lifter fails on its own if it needs it
+        capstone = None
+    parts = [UNITS_FORMAT, tree_hash(RECOMP, LIFTER), sha256(os.path.abspath(__file__)), list(sys.version_info[:3]), capstone,
+             sorted((k, v) for k, v in os.environ.items() if k.upper().startswith('NXRECOMP'))]
+    for name, nso, _, _, _ in MODULES:
+        args = hashed_args(lift_args(name, exefs, '', 0, sites, plain_ranges, layout, entries))
+        nso_path = os.path.join(exefs, nso)
+        args[1] = sha256(nso_path) if os.path.isfile(nso_path) else None
+        parts.append(args)
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
@@ -2841,7 +2859,9 @@ def main():
         # the same game code as the last finished build (lift_key) compiled the same way: its objects are linked as they are
         units_key = lift_key(plain, sites, plain_ranges, layout_path, entry_paths)
         shared = compile_inputs(runner, env, variant)
-        objects = None if pgo or os.environ.get('FEFW_BUILD_ALWAYS_LIFT') else kept_objects(cache, units_key, shared)
+        # the launcher's "Rebuild the game code" moves done.json aside: that build lifts and compiles whatever the record says
+        always = os.environ.get('FEFW_BUILD_ALWAYS_LIFT', '').strip() not in ('', '0')
+        objects = None if pgo or always or not os.path.isfile(os.path.join(build, 'done.json')) else kept_objects(cache, units_key, shared)
         if objects:
             progress('lift', len(MODULES), len(MODULES), 'The game code is unchanged since the last build: nothing to translate or compile')
             times['lift'] = times['compile'] = 0.0
