@@ -387,20 +387,23 @@ constexpr uint64_t kDeedTiers[] = {
 constexpr int kDeedsSome = 50;
 constexpr auto kDeedsEvery = std::chrono::seconds(10);   // 418 lookups: not every second
 
-// Recruitment: who can have joined by the end of each lord's Part 1, by the person's id (the serial byte at +0x30 of their person row):
-// the starting army besides the lord, and the people a scout can win on that route. Only ones we're sure a Part 1 player can get are listed
-// (other lords' retainers that need their lord's paralogue first, joins with later dates and unsure story joins are left out), so the
-// achievement may ask for a few less than everyone, never for someone out of reach. Hand-made from the game's scout conditions (Dec 20 2026).
+// Recruitment: everyone who can join during each lord's Part 1 (the lord included), by the person's id (the serial byte at +0x30 of their
+// person row). From the owner's per-route recruitment chart (41 / 44 / 44 / 42 of Part 1's 50 people), names matched to ids with the game's
+// scout conditions (Dec 20 2026).
 constexpr uint64_t kPersonId = 0x30;
 struct Company {
     uint8_t route;   // the game's route number (1-4: Cai, Dietrich, Theodora, Leda; kLords order)
     std::vector<uint8_t> ids;
 };
 const Company kCompanies[] = {
-    {1, {2, 3, 7, 8, 9, 12, 13, 16, 17, 18, 22, 23, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
-    {2, {11, 3, 7, 8, 9, 16, 18, 22, 23, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
-    {3, {20, 21, 3, 7, 8, 12, 13, 16, 17, 18, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
-    {4, {30, 31, 33, 3, 7, 8, 9, 12, 13, 16, 17, 18, 22, 23, 26, 27, 28, 35, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63}},
+    {1, {1, 2, 3, 4, 7, 8, 9, 12, 13, 15, 16, 17, 18, 22, 23, 25, 26, 27, 28, 31, 32, 33, 35, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+         61, 62, 63, 64, 71}},
+    {2, {2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 22, 23, 25, 26, 27, 28, 30, 31, 32, 33, 35, 36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57,
+         58, 59, 60, 61, 62, 63, 64, 71}},
+    {3, {2, 3, 4, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 30, 31, 32, 33, 35, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57,
+         58, 59, 60, 61, 62, 63, 64, 71}},
+    {4, {2, 3, 4, 7, 8, 9, 11, 12, 13, 15, 16, 17, 18, 22, 23, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36, 37, 38, 50, 51, 52, 54, 55, 56, 57, 58, 59,
+         60, 61, 62, 63, 64, 71}},
 };
 
 uint64_t game_state() {
