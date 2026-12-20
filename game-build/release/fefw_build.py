@@ -1765,6 +1765,8 @@ def write_lifted_sites(game, sites, build_id):
 def popen(cmd, **kw):
     if WINDOWS:
         kw['creationflags'] = CREATE_NO_WINDOW | BELOW_NORMAL
+    else:
+        kw['start_new_session'] = True   # its own process group, so kill_tree reaches the processes it starts
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
 
 
@@ -1795,23 +1797,57 @@ class Runner:
             self.cancelled = True
             raise Cancelled()
 
-    def run(self, cmd, env=None, cwd=None, on_line=None):
+    def run(self, cmd, env=None, cwd=None, on_line=None, idle=None):
+        """(exit code, last 30 lines). idle: seconds the process may print nothing; past that it is killed (with what it started)
+        and the exit code is STALLED."""
         self.check()
         p = popen(cmd, env=env, cwd=cwd)
         with self.lock:
             self.procs.add(p)
         tail = []
+        last = [time.time()]
+        stalled = [False]
+        done = threading.Event()
+        if idle:
+            def watch():
+                while not done.wait(5):
+                    if time.time() - last[0] > idle:
+                        stalled[0] = True
+                        kill_tree(p)
+                        return
+            threading.Thread(target=watch, daemon=True).start()
         for raw in p.stdout:
+            last[0] = time.time()
             line = raw.decode('utf-8', 'replace').rstrip()
             tail.append(line)
             del tail[:-30]
             if on_line:
                 on_line(line)
         rc = p.wait()
+        done.set()
         with self.lock:
             self.procs.discard(p)
         self.check()
-        return rc, '\n'.join(tail)
+        return (STALLED if stalled[0] else rc), '\n'.join(tail)
+
+
+STALLED = 'stalled'
+
+
+def kill_tree(p):
+    """Kill process p and the processes it started (the lifter's worker pool, which would keep the output pipe open)."""
+    try:
+        if WINDOWS:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, timeout=60, **NO_WINDOW)
+        else:
+            os.killpg(p.pid, 9)          # popen starts every tool in its own process group here
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
 
 
 # ---- LayeredExeFS (mods/<name>/exefs/main, sdk, ...: whole files) ----------------------------------------------------------------
@@ -2284,6 +2320,8 @@ def write_plain_ranges(path, written, module='main'):
 
 
 LIFT_INPUT_FLAGS = ('--sites', '--plain', '--layout', '--entries')
+LIFT_IDLE = 600     # seconds without a line from the lifter before it counts as stalled (its slowest step prints every ~10% of main)
+LIFT_TRIES = 3
 
 
 def lift_args(name, exefs, out, jobs, sites, plain_ranges=None, layout=None, entries=None):
@@ -2330,7 +2368,19 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
             shutil.rmtree(out)
         os.makedirs(out)
         cmd = [sys.executable, '-I', os.path.abspath(__file__), '--lift-one', json.dumps(args)]
-        rc, tail = runner.run(cmd, cwd=RECOMP)
+        # the lifter's process pool has been seen to stop making progress at random on one PC (the same input lifts in seconds
+        # when started again, and the output does not depend on the run): a lift that prints nothing for LIFT_IDLE seconds
+        # is stopped and started again, LIFT_TRIES times in all
+        for attempt in range(LIFT_TRIES):
+            rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE)
+            if rc != STALLED:
+                break
+            progress('lift', k, len(MODULES), 'Translating %s stopped making progress: starting it again (%d of %d)'
+                     % (name, attempt + 2, LIFT_TRIES))
+            shutil.rmtree(out, ignore_errors=True)
+            os.makedirs(out, exist_ok=True)
+        if rc == STALLED:
+            raise Fail('Translating %s stopped making progress %d times. Close other programs and press Set up again.' % (name, LIFT_TRIES))
         if rc != 0:
             raise Fail('Translating %s failed (exit %d):\n%s' % (name, rc, tail))
         with open(marker, 'w', encoding='utf-8') as f:

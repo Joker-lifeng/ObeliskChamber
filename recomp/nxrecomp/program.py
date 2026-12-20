@@ -1054,7 +1054,10 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             names = {k: 'c_%04x.cpp' % k for k in groups}
         jobs_list = [(k, v) for k, v in groups.items()]
         resume, files, changed, insns, notes, mism = [], [], 0, 0, [], []
-        for (k, entries), (text, res, n, (nt, mm)) in zip(jobs_list, map_ordered(pool, _worker_text, [v for _, v in jobs_list])):
+        step = max(1, len(jobs_list) // 10)
+        for i, ((k, entries), (text, res, n, (nt, mm))) in enumerate(zip(jobs_list, map_ordered(pool, _worker_text, [v for _, v in jobs_list]))):
+            if (i + 1) % step == 0:      # a sign of life for a caller that watches the output (fefw_build.py restarts a silent lift)
+                log('text: %d of %d files  (%.1fs)' % (i + 1, len(jobs_list), time.time() - t0))
             resume += res
             insns += n
             notes += nt
@@ -1091,7 +1094,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
 
 
 def map_ordered(pool, fn, items):
-    return pool.map(fn, items) if pool else [fn(i) for i in items]
+    """fn over items in order, each result as soon as it and the ones before it are done (so progress can be shown)."""
+    return pool.imap(fn, items) if pool else (fn(i) for i in items)
 
 
 def write_module_files(env, outdir, all_funcs, resume, catchers):
