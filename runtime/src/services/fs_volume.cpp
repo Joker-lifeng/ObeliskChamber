@@ -123,15 +123,22 @@ HANDLE open_host(const stdfs::path& p, bool write, DWORD disposition) {
                        nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
-// Writes a file's data out of the OS cache (before a commit is decided). True when it is on disk, or when the file system has no such
-// call (ERROR_INVALID_FUNCTION: some network and virtual drives); false with GetLastError() when the file can't be opened or flushed.
+// Writes a file's data out of the OS cache (before a commit is decided). False, with GetLastError(), only when the flush itself fails
+// (a write error). A file that can't be opened for it (held by a backup or sync tool without write sharing, a read-only copy) and a file
+// system without the call (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED: some network and virtual drives) pass, as before: a commit is
+// not refused for them.
 bool flush_to_disk(const stdfs::path& p) {
     HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    const bool ok = FlushFileBuffers(h) || GetLastError() == ERROR_INVALID_FUNCTION;
-    const DWORD err = GetLastError();
+    if (h == INVALID_HANDLE_VALUE) {
+        NXLOG_W("fs", "commit: %s could not be opened to write it to disk (error %lu); committed from the cache", to_u8(p).c_str(),
+                static_cast<unsigned long>(GetLastError()));
+        return true;
+    }
+    bool ok = FlushFileBuffers(h) != 0;
+    const DWORD err = ok ? 0 : GetLastError();
+    if (!ok && (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED)) ok = true;
     CloseHandle(h);
-    SetLastError(ok ? 0 : err);
+    SetLastError(err);
     return ok;
 }
 
@@ -167,8 +174,8 @@ private:
 // Applies a decided commit. Marker lines: "W <work folder>", "R <committed folder>", then "D rel" (delete), "M rel" (make folder),
 // "F rel" (move file work -> committed). Every step can be repeated, so a commit interrupted here is finished by running it again.
 // Returns the number of steps, -1 when the marker cannot be read or a step fails: a delete or a folder that fails, a move that fails, or
-// an F whose file is neither in the work folder nor already in the committed one (the marker then stays, to be run again; outside
-// review, Dec 2026: these were counted as done and the marker removed). `stop_after` (> 0) stops after that many steps (crash simulation).
+// an F whose file is neither in the work folder nor already in the committed one. The other steps still run, and the marker stays, to be
+// run again (outside review, Dec 2026: failed deletes and folders and missing files were counted as done and the marker removed). `stop_after` (> 0) stops after that many steps (crash simulation).
 //
 // The W and R paths are the ones the commit was decided with. The save folder may have moved since, with its marker and work folder in
 // it (the per-update layout change renames save to save-131072, launcher and game: fefw_main.cpp flip_layout, layout.rs), so a marker
@@ -263,6 +270,7 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0) {
                 if (!stdfs::exists(work / u8(arg), ec) && stdfs::exists(root / u8(arg), ec)) moved.insert(arg);
             }
     int n = 0;
+    bool failed = false;   // a step that failed: the others still run (each left undone would be lost if a later commit replaces this marker)
     for (const std::string& line : lines) {
         const std::string arg = line.substr(2);
         if (line[0] == 'W' || line[0] == 'R' || work.empty() || root.empty()) continue;
@@ -272,7 +280,7 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0) {
             else remove_all_but(root / u8(arg), arg, moved, ec);
             if (ec) {
                 NXLOG_E("fs", "commit: deleting %s failed: %s", arg.c_str(), ec.message().c_str());
-                return -1;
+                failed = true;
             }
             n++;
         } else if (line[0] == 'M') {
@@ -280,7 +288,7 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0) {
             stdfs::create_directories(root / u8(arg), ec);
             if (ec || !stdfs::is_directory(root / u8(arg), ec)) {
                 NXLOG_E("fs", "commit: making the folder %s failed: %s", arg.c_str(), ec ? ec.message().c_str() : "a file is in its place");
-                return -1;
+                failed = true;
             }
             n++;
         } else if (line[0] == 'F') {
@@ -289,20 +297,19 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0) {
             const bool staged = stdfs::exists(a, ec);
             if (ec) {
                 NXLOG_E("fs", "commit: checking %s failed: %s", arg.c_str(), ec.message().c_str());
-                return -1;
-            }
-            if (staged) {
+                failed = true;
+            } else if (staged) {
                 stdfs::create_directories(b.parent_path(), ec);
                 ec.clear();
                 stdfs::rename(a, b, ec);
                 if (ec) {
                     NXLOG_E("fs", "commit: moving %s failed: %s", arg.c_str(), ec.message().c_str());
-                    return -1;
+                    failed = true;
                 }
             } else if (!stdfs::is_regular_file(b, ec)) {   // moved by a run before this one, or lost
                 NXLOG_E("fs", "commit: %s is neither in %s nor in %s%s%s", arg.c_str(), to_u8(work).c_str(), to_u8(root).c_str(),
                         ec ? ": " : "", ec ? ec.message().c_str() : "");
-                return -1;
+                failed = true;
             }
             n++;
         } else {
@@ -310,6 +317,7 @@ int apply_marker(const stdfs::path& marker, int stop_after = 0) {
         }
         if (stop_after > 0 && n >= stop_after) return n;
     }
+    if (failed) return -1;   // the marker stays: the next run tries what is left (the steps done are skipped or repeated harmlessly)
     stdfs::remove(marker, ec);
     return n;
 }

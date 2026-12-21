@@ -359,16 +359,19 @@ NXTEST(journal_failed_delete_keeps_the_commit) {
 }
 
 // A file the marker moves that is neither in the work folder nor in the committed one is lost: the marker is not removed as finished.
+// The marker's other steps still run (a later commit may replace the marker, and what it had left undone would be lost).
 NXTEST(journal_replay_with_a_missing_file_keeps_the_marker) {
     TempDir t("missingf");
     stdfs::create_directories(t.p / "save");
     stdfs::create_directories(t.p / "save.work.4000000000");   // a process that no longer runs
+    std::ofstream(t.p / "save.work.4000000000" / "here", std::ios::binary) << "H";
     std::ofstream(t.p / "save.commit", std::ios::binary) << "W " << (t.p / "save.work.4000000000").string() << "\nR " << (t.p / "save").string()
-                                                         << "\nF gone\n";
+                                                         << "\nF gone\nF here\n";
     {
         Volume v(t.root("save"), true, false, 0);
         CHECK(stdfs::exists(t.p / "save.commit"));
         CHECK(stdfs::exists(t.p / "save.work.4000000000"));     // kept with its marker
+        CHECK_EQ(read_all(v, "/here"), std::string("H"));       // the step after the missing file was done
     }
 }
 

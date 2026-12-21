@@ -302,9 +302,11 @@ bool read_ini_for_update(const std::string& path, std::string* base, std::string
         return false;
     }
     if (!there) return true;
+    const uintmax_t size = fs::file_size(fs::path(path), ec);
     std::ifstream in(path, std::ios::binary);
     if (in) base->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    if (!in.is_open() || in.bad()) {
+    // a read cut short (a range another program locked) ends the copy above without an error: the size tells
+    if (ec || !in.is_open() || in.bad() || base->size() != size) {
         if (err) *err = "cannot read " + path + " (left as it is)";
         return false;
     }

@@ -1400,7 +1400,9 @@ bool saveslot_dir(std::string* out) {
 std::string saveslot_route_name(const std::string& code) { return route_name(code); }
 uint64_t saveslot_writes() { return g_writes.load(std::memory_order_relaxed); }
 std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target) {
+    if (!config_file_path().empty()) return {};   // set_active writes [fefw] save_slot: never into an ini a test left loaded
     std::lock_guard<std::mutex> lk(g_mu);
+    const Pending pending0 = g_pending;
     const std::string root0 = g_root, active0 = g_active, target0 = g_target;
     const Clock::time_point deadline0 = g_deadline;
     const bool close0 = g_close_list, stale0 = g_global_stale.load(), had0 = g_had_save;
@@ -1411,7 +1413,7 @@ std::string saveslot_save_to_for_tests(const std::string& root, const std::strin
     g_deadline = Clock::now() + std::chrono::minutes(1);
     apply_pending();
     const std::string landed = g_active;
-    g_root = root0, g_active = active0, g_target = target0, g_deadline = deadline0;
+    g_root = root0, g_active = active0, g_target = target0, g_deadline = deadline0, g_pending = pending0;
     g_close_list = close0, g_global_stale = stale0, g_had_save = had0, g_cache_ok = false;
     return landed;
 }
