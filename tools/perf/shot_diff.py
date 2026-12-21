@@ -148,6 +148,8 @@ def main():
             print('  '.join(c.ljust(w[i]) for i, c in enumerate(r)))
     unjudged = sum(1 for r in rows[1:] if r[4] in ('sizes differ', 'no noise run'))
     print()
+    if unjudged == len(names):
+        print('PICTURES NOT CHECKED: every screenshot was unjudged (sizes differ, or no second run on a side for the noise)')
     print(f'PICTURES CHECKED: {len(names)} screenshots, {flagged} differ' +
           (f', {unjudged} could not be judged (sizes differ or no second run on a side)' if unjudged else ''))
     print(f'Mean colour difference (0-255) and the share of the picture off by more than 24; {flagged} of {len(names)} screenshots differ '

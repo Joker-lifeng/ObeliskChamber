@@ -472,7 +472,17 @@ class Combine(unittest.TestCase):
         c, d = self.b('gain'), self.b('gain')
         c[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '2'}
         d[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '3'}
-        self.assertEqual(testrun.combine_batches([c, d])[0], 'unlike batches')
+        self.assertEqual(testrun.combine_batches([c, d])[0], 'unlike batches')   # same PC, another exe
+        e, f = self.b('gain', 'desktop'), self.b('gain', 'laptop')
+        e[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '2'}
+        f[0]['head']['identity'] = {'exe_a_sha': '5', 'exe_b_sha': '6'}   # each PC builds its own exe
+        self.assertEqual(testrun.combine_batches([e, f])[0], 'merges on a clear gain')
+        g = self.b('noise')
+        g[0]['head']['pictures'] = 'NOT CHECKED: x'
+        self.assertEqual(testrun.combine_batches([g, self.b('noise', 'desktop')])[0], 'no merge')
+        h = self.b('gain')
+        h[0]['head']['truncated_scenes'] = ['on walk']
+        self.assertEqual(testrun.combine_batches([h, self.b('gain', 'desktop')])[0], 'scene truncated')
 
     def test_verdict_names_unchecked_pictures(self):
         word, reasons = abstats.verdict([], None, 'neither side has screenshots')

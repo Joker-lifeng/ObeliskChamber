@@ -515,22 +515,36 @@ def cmd_ab(cfg, a):
 
 
 def combine_batches(batches):
+    """combine_batches_words(batches), then no merge on pictures that were never compared or on a scene measured on its tail only."""
+    unchecked, cut = [], []
+    word, lines = _combine(batches, unchecked, cut)
+    if (word.startswith('merges') or word == 'needs a second batch') and (unchecked or cut):
+        if unchecked:
+            return 'pictures not checked', lines + ['- merge rule part 1 needs exact pictures: none were compared in %s (rerun with screenshots on both sides, or compare by hand and say so in the PR)' % ', '.join(unchecked)]
+        return 'scene truncated', lines + ['- a scene ran past the gauge ring (65,535 frames): its fps and hitches cover the tail only (%s); split the scene or shorten it' % ', '.join(cut)]
+    return word, lines
+
+
+def _combine(batches, unchecked, cut):
     """The merge rule (CLAUDE.md section 1) over several A/B batches: [(summary dict, folder)] -> (word, lines).
 
     Part 1: no batch worse or not exact on any machine. Part 2: a clear gain in some batch, or every batch leaning the same way, on
     two machines where possible, plus a measured benefit besides fps (the tool can't see that: the PR has to name it)."""
     lines, words, machines, sides = [], [], set(), set()
-    drivers, unchecked = {}, []
+    drivers, builds_by_machine = {}, {}
     for summ, folder in batches:
         head = summ.get('head', {})
         word = summ.get('verdict', '?')
         words.append(word)
         machines.add(head.get('machine', '?'))
         ident = head.get('identity') or {}
-        # the same two sides: settings, the two builds (by content when known, else by path), route, profile and cold-cache mode
-        sides.add((head.get('a', ''), head.get('b', ''), ident.get('exe_a_sha') or head.get('exe_a', ''),
-                   ident.get('exe_b_sha') or head.get('exe_b', ''), ident.get('route_sha', ''), ident.get('profile', ''),
-                   ident.get('cold_cache', False)))
+        # the same two sides: settings, whether the exes differ, profile and cold-cache mode. Each PC builds its own exe, so the
+        # exe and route hashes are compared within a machine only (below), never across machines
+        ea, eb = ident.get('exe_a_sha') or head.get('exe_a', ''), ident.get('exe_b_sha') or head.get('exe_b', '')
+        sides.add((head.get('a', ''), head.get('b', ''), ea != eb, ident.get('profile', ''), ident.get('cold_cache', False)))
+        builds_by_machine.setdefault(head.get('machine', '?'), set()).add((ea, eb, ident.get('route_sha', '')))
+        if head.get('truncated_scenes'):
+            cut.append(head.get('machine', '?') + ' ' + head.get('time', ''))
         drivers.setdefault(head.get('machine', '?'), set()).add(ident.get('driver', ''))
         if str(head.get('pictures', '')).startswith('NOT CHECKED'):
             unchecked.append(head.get('machine', '?') + ' ' + head.get('time', ''))
@@ -540,6 +554,10 @@ def combine_batches(batches):
     if len(sides) > 1:
         lines.append('- the batches did not compare the same sides (other --a/--b or builds): read them separately')
         return 'unlike batches', lines
+    for m, bs in sorted(builds_by_machine.items()):
+        if len(bs) > 1:
+            lines.append('- %s: its batches ran other exes or another route file (hashes differ): read them separately' % m)
+            return 'unlike batches', lines
     for m, ds in sorted(drivers.items()):
         if len(ds - {''}) > 1:
             lines.append('- %s: its batches ran on different GPU drivers (%s): numbers may not compare' % (m, ', '.join(sorted(ds - {''}))))
@@ -554,9 +572,6 @@ def combine_batches(batches):
         return 'too few runs', lines + ['- a batch has fewer than %d used runs a side: rerun it with more runs' % abstats.MIN_RUNS]
     if 'check' in words:
         return 'run again', lines + ['- a batch has one scene worse with the ranges apart: run that batch again before reading it']
-    if unchecked:
-        return 'pictures not checked', lines + ['- merge rule part 1 needs exact pictures: no screenshots were compared in %s (run again with '
-                                                 'screenshots on both sides, or compare them by hand and say so in the PR)' % ', '.join(unchecked)]
     if 'gain' in words:
         return 'merges on a clear gain', lines + ['- part 2: a clear gain (ranges apart) with no batch worse; say so in the PR']
     if len(words) >= 2 and all(w == 'leans' for w in words):
