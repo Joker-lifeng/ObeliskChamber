@@ -108,6 +108,7 @@ struct KThread : KObject {
     std::atomic<bool> aged{false};      // starvation guard (starvation_guard.cpp): the host leaves this thread ready, so its yields keep the processor
     std::atomic<uint64_t> host_affinity{0};   // the host affinity mask sched_apply (or a starvation boost) last gave the host thread
     std::atomic<int> last_proc{-1};     // host processor the thread was on at its last SVC (svc_dispatch), for the starvation line
+    std::atomic<bool> job_pool{false};  // [sched] job_pools = fast: a game job worker by its name (thread_diag.cpp): sched_apply gives it SchedInfo::job_pool
     int occ_group = 0;                  // [kernel] occupancy (occupancy.cpp): 0 none, 1 main, 2.. a named game pool; set before the thread starts
     int64_t occ_t_run = 0;              // [kernel] occupancy: QPC time this thread last stopped being blocked (occupancy.cpp; g_k held)
     // wait state, protected by the kernel lock (kernel_sync.cpp)
@@ -164,6 +165,7 @@ struct SchedInfo {
     uint64_t host_masks[16] = {};        // host processor per console core (the first `cores` are used): the affinity (strict) or ideal processor (soft)
     uint64_t pool = 0;                   // host processors a guest thread may use under soft (and during a starvation boost under strict)
     int slot = -1;                       // processor slot taken (-1: shared / explicit mask)
+    uint64_t job_pool = 0;               // [sched] job_pools = fast (soft only): the affinity of the game's job workers (KThread::job_pool); 0 = the pool
 };
 SchedInfo sched_info();                  // initialises on first use
 int sched_host_priority(int hos_prio);   // THREAD_PRIORITY_* for a HOS priority under the model (nn::os prio = hos - 28)

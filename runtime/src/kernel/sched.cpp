@@ -231,6 +231,32 @@ void init_locked() {
         if (cores_fastest_first(trimmed).size() >= static_cast<size_t>(nc)) usable = trimmed;
     }
     g_info.pool = usable;                       // soft: every guest thread's affinity; strict: the widened affinity of a starvation boost
+    if (cpus.empty() && g_info.soft) {
+        // [sched] job_pools (A/B, default all): `fast` gives only the game's job workers (Basic_Worker*, GFX_Worker*, MOCull_*, by the names
+        // the game gives them: thread_diag.cpp) the fastest cores of a hybrid CPU as affinity, besides processor 0's core; every other guest
+        // thread keeps the pool. In the 4K crowd (Dec 20 runs) main stops 5-10 ms in waits on its own workers about twice a run, 2-3x as
+        // often as in the street, while about one worker of four is busy: one late or slow job piece, which an E-core runs 1.5-2x slower.
+        // `[sched] pool = fast` moved every guest thread (one batch a gain, one noise, Dec 7-8) and never counted those stalls. Same gate as
+        // pool = fast: unchanged on CPUs whose cores share one class, or with fewer than kPoolFastMinCores fast cores besides processor 0's.
+        std::string jp = config_get_str("sched", "job_pools", "all");
+        for (char& ch : jp) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (jp != "all" && jp != "fast") {
+            NXLOG_W("sched", "[sched] job_pools = %s is not all or fast: all", jp.c_str());
+        } else if (jp == "fast") {
+            const uint64_t fast = fastest_class_mask(usable) & ~cpu0_core_mask();
+            const int keep_cores = static_cast<int>(cores_fastest_first(fast).size());
+            if (!fast || fast == usable)
+                NXLOG_I("sched", "[sched] job_pools = fast: the pool %llx is all of the fastest class: no change", (unsigned long long)usable);
+            else if (keep_cores < kPoolFastMinCores)
+                NXLOG_I("sched", "[sched] job_pools = fast: only %d cores of the fastest class besides processor 0's core (needs %d): no change", keep_cores,
+                        kPoolFastMinCores);
+            else {
+                g_info.job_pool = fast;
+                NXLOG_I("sched", "[sched] job_pools = fast on: the game's job workers run on processors %llx (the fastest cores), other guest threads on %llx",
+                        (unsigned long long)fast, (unsigned long long)usable);
+            }
+        }
+    }
     if (cpus.empty()) {
         bool top = config_get_str("sched", "pick", "auto") == "top";
         uint64_t chosen = 0;
@@ -372,7 +398,7 @@ void sched_apply(KThread& t) {
         // The pool as affinity, the console core's processor as the ideal one: Windows runs the thread there when it is free and on any idle
         // processor of the pool otherwise, instead of leaving it ready behind whatever holds that one processor.
         const int c = t.ideal_core >= 0 && (t.core_mask >> t.ideal_core & 1) ? t.ideal_core : (t.core_mask ? lowest_bit(t.core_mask) : 0);
-        const DWORD_PTR m = static_cast<DWORD_PTR>(si.pool);
+        const DWORD_PTR m = static_cast<DWORD_PTR>(si.job_pool && t.job_pool.load(std::memory_order_relaxed) ? si.job_pool : si.pool);   // [sched] job_pools
         SetThreadAffinityMask(h, m);
         PROCESSOR_NUMBER pn{};
         pn.Group = 0;
