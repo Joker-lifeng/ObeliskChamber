@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: outputs wider than 16:9 ([fefw] ultrawide = auto | off). Offsets are in main of update 131072 (build
-// DB93B012...); the sites are in recomp/games/fefw/main.sites.
+// DB93B012...; 1.2.0's in ObeliskChamber_build.h); the sites are in recomp/games/fefw/builds/<build ID>/main.sites.
 //
 // Credit: the camera, UI, scissor, world-marker, 2D-effect and movie sites and what to change there were found by Kompas9, whose
 // MIT-licensed "Ultrawide 3440x1440 v1.1" IPS for this build (github.com/Kompas9/Switch-Game-Patches, games/Fire-Emblem-Fortunes-Weave;
@@ -39,6 +39,7 @@
 // Outputs narrower than 16:9 are not widened: ObeliskChamber_res.cpp fits the output to 16:9 inside them and the window letterboxes it. Wider than
 // 3840 (the game's window textures; 5120x1440) ObeliskChamber_res.cpp keeps the shape at 3840 wide and the window scales it up.
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 
 #include <algorithm>
 #include <atomic>
@@ -66,23 +67,22 @@ namespace {
 constexpr const char* kTag = "fefw";
 
 // ---- sites (module offsets) ---------------------------------------------------------------------------------------------------------
-constexpr uint64_t kCameraUpdate = 0xb51440;      // after the prologue of 0xb51420: x0 = the camera
+const auto& kCameraUpdate = g_build.wide.kCameraUpdate;   // after the prologue of 0xb51420: x0 = the camera
 constexpr uint64_t kCamType = 0xc;                // u32: 0 = the perspective cameras the patch widens
 constexpr uint64_t kCamAspect = 0x70;             // f32 x2: aspect numerator, denominator (16, 9)
-constexpr uint64_t kProjSet = 0x576a10;           // `ret` of 0x5769d0: x0 + 0x10 = the 4x4 just copied (row major)
-constexpr uint64_t kPictureCalc = 0x595784;       // nn::ui2d Picture::Calculate (0x595740) after its LoadMtx: x19 = the pane, x20 = the draw info
-[[maybe_unused]] constexpr uint64_t kWindowCalc = 0x5af0b8;        // nn::ui2d Window::Calculate (0x5af080) after its LoadMtx: x20 = the pane, x19 = the draw info
+const auto& kProjSet = g_build.wide.kProjSet;   // `ret` of 0x5769d0: x0 + 0x10 = the 4x4 just copied (row major)
+const auto& kPictureCalc = g_build.wide.kPictureCalc;   // nn::ui2d Picture::Calculate (0x595740) after its LoadMtx: x19 = the pane, x20 = the draw info
+[[maybe_unused]] const auto& kWindowCalc = g_build.wide.kWindowCalc;   // nn::ui2d Window::Calculate (0x5af080) after its LoadMtx: x20 = the pane, x19 = the draw info
 constexpr uint64_t kDrawModelView = 0x80;         // in the draw info: 3x4, the model-view of the pane being calculated
 constexpr uint64_t kPaneSize = 0x50;              // f32 w, h
 constexpr uint64_t kPaneBase = 0x5b;              // u8: base position, bits 0-1 horizontal (0 centre, 1 left, 2 right)
 constexpr uint64_t kPaneGlbMtx = 0x70;            // 3x4 row major
 constexpr uint64_t kPaneParent = 0x18;            // nn::ui2d::Pane*: the parent (null at the root)
 constexpr uint64_t kPaneName = 0xb0;              // char[24 + 1] (0x56fd88 compares it with "RootPane" while walking up through +0x18)
-constexpr uint64_t kScissor = 0x5976d4;           // in 0x5975a0: s3 viewport x, s2 viewport w, s5 left edge, s7 width; x1 = draw info
-constexpr uint64_t kMarkersS1[] = {0xb81bfc, 0xd939cc, 0xd943c4, 0xd94528, 0xd94670, 0xd947b8, 0xd94900, 0xd94a44,
-                                   0xd94b88, 0xd94ccc, 0x1912700, 0x19131ec};   // `fmadd s1, s1, s2, s2` (s2 = 960)
-constexpr uint64_t kMarkerS2 = 0xa7f148;          // `fmadd s2, s2, s3, s3` (s3 = 960)
-constexpr uint64_t kEdgeMarker = 0x18f38c0;       // `fmul s3, s2, s1` (s2 = 960) in the off-screen indicator 0x18f3760
+const auto& kScissor = g_build.wide.kScissor;   // in 0x5975a0: s3 viewport x, s2 viewport w, s5 left edge, s7 width; x1 = draw info
+const auto& kMarkersS1 = g_build.wide.kMarkersS1;   // `fmadd s1, s1, s2, s2` (s2 = 960)
+const auto& kMarkerS2 = g_build.wide.kMarkerS2;   // `fmadd s2, s2, s3, s3` (s3 = 960)
+const auto& kEdgeMarker = g_build.wide.kEdgeMarker;   // `fmul s3, s2, s1` (s2 = 960) in the off-screen indicator 0x18f3760
 // The world map (#156). The spot drawer 0x156b8c0 draws the place icons and calls the route drawer 0x156d680 (at 0x156cb50). Every
 // position below comes from the world-to-screen helper 0xa7f080, whose x the marker hook (kMarkerS2) has already widened, so each test
 // compares a widened x with bounds made for 16:9; the hooks give the tests the output's width.
@@ -94,33 +94,30 @@ constexpr uint64_t kEdgeMarker = 0x18f38c0;       // `fmul s3, s2, s1` (s2 = 960
 //             0x156f37c ... 0x156f504, 0x156ffbc, 0x1570a98   one per route point (10): the first on screen draws the route
 //                                              (0x1570acc, the line strip); all off: the 12-point fallback below;
 //             0x1383588   in 0x13834b0, called only there (0x156f2c0 ... 0x156f370, 12 points, margin 0): x within -m..1920+m.
-constexpr uint64_t kSpotCull = 0x156bf44;         // `fcmp s1, s0`: s1 / s2 = left / right bound
-constexpr uint64_t kSpotCull2 = 0x156c0fc;        // `fcmp s0, s1`: s0 = x, against -100 then 2020
-constexpr uint64_t kRouteXTests[] = {0x156df34, 0x156e674, 0x156f89c,
-                                     0x156f37c, 0x156f3b4, 0x156f3ec, 0x156f424, 0x156f45c, 0x156f494, 0x156f4cc, 0x156f504,
-                                     0x156ffbc, 0x1570a98,
-                                     0x1383588};   // `fcmp s2, s0`, s0 = x
+const auto& kSpotCull = g_build.wide.kSpotCull;   // `fcmp s1, s0`: s1 / s2 = left / right bound
+const auto& kSpotCull2 = g_build.wide.kSpotCull2;   // `fcmp s0, s1`: s0 = x, against -100 then 2020
+const auto& kRouteXTests = g_build.wide.kRouteXTests;   // `fcmp s2, s0`, s0 = x
 // bounds at sp + 0x12c (x and y low, one slot) and sp + 0x128 (x high), both stored by `str w12, [sp, #0x124]` (y high)
-constexpr uint64_t kRouteBounds = 0x156d7fc;
-constexpr uint64_t kFxOrtho = 0xb768d4;           // in 0xb76680: x22 = the effect's screen size (s32 w, h), the ortho at sp + 0x80
-constexpr uint64_t kFxScissor1 = 0xb76bb0;        // `blr x8`: SetScissor(x0 = command wrapper, 0, 0, w, h) (vtable + 0x58)
-constexpr uint64_t kFxScissor2 = 0xb76cfc;
-constexpr uint64_t kFxEnd = 0xb76d9c;             // the epilogue
-constexpr uint64_t kStatGraph = 0x17d90b0;        // in 0x17d8e80 (the stat radar chart): after the 8 ring vertices are computed; sp + 0x20 = 8 x (x, y), sp + 0x10 = centre x
+const auto& kRouteBounds = g_build.wide.kRouteBounds;
+const auto& kFxOrtho = g_build.wide.kFxOrtho;   // in 0xb76680: x22 = the effect's screen size (s32 w, h), the ortho at sp + 0x80
+const auto& kFxScissor1 = g_build.wide.kFxScissor1;   // `blr x8`: SetScissor(x0 = command wrapper, 0, 0, w, h) (vtable + 0x58)
+const auto& kFxScissor2 = g_build.wide.kFxScissor2;
+const auto& kFxEnd = g_build.wide.kFxEnd;   // the epilogue
+const auto& kStatGraph = g_build.wide.kStatGraph;   // in 0x17d8e80 (the stat radar chart): after the 8 ring vertices are computed; sp + 0x20 = 8 x (x, y), sp + 0x10 = centre x
 // world / quest map: the dots batch (0x16bb860) and the route lines batch (0x16bd660), each between the renderer's batch start (0x19ca6c0)
 // and batch end (0x19ca3e0); the vertex pushes are inlined in between and the only calls are renderer state setters and vector growth
-constexpr uint64_t kDotsStart = 0x16bbe98;        // `ldr x0, [x0]`: [x0] = the 2D renderer, before its batch start
-constexpr uint64_t kDotsEnd = 0x16bcef8;          // the epilogue, after every batch of the function has ended
-constexpr uint64_t kLinesStart = 0x16bd704;       // `str wzr, [x8, x9]`: x0 = the 2D renderer, before its batch start
-constexpr uint64_t kLinesEnd = 0x16bdfbc;         // where every path out of the vertex loop meets, before the tail-called batch end
+const auto& kDotsStart = g_build.wide.kDotsStart;   // `ldr x0, [x0]`: [x0] = the 2D renderer, before its batch start
+const auto& kDotsEnd = g_build.wide.kDotsEnd;   // the epilogue, after every batch of the function has ended
+const auto& kLinesStart = g_build.wide.kLinesStart;   // `str wzr, [x8, x9]`: x0 = the 2D renderer, before its batch start
+const auto& kLinesEnd = g_build.wide.kLinesEnd;   // where every path out of the vertex loop meets, before the tail-called batch end
 // the 2D renderer's primitive buffer: vertices of 40 bytes (x, y f32 at +0, in 1920x1080 layout pixels), a push takes index count + 1
 // and writes the vertex only while count <= 0x3fffe
 constexpr uint64_t kPrimVerts = 0x4ac0;           // vertex array pointer
 constexpr uint64_t kPrimCount = 0x4b00;           // s32: the last index pushed, -1 while the frame's buffer is empty
 constexpr uint32_t kPrimMaxIndex = 0x3ffff;
 constexpr uint64_t kPrimStride = 40;
-constexpr uint64_t kMovieTarget = 0x1904b5c;      // in 0x1904aa0, after the target is set: [x19] = command wrapper, x20 + 0x10 = s32 w, h
-constexpr uint64_t kMovieDraw = 0x1904c20;        // midhook: the draw is tail-called next (vtable + 0x110 with 3, 0)
+const auto& kMovieTarget = g_build.wide.kMovieTarget;   // in 0x1904aa0, after the target is set: [x19] = command wrapper, x20 + 0x10 = s32 w, h
+const auto& kMovieDraw = g_build.wide.kMovieDraw;   // midhook: the draw is tail-called next (vtable + 0x110 with 3, 0)
 
 // the command wrapper's virtual functions (used by 0xb76680 and 0x1904aa0)
 constexpr uint64_t kVfViewport = 0x48;            // (x, y, w, h)
@@ -651,12 +648,12 @@ bool guest_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapp
 // over the 346 portraits: most reach 0 to 90 layout pixels past the square, the most 707, so every one fits the 960 of 32:9 and its capture
 // stays under 29 MiB of the UI's shared 64 MiB capture pool (the whole 960 made 33 MiB captures that found no room there). The picture
 // grows by what its capture got (the texture's shape).
-constexpr uint64_t kRegionGetRtti = 0x1b450;       // the region attachment's getRTTI (vtable 0x1f8e3b8 + 0x10)
-constexpr uint64_t kSetupRttiRet = 0x1945218;      // its return address in the setup 0x19434a0 (x0 = the attachment, x19 = the wrapper, x24 = the slot)
-constexpr uint64_t kFrameRttiRet = 0x194ad40;      // ... and in the per-frame corner read 0x194acc0 (x19 = the wrapper + 0x550)
-constexpr uint64_t kWrapperVt = 0x214de98;         // the capture wrapper's vtable (talk and save-slot alike)
-constexpr uint64_t kTalkCallbackVt = 0x214e580;    // the talk build callback's vtable as its objects hold it
-constexpr uint64_t kCaptureInfoVt = 0x203f6b0;     // the TextureInfo of a capture texture: u16 width, height at +0x10
+const auto& kRegionGetRtti = g_build.wide.kRegionGetRtti;   // the region attachment's getRTTI (vtable 0x1f8e3b8 + 0x10)
+const auto& kSetupRttiRet = g_build.wide.kSetupRttiRet;   // its return address in the setup 0x19434a0 (x0 = the attachment, x19 = the wrapper, x24 = the slot)
+const auto& kFrameRttiRet = g_build.wide.kFrameRttiRet;   // ... and in the per-frame corner read 0x194acc0 (x19 = the wrapper + 0x550)
+const auto& kWrapperVt = g_build.wide.kWrapperVt;   // the capture wrapper's vtable (talk and save-slot alike)
+const auto& kTalkCallbackVt = g_build.wide.kTalkCallbackVt;   // the talk build callback's vtable as its objects hold it
+const auto& kCaptureInfoVt = g_build.wide.kCaptureInfoVt;   // the TextureInfo of a capture texture: u16 width, height at +0x10
 constexpr uint64_t kRegionOffsets = 0x60;          // the region's 4 corners (x, y), bone-local, as 0x1bc10 reads them (count at +0x50)
 constexpr uint64_t kBoneA = 0x78;                  // bone world transform a, b, worldX, c, d (0x17250 .. 0x17280)
 

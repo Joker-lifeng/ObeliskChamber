@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave, the PC features of play mode (ObeliskChamber_game.h): the 60 fps option and the game clock log. Offsets are in main
-// of update 131072 (build DB93B012...); the site is in recomp/games/fefw/main.sites. notes/pacing.md has the measurements.
+// of update 131072 (build DB93B012...; 1.2.0's in ObeliskChamber_build.h); the site is in recomp/games/fefw/builds/<build ID>/main.sites. notes/pacing.md has the measurements.
 //
 // Frame rate. The game paces itself by the console's vsync. Its graphics object ([0x21e60d8]) holds the display rate (+0x1d8, 60), the
 // target frame rate (+0x1dc) and the longest present interval (+0x1e0, 5); every frame is presented with interval min(+0x1e0, +0x1d8 /
@@ -29,6 +29,7 @@
 // buffers (2 by default, 0x1903ae0), then registers 4 and the third is missing: the site at 0x1906634 sets the count first. nxnative-penis6's
 // patches.py makes the same two changes in the code.
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 #include "play_types.h"
 
 #include <algorithm>
@@ -57,25 +58,26 @@
 namespace nxrt::games::ObeliskChamber {
 
 void twprobe_start(uint64_t base);      // ObeliskChamber_twprobe.cpp (debug)
+void atkprobe_start(uint64_t base);     // ObeliskChamber_atkprobe.cpp (debug, [fefw] atk_rx_trace)
 
 namespace {
 
 constexpr const char* kTag = "fefw";
 
-constexpr uint64_t kGraphics = 0x21e60d8;          // [ptr] the graphics object
+const auto& kGraphics = g_build.play.kGraphics;   // [ptr] the graphics object
 constexpr uint64_t kTargetFps = 0x1dc;             // s32 in it: the target frame rate
 constexpr uint64_t kDisplayRate = 0x1d8;           // s32 in it: the display rate the present interval counts in (60)
 constexpr uint64_t kMaxInterval = 0x1e0;           // s32 in it: the longest present interval (5)
-constexpr uint64_t kGameplayTargetStore = 0x7bf1c0;  // inline: `str w9, [x8, #0x1dc]`, w9 = 30
-constexpr uint64_t kTimeManager = 0x22a6130;       // [ptr] app::time::Manager
+const auto& kGameplayTargetStore = g_build.play.kGameplayTargetStore;   // inline: `str w9, [x8, #0x1dc]`, w9 = 30
+const auto& kTimeManager = g_build.play.kTimeManager;   // [ptr] app::time::Manager
 constexpr uint64_t kTmReal = 0x18;                 // s64: real time, ticks
 constexpr uint64_t kTmGame = 0x48;                 // s64: game time of step channel 0, ticks
 constexpr uint64_t kTmStep = 0x44;                 // f32: the last step, frames of 1/59.94 s
-constexpr uint64_t kStepChoice = 0x180ef44;        // inline in the step (0x180eea0), before its clamp: s0 measured, s1 the chosen step
-constexpr uint64_t kCursorStepX = 0x7358b8;        // inline in game::map::Cursor::Impl::Tick: s0 = 60 / target (x movement)
-constexpr uint64_t kCursorStepY = 0x735934;        // the same for the other axis
-constexpr uint64_t kMovieSelect = 0x1906550;       // inline: after `ldrb w21, [x19, x8]`, the player's frame path (+0x1318)
-constexpr uint64_t kMovieCount = 0x1906634;        // inline: after the frame buffer object's init, before its buffers are made (0x1906640)
+const auto& kStepChoice = g_build.play.kStepChoice;   // inline in the step (0x180eea0), before its clamp: s0 measured, s1 the chosen step
+const auto& kCursorStepX = g_build.play.kCursorStepX;   // inline in game::map::Cursor::Impl::Tick: s0 = 60 / target (x movement)
+const auto& kCursorStepY = g_build.play.kCursorStepY;   // the same for the other axis
+const auto& kMovieSelect = g_build.play.kMovieSelect;   // inline: after `ldrb w21, [x19, x8]`, the player's frame path (+0x1318)
+const auto& kMovieCount = g_build.play.kMovieCount;   // inline: after the frame buffer object's init, before its buffers are made (0x1906640)
 constexpr uint64_t kMovieStorage = 0xc10;          // s32 in the player: 1 = frames in CPU buffers
 constexpr uint64_t kMovieFrames = 0xff8;           // s64 in the player: the frame buffers to make on that path
 
@@ -318,6 +320,7 @@ void play_install(uint64_t base, play::GameHost*, const play::Settings&) {
     shake_install();    // the same: the combat settings file's camera shake ([fefw] camera_shake)
     msg_install();      // the same: our messages in the dialogs' message files (the System menu's Quit Game)
     twprobe_start(base);
+    atkprobe_start(base);
     const bool fps60 = config_get_bool("fefw", "fps60", false), fps120 = config_get_bool("fefw", "fps120", false);
     const bool fps240 = config_get_bool("fefw", "fps240", false);   // testing: gameplay that does not stop at 120 before the CPU does
     const int rate = fps240 ? 240 : fps120 ? 120 : fps60 ? 60 : 30;

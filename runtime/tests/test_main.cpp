@@ -47,6 +47,9 @@ int main(int argc, char** argv) {
     if (!std::getenv("NXRT_LOG_REPEAT_LIMIT")) _putenv_s("NXRT_LOG_REPEAT_LIMIT", "0");
     // The memory tests check what heap_commit commits: the heap is committed eagerly unless a test turns [memory] heap_lazy_commit on.
     if (!std::getenv("NXRT_MEMORY_HEAP_LAZY_COMMIT")) _putenv_s("NXRT_MEMORY_HEAP_LAZY_COMMIT", "0");
+    // The graphics validation oracles count every validation error: [gfx] validation_fixes on (its two fixes are SyncVal/VUID errors
+    // otherwise) unless the environment says otherwise. Players get it once the A/B says so (runtime/docs/config/frame-rate.md).
+    if (!std::getenv("NXRT_GFX_VALIDATION_FIXES")) _putenv_s("NXRT_GFX_VALIDATION_FIXES", "1");
     if (argc >= 2 && !std::strcmp(argv[1], "--list")) {
         std::set<std::string> groups;
         for (auto& c : cases()) groups.insert(c.group);

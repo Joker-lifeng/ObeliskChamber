@@ -9,13 +9,15 @@
 // layout. A file where the key is not found once, at a 4-byte aligned place, with a float value between 0 and 100, is left as it is.
 //
 // Event and map shake: the game's scripts shake the camera through three script functions (QuakeOnce: s0 power, s1 seconds; QuakeFade:
-// s0 seconds, s1 power, s2 noise speed; QuakeLoopStart: s0 power, s1 noise). Entry hooks (recomp/games/fefw/main.sites) scale the power
+// s0 seconds, s1 power, s2 noise speed; QuakeLoopStart: s0 power, s1 noise). Entry hooks (recomp/games/fefw/builds/<build>/main.sites) scale the power
 // and let the function run. Cutscene shake: the cutscene camera's shake step loads its fade weight (s4, [x19 + 0xd0]) and multiplies the
-// shake's x and y offsets by it; an inline hook right after that load scales s4. Each site's code word is checked first; on another
-// build of the game nothing is hooked and a warning is logged. The sites come from a Set up with this version: on a game build from an
-// older Set up the hooks are attached but never called (only battle shake changes); the first call of each kind is logged. These two parts read the factor each call, so a menu change applies at
-// once. Not covered: a shake the game starts by other means (none found in the battle, script or cutscene code read for this).
+// shake's x and y offsets by it; an inline hook right after that load scales s4. The sites are mapped for 131072 only so far
+// (ObeliskChamber_build.cpp; zero for 1.2.0) and each site's code word is checked first; on another build nothing is hooked and a
+// warning is logged. The sites come from a Set up with this version: on a game build from an
+// older Set up the hooks are attached but never called (only battle shake changes); the first call of each kind is logged. These two
+// parts read the factor each call, so a menu change applies at once. Not covered: a shake the game starts by other means (none found in the battle, script or cutscene code read for this).
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 
 #include <algorithm>
 #include <atomic>
@@ -49,15 +51,14 @@ std::atomic<float> g_live{1.0f};   // script and cutscene hooks: read each call
 std::atomic<bool> g_seen_script{false}, g_seen_demo{false};   // first call of each kind logged
 
 // Hook sites (offsets from the main module) and the code word each holds in the supported game build.
-constexpr uint64_t kQuakeOnce = 0xe2b0b0, kQuakeFade = 0xe2b190, kQuakeLoop = 0xe2b280;   // script functions: `pacibsp`
-constexpr uint64_t kDemoFade = 0x11eb018;                                                 // cutscene shake: after `ldr s4, [x19, #0xd0]`
+const auto& kQuakeOnce = g_build.shake.kQuakeOnce;   // script functions: `pacibsp`
+const auto& kQuakeFade = g_build.shake.kQuakeFade;
+const auto& kQuakeLoop = g_build.shake.kQuakeLoop;
+const auto& kDemoFade = g_build.shake.kDemoFade;     // cutscene shake: after `ldr s4, [x19, #0xd0]`
 struct Word {
     uint64_t off;
     uint32_t word;
 };
-constexpr Word kWords[] = {{kQuakeOnce, 0xd503237fu},     {kQuakeOnce + 4, 0x6dbd23e9u}, {kQuakeFade, 0xd503237fu},
-                           {kQuakeFade + 4, 0xfc1d0feau}, {kQuakeLoop, 0xd503237fu},     {kQuakeLoop + 4, 0x6dbd23e9u},
-                           {kDemoFade - 4, 0xbd40d264u},  {kDemoFade, 0xbd012a62u}};
 uint32_t g_ids[4] = {};
 
 float live() { return g_live.load(std::memory_order_relaxed); }
@@ -83,6 +84,10 @@ void scale_s4(::Ctx* c, uint64_t, void*) {
 }
 
 bool build_matches(uint64_t base) {
+    if (!kQuakeOnce || !kQuakeFade || !kQuakeLoop || !kDemoFade) return false;   // not mapped for this build
+    const Word kWords[] = {{kQuakeOnce, 0xd503237fu},     {kQuakeOnce + 4, 0x6dbd23e9u}, {kQuakeFade, 0xd503237fu},
+                           {kQuakeFade + 4, 0xfc1d0feau}, {kQuakeLoop, 0xd503237fu},     {kQuakeLoop + 4, 0x6dbd23e9u},
+                           {kDemoFade - 4, 0xbd40d264u},  {kDemoFade, 0xbd012a62u}};
     for (const Word& w : kWords) {
         const uint64_t a = base + w.off;
         uint32_t have = 0;
@@ -151,7 +156,8 @@ void shake_install() {
 void shake_hooks(uint64_t base) {
     if (g_ids[0]) return;
     if (!build_matches(base)) {
-        NXLOG_W(kTag, "camera shake: this build of the game has other code at the script and cutscene shake: only battle shake follows the setting");
+        NXLOG_W(kTag, "camera shake: script and cutscene shake are not mapped for this build of the game (%s): only battle shake follows the setting",
+                g_build.version ? g_build.version : "unknown");
         return;
     }
     g_ids[0] = hook_add_entry(base + kQuakeOnce, &scale_s0);

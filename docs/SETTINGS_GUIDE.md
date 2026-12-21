@@ -8,7 +8,7 @@ This is one of three settings documents:
 
 - **This guide:** what a player might change, by topic.
 - **[runtime/docs/CONFIG.md](../runtime/docs/CONFIG.md):** the full reference. It lists every setting with its default and what it does,
-  grouped by topic (mods, frame rate, shaders, textures, GPU memory, CPU and threads...).
+  one file per topic (mods, frame rate, shaders, textures, GPU memory, CPU and threads...), with CONFIG.md as the index.
 - **[runtime/docs/CONFIG_DEV.md](../runtime/docs/CONFIG_DEV.md):** keys for logging, profiling, measuring and testing. You only need them
   when a developer asks for a log with one of them.
 
@@ -30,7 +30,7 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 |---|---|---|
 | **A slower GPU** (GTX 10 / 16 series, RX 500 / 5000, an integrated GPU, a handheld PC) | The **Low** graphics preset; `[dlss] upscaler` = FSR 3 or DLSS if you have the files; dynamic resolution | Low renders at half size per side, lowers shadows to 1024, uses the handheld quality and turns down reflections, ambient occlusion, crowd and scenery detail |
 | **Little video memory** (6 GB or less) | Keep `[gfx] texture_detail`, `astc_bc` and `residency` at `auto`; lower `[fefw] shadow_size` | The `auto` values already halve the largest textures and store opaque ones at half size on small cards |
-| **A 4-core CPU, or an older one without FMA3** | Leave the CPU keys at `auto`. If loading still stutters, try `[nvn] compile_pace_ms = 12` | `replay_threads`, `wait_spin`, `gpl_cold` and the compile thread counts already scale down on small CPUs. Set up builds the compatible game code for CPUs without FMA3 by itself |
+| **A 4-core CPU, or an older one without FMA3** | Leave the CPU keys at `auto`. If loading still stutters, try `[nvn] compile_pace_ms = 12` | `replay_threads`, `gpl_cold` and the compile thread counts already scale down on small CPUs (`wait_spin` is now on with 4 cores and SMT: it measured faster there). Set up builds the compatible game code for CPUs without FMA3 by itself |
 | **A fast CPU with 8 or more cores** | Nothing: `wait_spin` and `replay_threads = 2` are on for you | |
 | **An Intel GPU** (Arc or integrated) | Nothing. Don't copy old test lines into your ini | `[gfx] intel_compat = auto` turns off the paths that lost the GPU on Intel. A line you set by hand undoes that |
 | **An AMD GPU** | Nothing. If you see corrupted pictures, report it with your log | The tracked GPU barrier set (`[nvn] dispatch_barriers`, `game_barriers`) has only been tested on NVIDIA |
@@ -50,13 +50,23 @@ The defaults handle mods made for Eden, yuzu, fefw-recomp and EmblemWeave the wa
 |---|---|---|---|
 | `[fs] mods` | `mods` | The mods folder | You keep mods elsewhere |
 | `[fs] mod_priority` | `first` | When two mods have the same file, the mod whose folder name sorts first wins, as on Eden | A mod pack was made for the old order: `last` |
+| `[fs] dlc_mods` | `true` | Mods in a folder named after a DLC's ID change that DLC's files, as on Eden | `false` if a mod breaks a DLC and you want to rule this out |
+| `[fs] romfs_ext` | `true` | Mods' `romfslite/` folders and `romfs_ext/` file removals and patches are used, as on Eden | `false` to rule them out while hunting a problem |
 | `[fs] dll_mods` | `true` | Code mods (`*.dll` in a mod's `exefs/`) are loaded | `false` to rule out code mods while hunting a crash |
+| `[fs] sd_card` | `true` | The game sees an SD card: the `sdmc` folder next to the game (`[fs] sd_card_dir`), as on Eden. Mods that save their own files there (saved looks, presets) keep them | `false` for no SD card, as before |
+| `[fs] sd_card_dir` | `sdmc` | The folder used as the SD card | Another folder, for example to share one with Eden |
 | `[fefw] mod_menu` | `true` | **DLC / Mods** on the title screen | `false` for the game's own DLC entry |
 | `[gfx] mods_key` | `F8` | Shows the Mods window, where code mods put their panels | Another mod uses F8 |
 | `[memory] unmapped_access` | `zero` | A mod that reads memory nothing is mapped at reads zeros, as on the emulators, instead of crashing | Leave it |
+| `[mods] bss_patches` | `true` | A code patch may give main's zeroed memory (`.bss`) starting values, as on Eden | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
+| `[mods] module_patches` | `true` | Code patches made for the game's system code files (`sdk`, `subsdk`, `rtld`) are used, as on Eden, not only patches for the game's main code | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
+| `[mods] layered_exefs` | `true` | A mod may ship whole game code files (`main`, `sdk`, ...) instead of patches, as on Eden; they're used when they match your game's version | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
+| `[mods] cross_file_jumps` | `true` | Code mods made for emulators that jump between the game's code files work as they do on Eden | `false` if such a mod misbehaves and you want to rule this out (then run Set up) |
+| `[mods] interp_fallback` | `true` | Mod code the game wasn't built for in advance still runs (slower), instead of the game stopping with "not a known function" | `false` only to see where a mod reaches such code (the game then stops there) |
+| `[mods] patch_rules` | `emulator` | Code patches made for emulators (`.pchtxt`, `.ips`) patch the same bytes as on Eden | A patch made for fefw-recomp or EmblemWeave works there but not here: add `patch_rules = recomp` to that mod's `mod.ini` (or set `recomp` here for every mod), then run Set up |
 
 Being tested (off by default, for mods that behave differently here than on Eden): `[fs] mod_name_case = exact`,
-`[mods] exefs_order = eden` and `[memory] unmapped_eden = true`. CONFIG.md explains each one.
+`[mods] exefs_order = case_sensitive` and `[memory] unmapped_eden = true`. CONFIG.md explains each one.
 
 ## Graphics presets
 
@@ -126,6 +136,7 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
 | `[dlss] upscaler` (`ObeliskChamber.ini`) | `taau` | The upscaler behind the game's own DLSS calls: `taau` (built in, no files), `dlss`, `fsr3`, `xess`, `bilinear`, or `auto` (the best one whose files are there). F1 > Upscaler | You have the DLSS, FSR 3 or XeSS files (see the README) |
+| `[upscale] fsr_version` (`ObeliskChamber.ini`) | `auto` | Which FSR the FSR 3 upscaler asks AMD's library for: `auto` (FSR 4 on RX 9000 cards whose driver has everything it needs, else 3.1), `3.1` or `4`. FSR 4 is AMD only and very slow on older AMD cards. Recomp Options > Graphics > FSR Version on RX 9000 cards (with the FSR 3 or Auto upscaler), applies at once | You have an RX 9000 card and want to compare the two |
 | `[dlss] preset` (`ObeliskChamber.ini`) | unset | DLSS model: `e`, `f` (lighter), `j`, `k`, `l`, `m` (newer, heavier) | You want a specific look or speed |
 | `[upscale] dlss_preset_auto` | `true` | With no model chosen, RTX 20 / 30 cards use model E | You'd rather have the library's default model on an RTX 20 / 30 |
 | `[upscale] mode` | `off` | Spatial upscaling of the final picture to the window: `fsr1` or `nis`. Fortune's Weave upscales its own scene, so the temporal modes (`fsr3`, `dlss`, `dlaa`, `xess`) are ignored here | You render below your window size and want it sharper |
@@ -199,7 +210,7 @@ the cache, not a setting to keep. A driver update clears this cache by itself, s
 |---|---|---|---|
 | `[nvn] replay_threads` | `auto` | `2`: a worker thread makes the render thread's Vulkan calls. `auto` picks 2 with 6 or more physical cores, 1 below | A 4-core CPU stutters with `2` forced: set `1`. A 4-core CPU with a slow GPU might gain from `2`: try it |
 | `[nvn] replay_batch` | `16` | Calls handed to that worker at a time | Leave it |
-| `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 8 or more physical cores | A laptop on battery: `false` saves a little power. 6 physical cores: try `true` |
+| `[kernel] wait_spin` | `auto` | Game threads `main` and `Basic_Worker` spin 30 µs before sleeping, cutting wake-up delay. `auto`: on with 8 or more physical cores, or 4 or more with SMT (8+ threads) | A laptop on battery or a handheld: `false` saves a little power |
 | `[kernel] spin_us`, `lock_spin_us`, `spin_threads`, `lock_spin_threads` | set by `wait_spin` | The spin times and the threads they apply to | Only for testing |
 | `[sched] pool` | `all` | (Experimental tab) `fast` keeps the game's threads off the E-cores on an Intel CPU with 8 P-cores and E-cores (i7/i9 12th-14th gen desktop); no effect on other CPUs yet. One test batch gained, a second was within noise | Try `fast` on such a CPU; set `all` back if it is no better |
 | `[sched] starvation_lean` | `true` | A cheaper guard for starved threads | Leave it |
@@ -240,7 +251,8 @@ All of these are on by default on NVIDIA and AMD. On Intel, `[gfx] intel_compat`
 | `int_view_nearest` | `true` | Integer textures get the unfiltered sampler Vulkan requires | Leave it |
 | `camera_patch_cached` | `true` | Faster camera block patching with an upscaler | Leave it |
 | `reaper` | `true` | Vulkan objects are destroyed on a low-priority thread instead of the render thread | Leave it |
-| `split_submit_ms` | `0` (off) | Long submissions go to the GPU in parts, so the GPU starts sooner (Experimental tab) | A CPU-bound PC with waits on the GPU: try `2` |
+| `split_submit_ms` | `0` (off) | Long submissions go to the GPU in parts, so the GPU starts sooner (Experimental tab) | A GPU-bound PC (4K): try `auto` (the Experimental tab sets it); `1` or `2` split every N ms |
+| `astc_gpu_hints` | `false` | The GPU transcodes game textures with a shorter search, so the burst after a load is shorter; GPU-transcoded textures are not saved to the texture cache while it is on (Experimental tab) | RTX 3090 Ti at 4K: area 1 1% low +22.9%; RTX 3070 Laptop: no change. On a slow or integrated GPU leave it off |
 | `narrow_pass_conflicts`, `narrow_copy_barriers` | `true` | Barriers between passes on the same target and after texture copies wait only for that kind of work (GPU time -2% at 4K on an RTX 3090 Ti) | Corrupted pictures: `false` and report it |
 | `narrow_transfer_pass_ends`, `narrow_shadow_barriers`, `narrow_update_barriers` | `false` | The same for barriers around copies, clears, compute shadow copies and uniform updates. No gain measured on NVIDIA | AMD or Intel testers: turn them on in the Experimental tab and compare |
 | `stat_counters` | `always` | The game's statistics counters are written every time (`once` saved 30 µs a frame but could hang) | Leave it |
@@ -289,6 +301,7 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[fefw] native_options` | `true` | Recomp Options is a screen in the game's own style. `false` opens the F1 menu instead | You prefer the F1 menu |
 | `[fefw] system_menu_quit` | `true` | **Quit Game** under **+ > System**, after the game's own yes / no prompt (cursor on No) | `false` to hide it |
 | `[fefw] save_slots` / `save_slot` | `true` / `000` | Several save slots, picked on the title screen | `false` for the game's single save |
+| `[fefw] achievements` | `true` | Achievements in RecompLauncher, when RecompLauncher starts the game. Does nothing otherwise | `false` to send nothing |
 | `[fefw] save_notes` | `true` | In **+ > Save**, Y on a slot gives it a name or note (shown on the row) | `false` to turn it off |
 | `[fefw] new_game_global` | `false` | With save slots, New Game starts an empty slot: each slot is a playthrough of its own. `true` copies the Global file of the slot in use into the new slot, as up to 0.3.4 | Leave it: `true` brings back the Part 2 bug of #292 |
 | `[fefw] mod_menu` | `true` | **DLC / Mods** on the title screen | `false` for the game's own DLC entry |
@@ -300,6 +313,9 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] spatial` | `false` | `true` plays through Windows spatial audio (Windows Sonic / Dolby Atmos for Headphones, turned on in Windows' sound settings); use with `[audio] channels = 6` for surround on headphones | You use headphones with Windows Sonic or Atmos |
 | `[audio] upmix` | `off` | `7.1` fills the side speakers of a 7.1 setup from the game's 5.1 surrounds (needs `[audio] channels = 6`) | You have 7.1 speakers |
+| `[audio] positional` | `false` | `true` (experimental): our renderer places each 3D sound at its own direction on your speakers instead of the game's front / rear pan: the centre speaker for sounds ahead, and with `[audio] spatial = true` on a Dolby Atmos or 7.1.4 setup the height speakers too. Needs `[audio] channels = 6` (with the default stereo mix nothing is panned) and the native renderer. `log` only writes what it would do to the log. If a scene's 3D sounds stay loud when the game should fade or muffle them, try `[audio] positional_aux_bypass = false` (pans nothing in this game, but tells us the cause) | You have surround speakers or Atmos and want sounds to come from where they are |
+| `[audio] positional_camera` | `false` | With `positional = true`: sounds also follow the camera's tilt, so one at the top of the screen sounds higher and one in the middle sounds ahead | You use height speakers and want more from them |
+| `[audio] positional_height` | `0.6` | With `positional = true`: how much of a sound's height reaches the top speakers (0 to 1) | Taste; `1.0` for the most height |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 | `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 

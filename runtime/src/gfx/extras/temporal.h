@@ -26,7 +26,7 @@ struct TemporalImage {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
     VkImageUsageFlags usage = 0;
-    uint32_t x = 0, y = 0;                              // where the region used starts in the image (DLSS output only, [dlss] sdk_direct)
+    uint32_t x = 0, y = 0;                              // where the region used starts in the image (DLSS only: [dlss] sdk_direct, sdk_direct_inputs)
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;     // the layout it is in when the upscaler runs
 };
 struct TemporalFrame {
@@ -34,6 +34,7 @@ struct TemporalFrame {
     VkExtent2D render = {}, out = {};
     float jitter_px[2] = {};         // the projection's sub-pixel offset in pixels (FSR convention: +x right, +y down in the picture)
     float mv_scale[2] = {};          // motion vectors are in UV units: times the render size gives pixels
+    float dlss_mvec_scale[2] = {1.0f, 1.0f};   // DLSS only: motion texel times this = UV units (not 1 when the game's own motion image is tagged)
     bool reset = false;              // no usable history (first frame, camera cut, size change)
     float frame_ms = 16.7f;
     float near_z = 0.1f, far_z = 1000.0f, fov_y = 1.0f, aspect = 1.0f;
@@ -77,6 +78,10 @@ TemporalBackend* temporal_dlss(void* gfx_device, bool dlaa);
 TemporalBackend* temporal_xess(void* gfx_device);   // Intel XeSS (temporal_xess.cpp); null unless the device was made for it at start
 // True when the backend's DLLs can be found (for the F1 page; does not load anything).
 bool temporal_ffx_available();
+// [upscale] fsr_version changed while running (Recomp Options): the FSR context is made again before its next frame. Any thread.
+void temporal_ffx_version_changed();
+// The FSR DLL was loaded (the FSR upscaler ran) on an RDNA 4 GPU, the only one auto gives FSR 4: the FSR Version row is shown only then.
+bool temporal_ffx_fsr4_gpu();
 bool temporal_dlss_available();
 bool temporal_xess_available();   // libxess.dll is found
 bool temporal_xess_ready();       // libxess.dll is loaded and the Vulkan instance and device were made with what XeSS needs

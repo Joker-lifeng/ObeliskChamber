@@ -52,6 +52,12 @@ void nx_hle_physx_raycast_inflated(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #ifndef FNC_REAL_nx_hle_g3d_bone_axes
 void nx_hle_g3d_bone_axes(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
+#ifndef FNC_REAL_nx_hle_lod_pick
+void nx_hle_lod_pick(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_g3d_euler_rows
+void nx_hle_g3d_euler_rows(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
 #ifndef FNC_REAL_nx_hle_sa_allocate_aligned
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
@@ -63,5 +69,17 @@ void nx_hle_sa_reallocate(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
 #ifndef FNC_REAL_nx_hle_sa_get_size_of
 void nx_hle_sa_get_size_of(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_job_group_invoke
+void nx_hle_job_group_invoke(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_job_drain
+void nx_hle_job_drain(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_job_wait
+void nx_hle_job_wait(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+#endif
+#ifndef FNC_REAL_nx_hle_atk_sound_update
+void nx_hle_atk_sound_update(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 #endif
 }

@@ -136,8 +136,12 @@ The idea and its findings; our own code, written here.
 - metrist38's **fefw-recomp**: the Steam Deck, integrated-GPU and Proton fixes and two texture fixes of 0.3.5 (#307); the launcher's
   mod manager, installer and mod browser (their #272, #273, #275, #286, #287, #289, #291); the RomFS check, the texture leak fix,
   Windows N support, the out-of-memory report, small fixes and native culling on by default (0.3.4).
-- **EmblemWeave** by XiØN: mod API version 6's `get_interface`; and EmblemWeave PR #146 by moistman7: the build's transcoder check.
+- **EmblemWeave** by XiØN: mod API version 6's `get_interface`; mod API version 7's on-screen notices and the shared `nxp.host`, `nxp.notice`, `nxp.input`, `nxp.capture`, `nxp.render` and `nxp.graphics` interfaces (EmblemWeave 2edf96c, GPL-3.0-or-later); and EmblemWeave PR #146 by moistman7: the build's transcoder check.
 - **Eden** (GPL-3.0): how unmapped memory, RomFS clashes and code patches are handled.
+- **Eden** and **Eglantine** (GPL-3.0-or-later): how mods are loaded, read and matched for the emulator mod parity work (code
+  patch rules, RomFS patches, add-on mods, the module layout and the SD card); behaviour only, no code taken.
+- **sigmabeta** (Eder Bastos, their #384, brought in as #409): the FSR 4 device features on RDNA 4 and the residency feedback barrier.
+- **Ryujinx** TextureScaling: the idea behind host-side dynamic resolution (`[nvn] dynres_host`).
 - **TCMalloc**: the design idea behind the small-allocation slots (no code).
 - The Intel players on issue #81, whose logs and test runs made the Intel fixes possible.
 - **Mi-Kel** ([EmblemWeave #71](https://github.com/XiONDiGiTaL/EmblemWeave/pull/71)): the code mods' panels (the Mods window on
@@ -183,6 +187,8 @@ The idea and its findings; our own code, written here.
   (MIT or public domain), ISPC (BSD-3-Clause).
 - AMD FidelityFX / FSR SDK headers (MIT), NVIDIA Image Scaling (MIT), NVIDIA Streamline headers (MIT). No AMD or NVIDIA binaries
   are included; FSR and DLSS files are not distributed.
+- [Recomp Achievements](https://github.com/elripalda/RecompAchievements) by Ripalda (its own licence, which lets open-source games use it
+  under theirs), with [rcheevos](https://github.com/RetroAchievements/rcheevos) and cJSON inside it (MIT): RecompLauncher achievements.
 - [RenHDrum](https://github.com/trzz1214/RenHDrum) (MIT or Apache-2.0): the DualSense haptics library (`renhdrum.dll`).
 - [Kenney input prompts](https://kenney.nl/assets/input-prompts) (CC0), DejaVu fonts, [Tauri](https://tauri.app), [Lucide](https://lucide.dev) icons (ISC).
 

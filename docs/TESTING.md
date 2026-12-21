@@ -44,6 +44,14 @@ space, the GPU driver is the one the last run of the suite used), then a sandbox
 case's ini edits, and a copy of the test saves with `[fs] save_dir` pointing at it. The PC's real ini and saves are never touched, and no
 run leaves a setting behind for the next (`[fefw] save_slot` is set per case, never left on 004).
 
+**Each run gets its own play settings** (`controls.ini`, `[play] controls`): a copy of the run folder's with `[mouse] menu_cursor = 0`.
+In a scripted run the game's menu pointer stays live without focus and follows the real mouse, so a mouse moved over the window (someone
+using the PC during a suite) moved the menu's selection and a scripted A picked the wrong entry (laptop, Dec 9). A case that sets
+`play.controls` in its ini keeps its own file (`NXRT_PLAY_CONTROLS` in an environment would win over the copy: don't set it). For the
+same reason the sandbox ini has `[play] capture_mouse = false`, so a real mouse doesn't turn the camera during a walk. Players have the
+pointer on, so a regression in the menu pointer itself doesn't show in these suites. `tools/perf/ab_run.ps1` still uses the run folder's
+file.
+
 **Tests never load mods** (Kai, Dec 5): the test saves need none, and a mod changes what is measured. Every launch (and every
 `tools/perf/ab_run.ps1` run) points `[fs] mods` at an empty folder of its own, so the run folder's `mods\` (RomFS, exefs and DLL code
 mods) is never read; the environment wins over the base ini. A case or A/B side that sets `NXRT_FS_MODS` or `fs.mods` (any letter
@@ -64,7 +72,7 @@ Then the case's checks read what the run left behind, the result is compared wit
 when it fails: passing on a rerun is "flaky", not "pass".
 
 Output: `work\tests\runs\<time>_<suite>\` (under machine.json `out_root` when set) with `report.md` (read this), `summary.json` (for tools) and one folder per case: the log,
-`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the save copy, the screenshots and the script's
+`run_events.jsonl`, `frames.csv`, `prof_samples.folded` (when the sampling profiler is on; the runner sets `[prof] sample_out` there over the base ini unless the case sets it), `env.txt` (every variable the run had), the ini copy, the controls.ini copy, the save copy, the screenshots and the script's
 `tt\result.json`.
 
 ## Suites
@@ -157,11 +165,14 @@ Four more checks keep unlike runs out (Dec 9: each comes from a run that "passed
 - **Enough runs.** A batch with fewer than 3 used runs on a side gets the verdict `too few runs`, with the word it would have had in
   the reasons: with 2 a side, one slow run makes a 1% low "apart" and one odd screenshot makes it "not exact" (Dec 9, an A-against-A
   check on the desktop). An early stop on `worse` keeps its verdict. `summary.json` keeps the numbers' own word as `verdict_numbers`.
+- **Runs on both sides.** A side with no used runs gets the verdict `no runs` (not `invalid`), and each run's reason is in the table.
+  Builds from before 0.4.0 (0.3.6 and older) write no run record, so the runner can't measure them: read such a cross-version A/B
+  from the logs (`tools/perf/perf_report.py`).
 
 `testrun.py combine <ab folder> <ab folder> ...` reads several batches (one PC or several; it needs no machine file) and gives the
 merge rule's answer over them: `no merge` (a batch worse or not exact), `run again` (a batch with one scene worse), `merges on a clear
 gain`, `merges on a consistent lean, if the PR shows a measured benefit besides fps` (every batch `leans`, two or more; it says when
-they all came from one PC), `needs a second batch`, `invalid batch`, `too few runs` (a batch under 3 runs a side), or `unlike batches` (other sides or builds). Each A/B's
+they all came from one PC), `needs a second batch`, `invalid batch`, `too few runs` (a batch under 3 runs a side), `invalid batch` also for a batch with `no runs` on a side, or `unlike batches` (other sides or builds). Each A/B's
 `summary.json` now keeps the comparison rows too.
 
 Each row also has statistics, for reading: a two-sided Mann-Whitney `p` (exact over every split of the runs up to 8 + 8 runs, sampled with a fixed seed
@@ -176,6 +187,13 @@ scene alone is not called worse: `worse` (two or more scenes, the only scene, or
 scene of several worse: run again), `gain`, `leans` (needs a second batch or the other PC leaning the same way, and a benefit besides
 fps), `noise`, or `not exact` when the screenshots (tools/perf/shot_diff.py) differ beyond run-to-run noise. From the third pair on it
 stops early on `worse` (it cannot merge; more runs only cost time), and with `--stop-on-gain` on `gain`.
+
+Pictures are never assumed to match. When a side has no screenshots, or the sides share no screenshot name, the report's "pictures"
+line reads `NOT CHECKED: <why>` (also when every shot was unjudged: sizes differ or no second run), the reasons say `PICTURES NOT CHECKED`, and `combine` answers `pictures not checked` instead of
+merging. Each batch's summary also records its identity (SHA-256 of both exes, commit, profile, route file hash, cold-cache mode, GPU
+driver): `combine` reads batches as the same A/B only when the exe and route hashes match within one PC (each PC builds its own exe, so hashes are not compared across PCs), and notes a changed driver. A scene longer than the gauge's
+ring (65,535 frames, about 9 minutes at 120 fps) is flagged `truncated` in the run record and named in the reasons: its fps and hitch
+counts cover the last frames only (the scene_end event carries `scene_frames` and `truncated`; `combine` answers `scene truncated` instead of merging), while the render-thread ms per frame now divide by all the scene's frames.
 
 Two builds: `build-cache <release folder> --name <name>` copies the folder's exe and DLLs to `work\builds\<name>\` (never rebuilding
 the run folder), and `--exe-a build:<name>` / `--exe-b build:<name>` run them.
@@ -211,6 +229,14 @@ pwsh -File game-build\scripts\build_fefw.ps1 -BuildDir <its own folder>
   a new profile a new file name.
 - `build-cache` copies the exe and DLLs only; copy `ObeliskChamber.sites` and `fonts\` from the build folder too.
 - Afterwards set `NX_RT_FLAGS=` and `NX_EXTRA_FLAGS=` again: they apply to every later build in that prompt.
+
+## Measuring by hand
+
+Moved out of CLAUDE.md on Dec 11 2026, which now points here.
+
+- **A/B tool:** `tools/perf/ab_run.ps1` (`-A`/`-B` environment strings, `-Runs`, `-Warmup`, a route `.tt`), then `tools/perf/perf_report.py` for per-scene mean fps, 1% low, worst frame, hitches and render-thread replay. Routes and scene meanings are in `docs/PERF_ROUTES.md`.
+- **GPU-bound A/B:** uncap with `NXRT_FEFW_FPS120=1;NXRT_FEFW_FPS240=1`. Use `NXRT_PROF_GPU_STATS=300` for GPU busy time, pass ends and barriers.
+- **Log lines that matter:** the 10 s hitch summary and per-hitch lines, `load: load N` lines (time and page faults per load). Off by default, turn on when needed: `nvn.census` (memory, `[diag] load_census = 1`; it runs 1,200 presents after each load ends (about 10–20 s at 120–60 fps) and causes a stutter there, so leave it off in timing runs), `nvn.rstats` (render thread, `[nvn] replay_stats = N`) and the main-thread wait split (`[kernel] occupancy = N`).
 
 ## The run record (what the game writes for tests)
 

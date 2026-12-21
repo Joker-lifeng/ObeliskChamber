@@ -2,16 +2,24 @@
 // Native routines that the lifted game code calls in place of a lifted guest function (GameConfig.inline_replace bodies; see
 // recomp/games/fefw/config.py). Linked into fefw.exe with the lifted libraries (tools/build/fefw_build.py), so no runtime change is
 // needed. Each one keeps the guest function's results exactly or hands the call back to the lifted original (`orig`).
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <emmintrin.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>   // _mm_round_ps (g3d Euler rows)
+#endif
 #if defined(__FMA__)
 #include <immintrin.h>
 #endif
 #include <nxrecomp/ctx.h>
+#include "fefw_hle_build.h"   // the addresses of main for the build being compiled
 #include "zstd.h"
 
 namespace {
@@ -463,7 +471,9 @@ void cull_screen_call(Ctx* c, void (*orig)(Ctx*), const char* name, int which, i
 extern "C" void nx_hle_cull_screen_area(Ctx* c, void (*orig)(Ctx*)) {
     cull_screen_call<cull_screen_area>(c, orig, "screen area / box", 2, 0xdc, 0x20);
 }
+namespace { void pos3d_camera_seen(uint64_t o); }   // positional audio (below): the camera the occlusion test sees
 extern "C" void nx_hle_cull_occlusion_box(Ctx* c, void (*orig)(Ctx*)) {
+    pos3d_camera_seen(c->x[0]);
     cull_screen_call<cull_occlusion_box>(c, orig, "occlusion / box", 3, 0xf4, 0x20);
 }
 extern "C" void nx_hle_cull_depth_tiles(Ctx* c, void (*orig)(Ctx*)) {
@@ -500,11 +510,11 @@ using cu8 = const volatile uint8_t;
 template <class T> inline T gld(uint64_t a) { T v; memcpy(&v, reinterpret_cast<const void*>(a), sizeof v); return v; }
 template <class T> inline void gst(uint64_t a, T v) { memcpy(reinterpret_cast<void*>(a), &v, sizeof v); }
 
-constexpr uint64_t kCullTypeKey = 0x710223e038ull;      // the game's static culler type key (pointer) and, 16 bytes on, its init guard
-constexpr uint64_t kCullTypeGuard = 0x710223e048ull;
-constexpr uint64_t kCullPartsMin = 0x71021a7538ull;     // float: the half-extent below which an object skips part selection
-constexpr uint64_t kPickParts = 0x7101977f90ull;        // part selection (records, part count), lifted
-constexpr uint64_t kZeroFill = 0x7101a43dd0ull;         // the game's memset
+constexpr uint64_t kCullTypeKey = fefw_build::kCullTypeKey;      // the game's static culler type key (pointer) and, 16 bytes on, its init guard
+constexpr uint64_t kCullTypeGuard = fefw_build::kCullTypeGuard;
+constexpr uint64_t kCullPartsMin = fefw_build::kCullPartsMin;     // float: the half-extent below which an object skips part selection
+constexpr uint64_t kPickParts = fefw_build::kPickParts;        // part selection (records, part count), lifted
+constexpr uint64_t kZeroFill = fefw_build::kZeroFill;         // the game's memset
 
 inline void guest_call(Ctx* c, uint64_t fn) {
     c->x[8] = fn;
@@ -686,10 +696,10 @@ constexpr PassInfo kPassA = {0x260, 0x278, 0x11, 4 * 8}, kPassB = {0x280, 0x298,
 constexpr uint64_t kRemoveSlot = 9 * 8;                  // called on every component when the object is being removed
 constexpr int kStateRunning = 2, kStateRemoving = 3;     // states 1 and 3 stop the parent chain
 
-constexpr uint64_t kObjUpdateCommon = 0x7100a9da20ull;   // the object's own update, run before its components in passes A and B
-constexpr uint64_t kObjUpdateB = 0x7100a9e1e0ull;        // pass B's extra step
-constexpr uint64_t kObjQueueRemoval = 0x7100a9a4e0ull;   // (manager, object)
-constexpr uint64_t kRemovalLock = 0x71021a7560ull, kLock = 0x7101a41ed0ull, kUnlock = 0x7101a41ee0ull;
+constexpr uint64_t kObjUpdateCommon = fefw_build::kObjUpdateCommon;   // the object's own update, run before its components in passes A and B
+constexpr uint64_t kObjUpdateB = fefw_build::kObjUpdateB;        // pass B's extra step
+constexpr uint64_t kObjQueueRemoval = fefw_build::kObjQueueRemoval;   // (manager, object)
+constexpr uint64_t kRemovalLock = fefw_build::kRemovalLock, kLock = fefw_build::kLock, kUnlock = fefw_build::kUnlock;
 
 int object_passes_mode() {
     static int mode = -1;
@@ -1091,6 +1101,366 @@ extern "C" void nx_hle_g3d_bone_axes(Ctx* c, void (*orig)(Ctx*)) {
     g3d_bone_axes(c);
 }
 
+// ---- LOD level pick (FEFW_HLE_LOD_PICK) ---------------------------------------------------------------------------------------------------
+// The game's per-group LOD update, which the main thread runs over every LOD group each frame, alone or from a parallel-for job (about
+// 0.75 % of its non-wait time in the profile of Dec 1 2026). For one group it grows the group's box from its parts (or sets it from the
+// model's own extent), then for each LOD user picks a level: in screen mode it projects the box's eight corners, takes the height they
+// cover on screen and walks the model's size thresholds; in distance mode it walks distance thresholds from the camera to the box. It
+// writes the level, and whether it changed, to each user's state. Lifted, the eight projections and divisions go through the scalar
+// helpers one lane at a time; this is our own C++ with the same operations in the same order and precision (fused where the game fuses
+// them: cull_fma) and AArch64's comparison rules for NaN (a64_min / a64_max, and the conditions written out below). The game aborts on a
+// model mode or state mode it does not know: such a group goes to the game's own code before anything is written. Checked against the lifted function on 30,000 random groups
+// (parts, both modes, NaN, infinities and w = 0 corners, thresholds equal to the size or distance) in each of the three ways the game
+// code is built (with flag bytes and unknown modes too): every byte written matched, except NaN bits, and the groups the game aborts on
+// went to the game in both; 16 planted mistakes were each caught. Microbenchmark (g++ -O2 -mfma,
+// 4 parts, 3 users): 85 -> 31 ns a group in screen mode, 2.6x in distance mode. FEFW_HLE_LOD_PICK=0 turns it off (on by default since 0.4.1).
+namespace {
+
+int lod_pick_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_LOD_PICK");
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.1); a value starting with 0 ("0 " from cmd too) = the lifted original
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (!v) fprintf(stderr, "fefw_hle: FEFW_HLE_LOD_PICK=0: lifted LOD level pick\n");
+    }
+    return v;
+}
+
+constexpr uint64_t kLodModels = fefw_build::kLodModels;   // the address of the pointer to the models' LOD records (112 bytes each)
+
+[[noreturn]] void lod_unknown(const char* what, uint32_t v) {
+    fprintf(stderr, "fefw_hle: LOD level pick: unknown %s %u (the game aborts here too)\n", what, v);
+    fflush(stderr);
+    abort();
+}
+
+// The camera record the manager uses: the first of its two pointers that is set.
+inline uint64_t lod_camera(uint64_t mgr) {
+    const uint64_t a = gld<uint64_t>(mgr + 16616);
+    return a ? a : gld<uint64_t>(mgr + 16632);
+}
+
+struct LodBox { __m128 mn, mx; };
+
+// AArch64 FMIN / FMAX on four lanes (see a64_min / a64_max): -0 below +0; the default NaN (0x7fc00000) if either is NaN (the game
+// keeps an input NaN's payload, so only the bits of a NaN may differ).
+inline __m128 v_nan_to_default(__m128 r, __m128 a, __m128 b) {
+    const __m128 nan = _mm_cmpunord_ps(a, b);
+    return _mm_or_ps(_mm_andnot_ps(nan, r), _mm_and_ps(nan, _mm_castsi128_ps(_mm_set1_epi32(0x7fc00000))));
+}
+inline __m128 v_a64_min(__m128 a, __m128 b) { return v_nan_to_default(_mm_or_ps(_mm_min_ps(a, b), _mm_min_ps(b, a)), a, b); }
+inline __m128 v_a64_max(__m128 a, __m128 b) { return v_nan_to_default(_mm_and_ps(_mm_max_ps(a, b), _mm_max_ps(b, a)), a, b); }
+inline float lane(__m128 v, int i) { alignas(16) float f[4]; _mm_store_ps(f, v); return f[i]; }
+
+// Screen height of the box, as the game measures it: each corner through the four columns c[0..3] (x, y, z, 1), y / w, the spread of
+// those over all eight corners, halved and clamped to [0, 1]. The four corners of a face go in the four lanes.
+float lod_screen_size(const LodBox& b, const __m128 c[4]) {
+    alignas(16) float mn[4], mx[4], cy[4], cw[4];
+    _mm_store_ps(mn, b.mn), _mm_store_ps(mx, b.mx);
+    for (int k = 0; k < 4; ++k) cy[k] = lane(c[k], 1), cw[k] = lane(c[k], 3);
+    const __m128 x = _mm_setr_ps(mx[0], mn[0], mn[0], mx[0]), y = _mm_setr_ps(mx[1], mx[1], mn[1], mn[1]);
+    const __m128 part_y = v_fma(_mm_set1_ps(cy[1]), y, _mm_mul_ps(_mm_set1_ps(cy[0]), x));
+    const __m128 part_w = v_fma(_mm_set1_ps(cw[1]), y, _mm_mul_ps(_mm_set1_ps(cw[0]), x));
+    const __m128 one = _mm_set1_ps(1.0f);
+    alignas(16) float sy[8];
+    for (int f = 0; f < 2; ++f) {
+        const __m128 z = _mm_set1_ps(f ? mx[2] : mn[2]);
+        const __m128 yy = v_fma(_mm_set1_ps(cy[3]), one, v_fma(_mm_set1_ps(cy[2]), z, part_y));
+        const __m128 ww = v_fma(_mm_set1_ps(cw[3]), one, v_fma(_mm_set1_ps(cw[2]), z, part_w));
+        _mm_store_ps(sy + 4 * f, _mm_mul_ps(_mm_div_ps(one, ww), yy));
+    }
+    float lo = sy[0] > FLT_MAX ? FLT_MAX : sy[0], hi = sy[0] < -FLT_MAX ? -FLT_MAX : sy[0];
+    for (int k = 1; k < 8; ++k) {   // FCSEL on MI: false for NaN, which then wins
+        const float v = sy[k];
+        lo = lo < v ? lo : v, hi = v < hi ? hi : v;
+    }
+    const float s = fabsf(hi - lo) * 0.5f;
+    const float t = s > 1.0f ? 1.0f : s;
+    return s < 0.0f ? 0.0f : t;
+}
+
+// Distance from the point p to the box (0 inside), all four lanes as the game sums them.
+float lod_distance(const LodBox& b, uint64_t p) {
+    const __m128 center = _mm_mul_ps(_mm_add_ps(b.mx, b.mn), _mm_set1_ps(0.5f)), half = _mm_sub_ps(b.mx, center);
+    const __m128 e = _mm_sub_ps(v_a64_max(v_abs(_mm_sub_ps(_mm_loadu_ps(reinterpret_cast<const float*>(p)), center)), half), half);
+    alignas(16) float d[4];
+    _mm_store_ps(d, _mm_mul_ps(e, e));
+    return cull_sqrt((d[2] + d[0]) + (d[3] + d[1]));
+}
+
+inline __m128 lod_load4(uint64_t a) { return _mm_loadu_ps(reinterpret_cast<const float*>(a)); }
+inline void lod_store4(uint64_t a, __m128 v) { _mm_storeu_ps(reinterpret_cast<float*>(a), v); }
+
+// Writes level lvl to a user's state (current at +0, new at +4, state at +8: 1 settled, 2 changing).
+inline void lod_set_state(uint64_t st, uint32_t mode, uint32_t lvl, bool immediate) {
+    if (immediate || mode == 0) {
+        gst<uint32_t>(st, lvl), gst<uint32_t>(st + 4, lvl), gst<uint32_t>(st + 8, 1);
+        return;
+    }
+    const uint32_t cur = gld<uint32_t>(st);
+    gst<uint32_t>(st + 4, lvl);
+    if (mode == 1) {
+        if (cur != lvl) gst<uint32_t>(st + 8, 2);
+    } else if (mode == 2) {
+        if (cur == lvl) gst<uint32_t>(st + 8, 1);
+    } else {
+        lod_unknown("state mode", mode);
+    }
+}
+
+inline bool lod_state_skipped(uint64_t st) {
+    return (gld<uint8_t>(st + 20) & 1) || (gld<uint8_t>(st + 21) & 1) || (gld<uint8_t>(st + 22) & 1) || gld<uint32_t>(st + 8) == 3;
+}
+
+// True when the game would abort on this group: a model mode other than 0 / 1 (screen / distance) reached by a user, or a state mode
+// other than 0..3 that is not written immediately. Checked before anything is written, so the caller can hand the call to the game.
+bool lod_would_abort(uint64_t self, uint64_t cam, uint64_t grp, uint64_t mdl) {
+    const bool immediate = gld<uint8_t>(cam + 58) != 1 || gld<uint8_t>(mdl + 97) != 1;
+    const uint64_t states = gld<uint64_t>(grp + 192);
+    const bool bad_kind = gld<uint32_t>(mdl + 32) > 1;
+    for (uint64_t u = gld<uint64_t>(self + 104), e = gld<uint64_t>(self + 112); u != e; u += 96) {
+        const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(u + 80)) * 24;
+        if (lod_state_skipped(st)) continue;
+        if (bad_kind && gld<uint8_t>(lod_camera(gld<uint64_t>(self)) + 56) == 1) return true;
+        if (!immediate && gld<uint32_t>(st + 8) > 3) return true;
+    }
+    for (uint64_t p = gld<uint64_t>(self + 128), e = gld<uint64_t>(self + 136); p != e; p += 8) {
+        const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(p + 4)) * 24;
+        if (!lod_state_skipped(st) && !immediate && gld<uint32_t>(st + 8) > 3) return true;
+    }
+    return false;
+}
+
+// x0 = the LOD manager, x1 = the group's index (groups of 224 bytes at [x0 + 56]).
+// Group: +0 up to four parts of 32 bytes (handle, then a range of s32 sub-box indices), +128 part count, +144 / +160 box min / max,
+// +176 model index, +180 camera slot, +184..186 flags (+185 cleared on return), +192 user states (24 bytes each).
+// Manager: +104 / +112 LOD users (96 bytes: 4 x 4 projection at +0, point at +64, state index at +80), +128 / +136 pairs of state
+// indices (s32 source, s32 target) that copy a level, +8 the parts' handle table.
+void lod_pick(Ctx* c, void (*orig)(Ctx*)) {
+    const uint64_t self = c->x[0];
+    const uint64_t cam = lod_camera(gld<uint64_t>(self));
+    const uint64_t grp = gld<uint64_t>(self + 56) + c->x[1] * 224;
+    if (gld<uint8_t>(grp + 185) == 1 && !(gld<uint8_t>(grp + 186) & 1) && gld<uint8_t>(grp + 184) == 1) {
+        const uint64_t models = gld<uint64_t>(kLodModels);
+        const uint64_t mdl = gld<uint64_t>(models) + static_cast<int64_t>(gld<int32_t>(grp + 176)) * 112;
+        if (lod_would_abort(self, cam, grp, mdl)) return orig(c);   // nothing written yet: the game's own code aborts its way
+        const __m128 ext = lod_load4(mdl + 80);
+        const bool from_model = gld<uint8_t>(mdl + 96) & 1;
+        LodBox box = {_mm_setr_ps(FLT_MAX, FLT_MAX, FLT_MAX, 0.0f), _mm_setr_ps(-FLT_MAX, -FLT_MAX, -FLT_MAX, 0.0f)};
+        auto grow = [&](uint64_t mn, uint64_t mx) {
+            box.mn = v_a64_min(box.mn, lod_load4(mn));
+            box.mx = v_a64_max(box.mx, lod_load4(mx));
+        };
+        const uint64_t parts = gld<uint64_t>(grp + 128);
+        for (uint64_t i = 0; i < parts; ++i) {
+            const uint64_t part = grp + (i << 5), handles = gld<uint64_t>(self + 8), key = gld<uint64_t>(part);
+            uint64_t obj = 0;
+            if (gld<uint16_t>(handles + 50) == static_cast<uint16_t>(key >> 48)) {
+                const uint64_t slot = gld<uint64_t>(handles + 88) + (static_cast<uint64_t>(static_cast<uint32_t>(key)) << 4);
+                if (gld<uint16_t>(slot + 8) == static_cast<uint16_t>(key >> 32)) obj = gld<uint64_t>(slot);
+            }
+            uint64_t p = gld<uint64_t>(part + 8);
+            const uint64_t end = gld<uint64_t>(part + 16);
+            if (p == end) {
+                grow(obj + 48, obj + 64);
+            } else {
+                do {
+                    const uint64_t sub = gld<uint64_t>(obj + 80) + static_cast<int64_t>(gld<int32_t>(p)) * 32;
+                    p += 4;
+                    grow(sub, sub + 16);
+                } while (p != end);
+            }
+        }
+        if (from_model) {
+            const __m128 center = _mm_mul_ps(_mm_add_ps(box.mx, box.mn), _mm_set1_ps(0.5f)), half = _mm_mul_ps(ext, _mm_set1_ps(0.5f));
+            box = {_mm_sub_ps(center, half), _mm_add_ps(half, center)};
+        }
+        lod_store4(grp + 144, box.mn), lod_store4(grp + 160, box.mx);
+
+        const bool immediate = gld<uint8_t>(cam + 58) != 1 || gld<uint8_t>(mdl + 97) != 1;
+        const uint64_t users_end = gld<uint64_t>(self + 112);
+        for (uint64_t u = gld<uint64_t>(self + 104); u != users_end; u += 96) {
+            const uint64_t st = gld<uint64_t>(grp + 192) + static_cast<int64_t>(gld<int32_t>(u + 80)) * 24;
+            if (lod_state_skipped(st)) continue;
+            const uint32_t mode = gld<uint32_t>(st + 8);
+            const uint64_t cam2 = lod_camera(gld<uint64_t>(self));
+            int32_t lvl = 0;
+            if (gld<uint8_t>(cam2 + 56) == 1) {
+                const uint64_t slot = cam2 + static_cast<int64_t>(gld<int32_t>(grp + 180)) * 12;
+                const float scale = gld<float>(cam2 + 64) * gld<float>(slot + 76);
+                const int32_t levels = gld<int32_t>(mdl + 64), start = gld<int32_t>(slot + 68);
+                const int32_t cap = levels < gld<int32_t>(slot + 72) ? levels : gld<int32_t>(slot + 72);
+                const int32_t top = start > cap ? start : cap;
+                uint64_t thr = mdl + 36 + (static_cast<uint64_t>(static_cast<int64_t>(start)) << 2);
+                const uint32_t kind = gld<uint32_t>(mdl + 32);
+                bool found = false;
+                uint32_t l = static_cast<uint32_t>(start) - 1;
+                if (kind == 1) {
+                    const float dist = lod_distance(box, u + 64);
+                    for (int64_t n = static_cast<int64_t>(top) - start; n; --n, thr += 4) {
+                        ++l;
+                        if (dist <= scale * gld<float>(thr)) { found = true; break; }   // the game goes on while HI: also for NaN
+                    }
+                    if (!found) l = static_cast<uint32_t>(top);
+                    lvl = static_cast<int32_t>(l);
+                    if (!(lvl < levels)) lvl = gld<uint8_t>(cam2 + 57) != 0 ? -2 : levels - 1;
+                } else if (kind == 0) {
+                    __m128 cols[4];
+                    for (int k = 0; k < 4; ++k) cols[k] = lod_load4(u + 16 * k);
+                    const float size = lod_screen_size(box, cols), inv = 1.0f / scale;
+                    for (int64_t n = static_cast<int64_t>(top) - start; n; --n, thr += 4) {
+                        ++l;
+                        if (size >= inv * gld<float>(thr)) { found = true; break; }   // the game goes on while LT: also for NaN
+                    }
+                    if (!found) l = static_cast<uint32_t>(top);
+                    lvl = static_cast<int32_t>(l);
+                    if (!(lvl < levels)) {
+                        lvl = levels - 1;
+                        if (gld<uint8_t>(cam2 + 57) == 1) {
+                            const float far = gld<float>(mdl + 68);
+                            if (far <= 0.0f || far <= lod_distance(box, u + 64)) lvl = -2;
+                        }
+                    }
+                } else {
+                    lod_unknown("model mode", kind);
+                }
+            }
+            lod_set_state(st, mode, static_cast<uint32_t>(lvl), immediate);
+        }
+
+        const uint64_t pairs_end = gld<uint64_t>(self + 136);
+        for (uint64_t p = gld<uint64_t>(self + 128); p != pairs_end; p += 8) {
+            const uint64_t states = gld<uint64_t>(grp + 192);
+            const uint64_t st = states + static_cast<int64_t>(gld<int32_t>(p + 4)) * 24;
+            if (lod_state_skipped(st)) continue;
+            const uint32_t mode = gld<uint32_t>(st + 8);
+            const uint32_t lvl = gld<uint32_t>(states + static_cast<int64_t>(gld<int32_t>(p)) * 24 + 4);
+            lod_set_state(st, mode, lvl, immediate);
+        }
+    }
+    gst<uint8_t>(grp + 185, 0);
+}
+
+}  // namespace
+
+extern "C" void nx_hle_lod_pick(Ctx* c, void (*orig)(Ctx*)) {
+    if (!lod_pick_mode()) return orig(c);
+    lod_pick(c, orig);
+}
+
+// ---- nn::g3d per-bone rotation from Euler angles (FEFW_HLE_G3D_EULER) ---------------------------------------------------------------------
+// Another nn::g3d loop that the worker threads run inside the per-frame object update job the main thread waits for (about 3.5 % of that
+// job in the profile of Dec 1 2026): for each bone that has one, it copies the bone's scale and translation to the output and builds the
+// 3 x 3 rotation rows from three Euler angles, with the library's own sine and cosine (range reduced to [-pi, pi], folded into
+// [-pi/2, pi/2], then two polynomials whose coefficients it reads from the library's tables). The game's build does this four lanes at a
+// time; lifted, each lane operation goes through the scalar helpers. This is our own C++ of the same operations in the same order and
+// precision (fused where the game fuses them: v_fma). Checked against the lifted function on 20,000 random bone sets (up to 60 bones;
+// angles at the fold points, exact zeros and multiples of 2 pi, huge, NaN and infinite; skipped and out-of-range indices; random coefficient tables) in each of the three
+// ways the game code is built and with SSE4.1: every byte written matched, except that where a result is NaN only its NaN bits may
+// differ; 10 planted mistakes were each caught (two more were equivalent rewrites). Microbenchmark (g++ -O2 -mfma, 60 bones): 102 ns a
+// bone lifted, 6.9 ns native. FEFW_HLE_G3D_EULER=0 turns it off (on by default since 0.4.1).
+namespace {
+
+int g3d_euler_mode() {
+    static int mode = -1;
+    int v = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_G3D_EULER");
+        v = e && e[0] == '0' ? 0 : 1;   // on by default (0.4.1); a value starting with 0 ("0 " from cmd too) = the lifted original
+        __atomic_store_n(&mode, v, __ATOMIC_RELAXED);
+        if (!v) fprintf(stderr, "fefw_hle: FEFW_HLE_G3D_EULER=0: lifted g3d Euler rotation\n");
+    }
+    return v;
+}
+
+constexpr uint64_t kG3dCosTable = fefw_build::kG3dCosTable, kG3dSinTable = fefw_build::kG3dSinTable;   // addresses of the pointers to the two tables
+
+// FRINTN on four lanes (to nearest, ties to even; NaN stays NaN).
+inline __m128 v_rint(__m128 x) {
+#if defined(__SSE4_1__)
+    return _mm_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#else
+    const __m128 sign = _mm_set1_ps(-0.0f), big = _mm_set1_ps(8388608.0f);
+    const __m128 ax = _mm_andnot_ps(sign, x);
+    const __m128 r = _mm_or_ps(_mm_sub_ps(_mm_add_ps(ax, big), big), _mm_and_ps(sign, x));
+    return _mm_or_ps(_mm_and_ps(_mm_cmplt_ps(ax, big), r), _mm_andnot_ps(_mm_cmplt_ps(ax, big), x));   // |x| >= 2^23 and NaN: unchanged
+#endif
+}
+inline __m128 v_sel(__m128 m, __m128 a, __m128 b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+
+// x0 = the skeleton (bone count u16 at +100, indices u32 at [+88] with bit 31 = none, sources of 48 bytes at [+72]), x1 = the output
+// (bones of 96 bytes at [+24]). Source: +0 flags (bits 23-27 used), +4 three floats copied to +16, +16 three copied to +80, +32 the angles.
+void g3d_euler_rows(Ctx* c) {
+    const uint64_t skel = c->x[0];
+    const uint64_t n = static_cast<uint64_t>(gld<uint16_t>(skel + 100)) << 2;
+    if (!n) return;
+    const uint64_t ts = gld<uint64_t>(kG3dSinTable), tc = gld<uint64_t>(kG3dCosTable);
+    float ks[5], kc[5];
+    for (int k = 0; k < 5; ++k) ks[k] = gld<float>(ts + 4 * k), kc[k] = gld<float>(tc + 4 * k);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 inv_2pi = _mm_castsi128_ps(_mm_set1_epi32(0x3e22f983)), neg_2pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xc0c90fdbu)));
+    const __m128 half_pi = _mm_castsi128_ps(_mm_set1_epi32(0x3fc90fdb)), pi = _mm_castsi128_ps(_mm_set1_epi32(0x40490fdb));
+    const __m128 neg_half_pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xbfc90fdbu)));
+    const __m128 neg_pi = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0xc0490fdbu)));
+    const uint64_t idx_base = gld<uint64_t>(skel + 88), out_base = gld<uint64_t>(c->x[1] + 24);
+    uint64_t src = gld<uint64_t>(skel + 72);
+    for (uint64_t off = 0; off != n; off += 4, src += 48) {
+        uint32_t idx = gld<uint32_t>(idx_base + off);
+        if (idx >> 31) continue;
+        idx &= 0x7fff;
+        if (idx == 0x7fff) continue;
+        const uint64_t dst = out_base + static_cast<uint64_t>(idx) * 96;
+        const uint32_t head = gld<uint32_t>(dst);
+        const __m128 scale = _mm_setr_ps(gld<float>(src + 4), gld<float>(src + 8), gld<float>(src + 12), 0.0f);
+        const __m128 trans = _mm_setr_ps(gld<float>(src + 16), gld<float>(src + 20), gld<float>(src + 24), 0.0f);
+        const uint32_t flags = gld<uint32_t>(src);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 16), scale);
+        gst<uint32_t>(dst, (head & ~0x0f800000u) | (flags & 0x0f800000u));
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 80), trans);
+
+        __m128 a = _mm_setr_ps(gld<float>(src + 32), gld<float>(src + 36), gld<float>(src + 40), 0.0f);
+        a = v_fma(neg_2pi, v_rint(_mm_mul_ps(a, inv_2pi)), a);
+        const __m128 over = _mm_cmpgt_ps(a, half_pi);
+        a = v_sel(over, _mm_sub_ps(pi, a), a);
+        const __m128 under = _mm_cmpgt_ps(neg_half_pi, a);
+        a = v_sel(under, _mm_sub_ps(neg_pi, a), a);
+        const __m128 keep_cos = _mm_andnot_ps(under, _mm_xor_ps(over, _mm_castsi128_ps(_mm_set1_epi32(-1))));
+        const __m128 a2 = _mm_mul_ps(a, a);
+        __m128 p = v_fma(a2, _mm_set1_ps(-ks[0]), _mm_set1_ps(ks[1]));
+        p = v_fma(a2, p, _mm_set1_ps(-ks[2]));
+        p = v_fma(a2, p, _mm_set1_ps(ks[3]));
+        p = v_fma(a2, p, _mm_set1_ps(-ks[4]));
+        p = v_fma(a2, p, one);
+        const __m128 sn = _mm_mul_ps(a, p);
+        __m128 q = v_fma(a2, _mm_set1_ps(-kc[0]), _mm_set1_ps(kc[1]));
+        q = v_fma(a2, q, _mm_set1_ps(-kc[2]));
+        q = v_fma(a2, q, _mm_set1_ps(kc[3]));
+        q = v_fma(a2, q, _mm_set1_ps(-kc[4]));
+        q = v_fma(a2, q, one);
+        const __m128 cs = v_sel(keep_cos, q, _mm_xor_ps(q, _mm_set1_ps(-0.0f)));
+        alignas(16) float s[4], co[4];
+        _mm_store_ps(s, sn), _mm_store_ps(co, cs);
+        const float sx = s[0], sy = s[1], sz = s[2], cx = co[0], cy = co[1], cz = co[2];
+        const __m128 row0 = _mm_mul_ps(_mm_setr_ps(cy, cy, sy, 0.0f), _mm_setr_ps(cz, sz, -1.0f, 0.0f));
+        const __m128 t = _mm_mul_ps(_mm_setr_ps(sy, sy, cy, 0.0f), _mm_setr_ps(cz, sz, 1.0f, 0.0f));
+        const __m128 u = _mm_setr_ps(sz, cz, 0.0f, 0.0f);
+        const __m128 row1 = _mm_add_ps(_mm_mul_ps(t, _mm_set1_ps(sx)), _mm_mul_ps(_mm_mul_ps(u, _mm_set1_ps(cx)), _mm_setr_ps(-1.0f, 1.0f, 0.0f, 0.0f)));
+        const __m128 row2 = _mm_add_ps(_mm_mul_ps(t, _mm_set1_ps(cx)), _mm_mul_ps(_mm_mul_ps(u, _mm_set1_ps(sx)), _mm_setr_ps(1.0f, -1.0f, 0.0f, 0.0f)));
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 32), row0);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 48), row1);
+        _mm_storeu_ps(reinterpret_cast<float*>(dst + 64), row2);
+    }
+}
+
+}  // namespace
+
+extern "C" void nx_hle_g3d_euler_rows(Ctx* c, void (*orig)(Ctx*)) {
+    if (!g3d_euler_mode()) return orig(c);
+    g3d_euler_rows(c);
+}
+
 // ---- Small allocations: nn::mem::StandardAllocator ----------------------------------------------------------------------------------------
 // The SDK's StandardAllocator::Allocate / Free / Reallocate / GetSizeOf, replaced in the sdk module itself (config.py inline_replace), so
 // every caller, the game's and the SDK's own, reaches this code at the cost of a direct call. On by default since 0.4.0;
@@ -1338,4 +1708,328 @@ extern "C" void nx_hle_sa_get_size_of(Ctx* c, void (*orig)(Ctx*)) {
         return;
     }
     orig(c);
+}
+
+// ---- The world job system's group jobs and joins (FEFW_HLE_JOB_GROUPS, FEFW_HLE_JOB_STATS) -------------------------------------------------
+// The game updates its world components in groups: for each group the main thread waits until every Basic worker is parked again
+// (JobContext::Drain), submits one job that all workers may join, and joins it (JobContext::Wait), running the job itself meanwhile.
+// The job's callable (GroupCallable::Invoke) claims runs of components from a shared atomic cursor: the first run is count / (2 (W + 1))
+// components (W = the worker count), and each thread halves its own run after each claim, down to one. A 4K profile (Dec 8 2026) found
+// the main thread running most of that work itself in slow frames while the workers were mostly parked.
+//
+// FEFW_HLE_JOB_GROUPS (2 by default since 0.4.1; 0 = the lifted original): 1 = Invoke written natively with the same claims (every component's update is the same guest
+// call, made in the same way), 2 = the same but every claim takes one component, so a worker that wakes late still finds work and one
+// heavy component no longer drags a run of others with it. The components of a group are updated concurrently by design (any thread
+// takes any run), but the original always updates each run's neighbours one after another on one thread (with count >= 2 (W + 1), for
+// example, components 0 and 1 always share the first run); mode 2 can update such neighbours at the same time. A hidden dependency between
+// neighbours would show as a picture or behaviour difference, so mode 2 needs its own screenshot check.
+// FEFW_HLE_JOB_STATS (off by default; does nothing with FEFW_HLE_JOB_GROUPS=0): every 5 s job_stats.log (next to NXRT_LOG's file when set, else the working folder) gets one line: groups,
+// components and time run by the main thread and by the workers, Drain and Wait time on the main thread, and (FEFW_HLE_JOB_STATS=2)
+// the heaviest single component of each main-thread run. Drain and Wait keep the lifted originals; the switch only times them.
+namespace {
+
+int env_mode(const char* name, int* cache) {
+    int v = __atomic_load_n(cache, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv(name);
+        v = e && e[0] >= '0' && e[0] <= '9' ? e[0] - '0' : 0;   // off unless set
+        __atomic_store_n(cache, v, __ATOMIC_RELAXED);
+        if (v) fprintf(stderr, "fefw_hle: %s=%d\n", name, v);
+    }
+    return v;
+}
+int job_groups_mode() {   // 2 (one component per claim) by default since 0.4.1; a set value 0-9 wins, so 0 = the lifted original
+    static int m = -1;
+    int v = __atomic_load_n(&m, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char* e = getenv("FEFW_HLE_JOB_GROUPS");
+        v = e && e[0] >= '0' && e[0] <= '9' ? e[0] - '0' : 2;
+        __atomic_store_n(&m, v, __ATOMIC_RELAXED);
+        if (v != 2) fprintf(stderr, "fefw_hle: FEFW_HLE_JOB_GROUPS=%d\n", v);
+    }
+    return v;
+}
+int job_stats_mode() { static int m = -1; return job_groups_mode() ? env_mode("FEFW_HLE_JOB_STATS", &m) : 0; }
+
+constexpr uint64_t kJobContextRef = fefw_build::kJobContextRef;   // GOT slot holding the address of g_job_context (a pointer to the JobContext)
+
+inline uint64_t now_ns() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// Counters, summed over all threads (relaxed atomics) and reset at each log line.
+struct JobStats {
+    uint64_t main_invokes, main_comps, main_ns, main_max_comp_ns, main_heavy_runs;
+    uint64_t worker_invokes, worker_empty, worker_comps, worker_ns;
+    uint64_t drains, drain_ns, waits, wait_ns, wait_invoke_ns;
+    uint64_t group_comps_hist[6];   // main invokes by group size: 1, 2-4, 5-16, 17-64, 65-256, more
+};
+JobStats g_js;
+uint64_t g_js_since = 0;
+thread_local uint64_t t_invoke_ns = 0;   // time this thread spent in Invoke (for the Wait split)
+thread_local int t_in_wait = 0;          // > 0 while this thread is inside JobContext::Wait (statistics only)
+
+inline void js_add(uint64_t& field, uint64_t v) { __atomic_fetch_add(&field, v, __ATOMIC_RELAXED); }
+inline void js_max(uint64_t& field, uint64_t v) {
+    uint64_t cur = __atomic_load_n(&field, __ATOMIC_RELAXED);
+    while (v > cur && !__atomic_compare_exchange_n(&field, &cur, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
+// Any thread that calls Wait may write the next line: the one that moves g_js_since forward (compare-exchange) writes it, so the log
+// keeps going whichever threads keep waiting.
+void js_maybe_log(uint64_t t) {
+    uint64_t since = __atomic_load_n(&g_js_since, __ATOMIC_ACQUIRE);
+    if (!since) { __atomic_compare_exchange_n(&g_js_since, &since, t, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); return; }
+    if (t < since || t - since < 5000000000ull) return;
+    if (!__atomic_compare_exchange_n(&g_js_since, &since, t, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    JobStats s;
+    uint64_t* from = reinterpret_cast<uint64_t*>(&g_js);
+    uint64_t* to = reinterpret_cast<uint64_t*>(&s);
+    for (size_t i = 0; i < sizeof s / 8; ++i) to[i] = __atomic_exchange_n(&from[i], 0, __ATOMIC_RELAXED);   // no add lost between read and reset
+    const double secs = double(t - since) / 1e9, ms = 1e-6;
+    static char path[1024];
+    if (!path[0]) {   // next to NXRT_LOG's file when it is set (test runs keep logs out of the run folder), else the working folder
+        const char* e = getenv("NXRT_LOG");
+        size_t dir = 0;
+        if (e) for (size_t i = 0; e[i]; ++i) if (e[i] == '/' || e[i] == '\\') dir = i + 1;
+        if (dir >= sizeof path - 16) dir = 0;
+        if (dir) memcpy(path, e, dir);
+        memcpy(path + dir, "job_stats.log", 14);
+    }
+    FILE* f = fopen(path, "a");
+    if (!f) return;
+    const uint64_t comps = s.main_comps + s.worker_comps;
+    fprintf(f, "%.1f s: groups %.0f/s; components %.0f/s, main ran %.1f%%; main in groups %.2f ms/s, workers %.2f ms/s; worker joins %.0f/s "
+               "(%.0f%% found nothing); main Drain %.0f/s %.2f ms/s; main Wait %.0f/s %.2f ms/s (%.2f running jobs); groups by size 1/2-4/5-16/"
+               "17-64/65-256/more: %llu/%llu/%llu/%llu/%llu/%llu",
+            secs, s.main_invokes / secs, comps / secs, comps ? 100.0 * s.main_comps / comps : 0.0, s.main_ns * ms / secs, s.worker_ns * ms / secs,
+            s.worker_invokes / secs, s.worker_invokes ? 100.0 * s.worker_empty / s.worker_invokes : 0.0, s.drains / secs, s.drain_ns * ms / secs,
+            s.waits / secs, s.wait_ns * ms / secs, s.wait_invoke_ns * ms / secs, (unsigned long long)s.group_comps_hist[0],
+            (unsigned long long)s.group_comps_hist[1], (unsigned long long)s.group_comps_hist[2], (unsigned long long)s.group_comps_hist[3],
+            (unsigned long long)s.group_comps_hist[4], (unsigned long long)s.group_comps_hist[5]);
+    if (job_stats_mode() >= 2)
+        fprintf(f, "; heaviest component %.3f ms; main runs whose heaviest component took over half the run %llu", s.main_max_comp_ns * ms,
+                (unsigned long long)s.main_heavy_runs);
+    fprintf(f, "\n");
+    fclose(f);
+}
+
+// x0 = the callable (+8: the group's view: begin, end), x2 = &cursor. x1 is not read: it can be 0 on a worker and guest_call clobbers
+// it (laptop, Dec 8: reading it after the loop crashed on a Basic worker). The statistics call a run "main" when it happens inside
+// JobContext::Wait on this thread (t_in_wait, set by nx_hle_job_wait): the joining thread, in practice the main thread.
+void job_group_invoke(Ctx* c, int mode, int stats) {
+    const uint64_t callable = c->x[0], cursor = c->x[2];
+    const uint64_t view = gld<uint64_t>(callable + 8);
+    const int32_t count = int32_t(uint32_t((gld<uint64_t>(view + 8) - gld<uint64_t>(view)) >> 3));
+    if (count < 1) return;
+    const uint64_t ctx = gld<uint64_t>(gld<uint64_t>(kJobContextRef));
+    const uint32_t div = (uint32_t((gld<uint64_t>(ctx + 2088) - gld<uint64_t>(ctx + 2080)) >> 2) & ~1u) + 2;
+    int32_t chunk = mode == 2 ? 1 : int32_t(div) == 0 ? 0 : count / int32_t(div);   // sdiv: div is never 0 (it is at least 2)
+    if (chunk < 1) chunk = 1;
+    const uint64_t t0 = stats ? now_ns() : 0;
+    uint64_t ran = 0, max_comp = 0;
+    for (;;) {
+        int32_t first = int32_t(__atomic_fetch_add(reinterpret_cast<uint32_t*>(cursor), uint32_t(chunk), __ATOMIC_SEQ_CST));
+        if (first < count) {
+            const int32_t limit = int32_t(uint32_t(first) + uint32_t(chunk)) < count ? int32_t(uint32_t(first) + uint32_t(chunk)) : count;
+            do {
+                const uint64_t comp = gld<uint64_t>(gld<uint64_t>(gld<uint64_t>(callable + 8)) + uint64_t(int64_t(first)) * 8);   // begin re-read, as the original
+                const uint64_t tc = stats >= 2 ? now_ns() : 0;
+                c->x[0] = comp;
+                guest_call(c, gld<uint64_t>(gld<uint64_t>(comp) + 32));
+                if (stats >= 2) { const uint64_t d = now_ns() - tc; if (d > max_comp) max_comp = d; }
+                ++ran;
+                ++first;
+            } while (first < limit);
+        }
+        if (mode != 2) {
+            chunk = int32_t(uint32_t(chunk) >> 1);
+            if (chunk < 1) chunk = 1;
+        }
+        if (first >= count) break;
+    }
+    if (!stats) return;
+    const uint64_t t1 = now_ns(), d = t1 - t0;
+    t_invoke_ns += d;
+    if (t_in_wait > 0) {
+        js_add(g_js.main_invokes, 1);
+        js_add(g_js.main_comps, ran);
+        js_add(g_js.main_ns, d);
+        const int b = count <= 1 ? 0 : count <= 4 ? 1 : count <= 16 ? 2 : count <= 64 ? 3 : count <= 256 ? 4 : 5;
+        js_add(g_js.group_comps_hist[b], 1);
+        if (stats >= 2) {
+            js_max(g_js.main_max_comp_ns, max_comp);
+            if (max_comp * 2 > d) js_add(g_js.main_heavy_runs, 1);
+        }
+    } else {
+        js_add(g_js.worker_invokes, 1);
+        if (!ran) js_add(g_js.worker_empty, 1);
+        js_add(g_js.worker_comps, ran);
+        js_add(g_js.worker_ns, d);
+    }
+}
+
+}  // namespace
+
+// fw::world GroupCallable::Invoke(callable, &worker, &cursor)
+extern "C" void nx_hle_job_group_invoke(Ctx* c, void (*orig)(Ctx*)) {
+    const int mode = job_groups_mode();
+    if (!mode) {
+        orig(c);
+        return;
+    }
+    job_group_invoke(c, mode, job_stats_mode());
+}
+// fw::world JobContext::Drain(context): the lifted original, timed when FEFW_HLE_JOB_STATS is set
+extern "C" void nx_hle_job_drain(Ctx* c, void (*orig)(Ctx*)) {
+    if (!job_stats_mode()) {
+        orig(c);
+        return;
+    }
+    const uint64_t t0 = now_ns();
+    orig(c);
+    js_add(g_js.drains, 1);
+    js_add(g_js.drain_ns, now_ns() - t0);
+}
+// fw::world JobContext::Wait(context, ticket): the lifted original, timed when FEFW_HLE_JOB_STATS is set; the main thread writes the log
+extern "C" void nx_hle_job_wait(Ctx* c, void (*orig)(Ctx*)) {
+    if (!job_stats_mode()) {
+        orig(c);
+        return;
+    }
+    const uint64_t t0 = now_ns(), inv0 = t_invoke_ns;
+    ++t_in_wait;
+    orig(c);
+    --t_in_wait;
+    const uint64_t t1 = now_ns();
+    js_add(g_js.waits, 1);
+    js_add(g_js.wait_ns, t1 - t0);
+    js_add(g_js.wait_invoke_ns, t_invoke_ns - inv0);
+    js_maybe_log(t1);
+}
+
+// ---- Positional audio: which renderer voice plays which 3D sound, and where (off by default) ----
+// nn::atk's BasicSound::Update (main 0x7100280a00; one direct caller, the sound player's per-frame loop) is wrapped: the lifted original
+// runs unchanged, then, when the runtime's [audio] positional is on, a wave, sequence or stream sound with a 3D actor reports each of its renderer
+// voices (nn::audio VoiceInfo id and node id) with the sound's position in the listener's space. The runtime keeps the latest report
+// per voice id (services/audio_native/positional.h); the renderer matches it against the voice's node id, which changes each time a
+// voice slot is acquired, so a stale report is never used for another sound. Nothing here writes guest memory: the game's audio is the
+// same with the switch on or off.
+// The walk (this build of main; the nn::atk library linked into it), each field as the code that uses it reads it:
+//   sound: vtable 0x7101fbced8 = WaveSound; +0x40 the ambient parameter callback (a Sound3DManager when its table's slot 2 is
+//     0x7100277f50, Sound3DManager's ambient update), +0x58 the sound's own 3D parameters (position: 3 floats at +0);
+//     its driver player at +0x250 (WaveSound's player getter, slot 8, adds 0x250).
+//   manager: listener list at +0x28 (end) / +0x30 (first node; node +8 = next); the listener is node - 0x88, its matrix 4 x float4 at +0.
+//     The listener-space position is col0 * x + col1 * y + col2 * z + col3, multiply then two fused multiply-adds then an add, as the
+//     engine's pan step (0x71002776b0) computes it. The engine's pan reads atan2(x, -z): x is right, -z ahead.
+//   player +0x168 the channel (0 when none) -> channel +0x190 the voice -> voice +0xc4 its channel count (1 or 2), +0x60 * c + 0x58 the
+//     pooled nn::audio voice of channel c -> that +0x31 set while it holds a voice slot, +0x20 its nn::audio::VoiceType (one pointer:
+//     the VoiceInfo) -> VoiceInfo +0x10 id (the renderer's voice slot), +0x14 node id.
+// The camera: the listener's matrix may not follow the camera's tilt, so with each report the walk also sends the view direction of the
+// camera the occlusion test (FEFW_HLE_CULL_SCREEN's occlusion box, the main view's coarse depth test) last ran with: its object holds a
+// view-projection matrix at +0xb0 (four columns of four floats), whose w row (each column's fourth value) points along the camera's view
+// in world space; an orthographic projection (w row 0, 0, 0) is skipped. It goes with how long ago the test last ran (a scene without
+// it, a menu or a cutscene, then stops using it). The runtime turns the sounds by the difference in tilt.
+// Sequence sounds (vtable 0x7101fbc3f0): player at +0x248 (slot 8 adds 0x248), its tracks at player +0x158 (16 pointers, 0 = unused),
+//   each track's channels a list from track +0x260 (next at channel +0x198), a channel live while its +0xc1 is set, its voice at +0x190
+//   as for a wave sound. Stream sounds (vtable 0x7101fbc848): player at +0x300 (slot 8 adds 0x300), channel count at player +0x470,
+//   channel i's voice at player +0x488 + i * 0x1080 (at most 16). Each report says which kind of sound it came from.
+// Guest memory read across threads (the sound player's thread reading the atk driver's
+// pools, which are never unmapped) may be a frame old; the node id check covers a voice that was reused meanwhile.
+extern "C" int nx_audio_pos3d_on(void);                                                   // fefw_rt.dll (runtime positional.cpp)
+extern "C" void nx_audio_pos3d_put(uint32_t id, uint32_t node_id, float x, float y, float z, uint32_t kind);
+extern "C" void nx_audio_pos3d_view(float cam_x, float cam_y, float cam_z, float lis_x, float lis_y, float lis_z, int32_t cam_age_ms);
+
+namespace {
+
+std::atomic<float> g_pos3d_cam[3] = {};   // the occlusion test's camera view direction (world space), 0, 0, 0 until one was seen
+std::atomic<bool> g_pos3d_cam_seen{false};  // set by the occlusion test, taken by the sound reports (which time it)
+
+// Called for every box the occlusion test checks (possibly from several job threads): it writes only when the camera changed, so the
+// shared line is read, not bounced, while the view holds still.
+void pos3d_camera_seen(uint64_t o) {
+    static const int on = nx_audio_pos3d_on();
+    if (!on) return;
+    const float* m = reinterpret_cast<const float*>(o + 0xb0);
+    const float f[3] = {m[3], m[7], m[11]};
+    if (!(f[0] * f[0] + f[1] * f[1] + f[2] * f[2] > 1e-12f)) return;   // orthographic (or NaN): not a view we can hear from
+    for (int k = 0; k < 3; k++)
+        if (g_pos3d_cam[k].load(std::memory_order_relaxed) != f[k]) g_pos3d_cam[k].store(f[k], std::memory_order_relaxed);
+    if (!g_pos3d_cam_seen.load(std::memory_order_relaxed)) g_pos3d_cam_seen.store(true, std::memory_order_relaxed);
+}
+
+// How long ago (ms) the occlusion test last ran with a camera, as the sound reports see it; -1 before the first.
+int32_t pos3d_camera_age() {
+    static std::atomic<int64_t> last{0};
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (g_pos3d_cam_seen.exchange(false, std::memory_order_relaxed)) last.store(now, std::memory_order_relaxed);
+    const int64_t t = last.load(std::memory_order_relaxed);
+    return t == 0 ? -1 : static_cast<int32_t>(std::min<int64_t>(now - t, INT32_MAX));
+}
+
+constexpr uint64_t kWaveSoundVtable = fefw_build::kWaveSoundVtable;
+constexpr uint64_t kSequenceSoundVtable = fefw_build::kSequenceSoundVtable;
+constexpr uint64_t kStreamSoundVtable = fefw_build::kStreamSoundVtable;
+constexpr uint64_t kSound3DManagerAmbientUpdate = fefw_build::kSound3DManagerAmbientUpdate;
+
+// Each renderer voice of one atk Voice (1 or 2 channels), with the sound's listener-space position.
+void pos3d_voice(uint64_t voice, const float* l, uint32_t kind) {
+    if (!voice) return;
+    const int32_t n = static_cast<int32_t>(rd32(voice + 0xc4));
+    if (n < 1 || n > 2) return;
+    for (int32_t c = 0; c < n; c++) {
+        const uint64_t impl = rd64(voice + 0x60 * static_cast<uint64_t>(c) + 0x58);
+        if (!impl || rd8(impl + 0x31) != 1) continue;
+        const uint64_t info = rd64(impl + 0x20);
+        if (!info) continue;
+        nx_audio_pos3d_put(rd32(info + 0x10), rd32(info + 0x14), l[0], l[1], l[2], kind);
+    }
+}
+
+void pos3d_report(uint64_t sound) {
+    const uint64_t vt = rd64(sound);
+    const uint32_t kind = vt == kWaveSoundVtable ? 0 : vt == kSequenceSoundVtable ? 1 : vt == kStreamSoundVtable ? 2 : 3;
+    if (kind == 3) return;
+    const uint64_t manager = rd64(sound + 0x40), param = rd64(sound + 0x58);
+    if (!manager || !param) return;
+    const uint64_t mtable = rd64(manager);
+    if (!mtable || rd64(mtable + 0x10) != kSound3DManagerAmbientUpdate) return;
+    const uint64_t node = rd64(manager + 0x30);
+    if (!node || node == manager + 0x28) return;    // no listener
+    const uint64_t listener = node - 0x88;
+    float m[16], p[3];
+    memcpy(m, reinterpret_cast<const void*>(listener), sizeof m);
+    memcpy(p, reinterpret_cast<const void*>(param), sizeof p);
+    float l[3];
+    for (int k = 0; k < 3; k++) l[k] = fmaf(m[8 + k], p[2], fmaf(m[4 + k], p[1], m[k] * p[0])) + m[12 + k];
+    // the listener's ahead (-z) in world space: minus its matrix's third row
+    nx_audio_pos3d_view(g_pos3d_cam[0].load(std::memory_order_relaxed), g_pos3d_cam[1].load(std::memory_order_relaxed),
+                        g_pos3d_cam[2].load(std::memory_order_relaxed), -m[2], -m[6], -m[10], pos3d_camera_age());
+    if (kind == 0) {            // wave sound: its player's one channel
+        const uint64_t channel = rd64(sound + 0x250 + 0x168);
+        if (channel) pos3d_voice(rd64(channel + 0x190), l, kind);
+    } else if (kind == 1) {     // sequence sound: up to 16 tracks, each a list of channels (live while +0xc1 is set)
+        const uint64_t player = sound + 0x248;
+        for (uint64_t t = 0; t < 16; t++) {
+            const uint64_t track = rd64(player + 0x158 + 8 * t);
+            if (!track) continue;
+            uint64_t ch = rd64(track + 0x260);
+            for (int i = 0; ch && i < 64; i++, ch = rd64(ch + 0x198))   // bounded: the driver thread may relink it meanwhile
+                if (rd8(ch + 0xc1) != 0) pos3d_voice(rd64(ch + 0x190), l, kind);
+        }
+    } else {                    // stream sound: up to 16 channels of 0x1080 bytes, each with its voice
+        const uint64_t player = sound + 0x300;
+        const int32_t n = std::clamp(static_cast<int32_t>(rd32(player + 0x470)), 0, 16);
+        for (int32_t i = 0; i < n; i++) pos3d_voice(rd64(player + 0x488 + static_cast<uint64_t>(i) * 0x1080), l, kind);
+    }
+}
+
+}  // namespace
+
+// nn::atk BasicSound::Update(sound): the lifted original, then the report above when [audio] positional is on
+extern "C" void nx_hle_atk_sound_update(Ctx* c, void (*orig)(Ctx*)) {
+    static const int on = nx_audio_pos3d_on();
+    const uint64_t sound = c->x[0];
+    orig(c);
+    if (on) pos3d_report(sound);
 }

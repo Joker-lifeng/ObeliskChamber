@@ -4,6 +4,8 @@
 // signed by AMD). The upscaler version is the newest the DLL offers for this GPU (FSR 3.1.x; FSR 4 where AMD supports it).
 #include <windows.h>
 
+#include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <string>
 
@@ -23,6 +25,11 @@ namespace nxrt::extras {
 namespace {
 
 constexpr const char* kTag = "fsr3";
+// Bumped by temporal_ffx_version_changed (Recomp Options, FSR Version): the context is made again, with the new [upscale] fsr_version.
+std::atomic<uint32_t> g_version_gen{0};
+std::atomic<bool> g_fsr4_gpu{false};   // set when the DLL is loaded: an RDNA 4 GPU (temporal_ffx_fsr4_gpu, for the FSR Version row)
+
+bool is_rdna4(const VkPhysicalDeviceProperties& pp) { return pp.vendorID == 0x1002 && (pp.deviceID & 0xFF00) == 0x7500; }   // Navi 44 / 48 (RX 9060 / 9070)
 
 void on_message(uint32_t type, const wchar_t* msg) {
     char buf[512];
@@ -55,6 +62,7 @@ public:
 
     bool load(gfx::Device& dev) {
         dev_ = &dev;
+        g_fsr4_gpu.store(is_rdna4(dev.properties()), std::memory_order_relaxed);
         const FfxFind found = ffx_find_upscaler();
         const std::wstring& path = found.dll;
         if (path.empty()) {
@@ -80,8 +88,15 @@ public:
     }
 
     bool evaluate(VkCommandBuffer cb, const TemporalFrame& f) override {
+        const uint32_t gen = g_version_gen.load(std::memory_order_acquire);   // pairs with the bump: the new fsr_version is seen
+        if (gen != made_gen_) {   // a new fsr_version: made again below, and a context that failed gets another try
+            made_gen_ = gen;
+            failed_ = false;
+            remake_ = true;
+        }
         if (failed_) return false;
-        if (!ctx_ || f.render.width > max_render_.width || f.render.height > max_render_.height || f.out.width != max_out_.width || f.out.height != max_out_.height) {
+        if (remake_ || !ctx_ || f.render.width > max_render_.width || f.render.height > max_render_.height || f.out.width != max_out_.width || f.out.height != max_out_.height) {
+            remake_ = false;
             if (!make(f.render, f.out)) {
                 failed_ = true;
                 return false;
@@ -138,8 +153,25 @@ private:
         {
             std::string want = nxrt::config_get_str("upscale", "fsr_version", "auto");
             const VkPhysicalDeviceProperties& pp = dev_->properties();
-            const bool rdna4 = pp.vendorID == 0x1002 && (pp.deviceID & 0xFF00) == 0x7500;   // Navi 44 / 48 (RX 9060 / 9070)
-            if (want.empty() || want == "auto") want = rdna4 ? "" : "3.1";
+            const bool rdna4 = is_rdna4(pp);
+            std::string lw = want;   // "Auto" written by hand is auto too (version names stay as written: the DLL's names are matched as they are)
+            for (char& ch : lw) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            // auto on RDNA 4 also needs every feature FSR 4's shaders declare enabled on the device (DeviceFeatures::fsr4_shader_features):
+            // under Proton (GE-Proton11-14) winevulkan passes VK_NV_cooperative_matrix2 through without cooperativeMatrixConversions, so its
+            // shaders would run with a feature the device was created without (VUID-VkShaderModuleCreateInfo-pCode-08740, PR 384's runs).
+            // Then auto asks for 3.1; fsr_version = 4 still asks for FSR 4.
+            if (want.empty() || lw == "auto") {
+                const bool fsr4_ok = rdna4 && dev_->features().fsr4_shader_features;
+                if (rdna4 && !fsr4_ok) {
+                    static bool said = false;
+                    if (!said) {
+                        said = true;
+                        NXLOG_W(kTag, "RDNA 4, but the device lacks a feature FSR 4's shaders need (see the 'FSR 4 shader features' line): "
+                                      "[upscale] fsr_version = auto asks for 3.1; set it to 4 to ask for FSR 4 anyway");
+                    }
+                }
+                want = fsr4_ok ? "" : "3.1";
+            }
             if (!want.empty()) {
                 ffxQueryDescGetVersions qv = {};
                 qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
@@ -213,11 +245,17 @@ private:
     VkExtent2D max_render_ = {}, max_out_ = {};
     std::string version_;
     bool failed_ = false;
+    bool remake_ = false;
+    uint32_t made_gen_ = 0;
 };
 
 }  // namespace
 
 bool temporal_ffx_available() { return !ffx_find_upscaler().dll.empty(); }
+
+void temporal_ffx_version_changed() { g_version_gen.fetch_add(1, std::memory_order_release); }
+
+bool temporal_ffx_fsr4_gpu() { return g_fsr4_gpu.load(std::memory_order_relaxed); }
 
 TemporalBackend* temporal_ffx(void* gfx_device) {
     static Ffx* inst = nullptr;
