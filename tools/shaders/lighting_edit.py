@@ -170,23 +170,28 @@ def edit_probes(src):
         m = _PROBE_ACC.fullmatch(l.strip())
         if m:
             by_weight.setdefault(m.group(2), []).append((i, m.group(1), m.group(3)))
-    loops = [(w, acc) for w, acc in by_weight.items() if len(acc) == 6]
-    _need(len(loops) == 1, f"{len(loops)} groups of six weighted log2 accumulators instead of the probe loop's one")
-    weight, acc = loops[0]
-    news, olds = [n for _, n, _ in acc], [o for _, _, o in acc]
-    _need(len(set(news)) == 6 and len(set(olds)) == 6 and not set(news) & set(olds), "the probe accumulators are not six separate values")
-    b = acc[-1][0]
     indent = lambda l: len(l) - len(l.lstrip())
 
-    def starts_here(i):
-        """Line i is the copy before the box test, and what follows, up to the last accumulator, is one block with two cube reads."""
-        body = src[i + 1:b + 1]
-        return (any(l.strip().startswith(f'float {weight} = ') for l in src[:i]) and re.fullmatch(r'float _\d+ = _\d+;', src[i].strip()) and body[0].strip().startswith('if (') and indent(src[i]) == indent(body[0]) == indent(src[b])
-                and sum(l.count('{') - l.count('}') for l in body) == 0
-                and sum('textureLod(' in l and 'samplerCube' in l for l in body) == 2)
-    starts = [i for i in range(max(0, b - 140), acc[0][0]) if starts_here(i)]
-    _need(len(starts) == 1, f"the probe loop's start was not found ({len(starts)} candidates)")
-    a = starts[0] + 1
+    def loop_start(weight, acc):
+        """The line of the copy right before the box test, when what follows it, up to the last accumulator, is one block with two cube
+        reads and the weight is set before it. Copies further up fit too, but there the weight's own sum would be skipped: the last one."""
+        b = acc[-1][0]
+        for i in range(acc[0][0] - 1, max(0, b - 140) - 1, -1):
+            body = src[i + 1:b + 1]
+            if (re.fullmatch(r'float _\d+ = _\d+;', src[i].strip()) and body[0].strip().startswith('if (')
+                    and indent(src[i]) == indent(body[0]) == indent(src[b])
+                    and sum(l.count('{') - l.count('}') for l in body) == 0
+                    and sum('textureLod(' in l and 'samplerCube' in l for l in body) == 2
+                    and any(l.strip().startswith(f'float {weight} = ') for l in src[:i])):
+                return i
+        return None
+    # the shader has other groups of six such sums; only the probe loop's has that start
+    loops = [(w, acc, i) for w, acc in by_weight.items() if len(acc) == 6 and (i := loop_start(w, acc)) is not None]
+    _need(len(loops) == 1, f"{len(loops)} loops of the probe loop's shape instead of one")
+    weight, acc, start = loops[0]
+    news, olds = [n for _, n, _ in acc], [o for _, _, o in acc]
+    _need(len(set(news)) == 6 and len(set(olds)) == 6 and not set(news) & set(olds), "the probe accumulators are not six separate values")
+    a, b = start + 1, acc[-1][0]
     body = src[a:b + 1]
     _need(not any(re.search(r'\._m\d+\[.*\] = ', l) for l in body), "the probe loop writes to a buffer")
     # skipped lines set nothing the shader reads later, apart from the accumulators
@@ -568,6 +573,11 @@ def self_test():
         raise AssertionError("a value the skipped lines set is read later, and the edit was made")
     except Skip:
         pass
+    # an earlier copy + test before the weight's last sum, and a second group of six sums after the loop, change nothing
+    pre = ["    float _2100 = _1;", "    if (_4)", "    {", "        _2100 = _5;", "    }"]
+    more = [f"    float _24{k}0 = fma(_2346, log2(_7), _25{k}0);" for k in range(6)]
+    around = edit_probes(["void main()", "{", body[0]] + pre + body[1:] + more + ["}"])[0]
+    assert around == ["void main()", "{", body[0]] + pre + out[3:-1] + more + ["}"]
     # the same shader with every id moved gives the same edit with the ids moved
     move = lambda ls: [re.sub(r'\b_(\d{4})\b', lambda m: f"_{int(m.group(1)) + 320}", l) for l in ls]
     assert edit_probes(move(["void main()", "{"] + body + ["}"]))[0] == move(out)
