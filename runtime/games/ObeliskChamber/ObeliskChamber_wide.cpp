@@ -388,8 +388,10 @@ void widen_pane(uint64_t pane, uint64_t info) {
                 static_cast<unsigned long long>(rdv<uint64_t>(pane) - w.base), pw, rdv<float>(pane + kPaneSize + 4), left, right, a * left + b, a * right + b);
 }
 void slice_before_calc(uint64_t pane);   // the Perch quiz frame (below)
+void fade_before_calc(uint64_t pane);    // the world map art's soft edge (below)
 void hook_picture_calc(::Ctx* c, uint64_t, void*) {
     slice_before_calc(c->x[19]);
+    fade_before_calc(c->x[19]);
     widen_pane(c->x[19], c->x[20]);
 }
 // Window::Calculate (kWindowCalc, still a site in main.sites) is no longer hooked: every full-width Window seen is a framed panel
@@ -1206,9 +1208,11 @@ void slice_before_calc(uint64_t pane) {
     S.ready = false;
 }
 
+void fade_calc_end(uint64_t pane, uint64_t info);   // the world map art (below)
 void hook_slice_calc_end(::Ctx* c, uint64_t, void*) {
     Slice& S = slc();
     const uint64_t pane = c->x[19], info = c->x[20];
+    fade_calc_end(pane, info);
     if (!S.end_seen.load(std::memory_order_relaxed)) S.end_seen.store(true, std::memory_order_relaxed);
     if (!hd().slice || !pane || pane != S.hot.load(std::memory_order_relaxed) || !guest_ptr(info)) return;
     std::lock_guard<std::mutex> lk(S.mu);
@@ -1288,9 +1292,11 @@ void hook_slice_calc_end(::Ctx* c, uint64_t, void*) {
 }
 
 // Pane::Draw's call to DrawSelf: the frame drawn once more for each side slice, then (the game's call) the middle.
+bool fade_draw(::Ctx* c, uint64_t pane);   // the world map art (below)
 void hook_slice_draw(::Ctx* c, uint64_t, void*) {
     Slice& S = slc();
     const uint64_t pane = c->x[0];
+    if (fade_draw(c, pane)) return;
     if (!hd().slice || !pane || pane != S.hot.load(std::memory_order_relaxed)) return;
     uint32_t side[2], mid;
     uint64_t mat;
@@ -1307,6 +1313,153 @@ void hook_slice_draw(::Ctx* c, uint64_t, void*) {
         call_keep(c, fn, pane, info, cmd, c->x[3], c->x[4]);
     }
     wrv<uint32_t>(mat + kMatBlock, mid);
+}
+
+// ---- the world map art's soft edge -----------------------------------------------------------------------------------------------------
+// The world map's art (Img00, 1480x1080 on the right edge, kept at 16:9 by keep_16_9) ended in a hard line against the side band. Its
+// last kFadeWidth layout units at the side facing a band are drawn as a strip of their own whose outer vertex colours have alpha 0, so the
+// art fades out there; the rest of the picture is drawn as before (the game's block, its x row and UVs cut short). Same ring and DrawSelf
+// mechanism as the Perch slices; the vertex colours are the block's four vec4 at +0x1d0 (top-left, top-right, bottom-left, bottom-right).
+// This port's own.
+constexpr float kFadeWidth = 120.0f;              // layout units, inside the 16:9 edge
+struct Fade {
+    std::mutex mu;
+    std::atomic<uint64_t> hot{0};                 // the art pane last seen at the edge
+    uint32_t pre = 0, mid = 0, strip = 0;
+    float cut[4] = {};                            // the game's block cut short at draw (x row a, b; u0, u1), only when the strip is drawn too
+    bool marked = false, ready = false, logged = false, dumped = false;
+};
+Fade& fd() {
+    static Fade f;
+    return f;
+}
+bool fade_on = false;                             // [fefw] ultrawide_skip = fade leaves it out
+
+// keep_16_9's art, seen by hook_picture_calc before Calculate takes its block: noted and marked as for the Perch frame.
+void fade_before_calc(uint64_t pane) {
+    if (!fade_on || !slc().end_seen.load(std::memory_order_relaxed)) return;
+    if (!pane_named(pane, "Img00") || rdv<float>(pane + kPaneSize) != 1480.0f || rdv<float>(pane + kPaneSize + 4) != 1080.0f) return;
+    Fade& F = fd();
+    const uint64_t mat = rdv<uint64_t>(pane + kPaneMaterial);
+    if (!guest_ptr(mat)) return;
+    std::lock_guard<std::mutex> lk(F.mu);
+    F.hot.store(pane, std::memory_order_relaxed);
+    F.pre = rdv<uint32_t>(mat + kMatBlock);
+    wrv<uint32_t>(mat + kMatBlock, kSliceMark);
+    F.marked = true, F.ready = false;
+}
+
+void fade_calc_end(uint64_t pane, uint64_t info) {
+    Fade& F = fd();
+    if (!fade_on || pane != F.hot.load(std::memory_order_relaxed) || !guest_ptr(info)) return;
+    std::lock_guard<std::mutex> lk(F.mu);
+    if (!F.marked) return;
+    F.marked = false;
+    const uint64_t mat = rdv<uint64_t>(pane + kPaneMaterial), res = rdv<uint64_t>(info + kInfoRes);
+    if (!guest_ptr(mat)) return;
+    const uint32_t mid = rdv<uint32_t>(mat + kMatBlock);
+    if (mid == kSliceMark) {
+        wrv<uint32_t>(mat + kMatBlock, F.pre);
+        return;
+    }
+    const uint64_t ring = guest_ptr(res) ? rdv<uint64_t>(res + 0x38) : 0;
+    if (!guest_ptr(ring)) return;
+    const uint64_t ext = rdv<uint64_t>(mat + kMatExtra), dev = rdv<uint64_t>(info + kInfoAlign);
+    const uint64_t bytes = 0x230 + (guest_ptr(ext) ? rdv<uint32_t>(ext) : 0);
+    const uint64_t align = guest_ptr(dev) ? rdv<uint64_t>(dev + 0x68) : 0;
+    if (!align || (align & (align - 1)) || align > 0x10000 || bytes > 0x4000) return;
+    const uint64_t size = (bytes + align - 1) & ~(align - 1), blk = ring + mid;
+    const float m00 = rdv<float>(blk + 0x40), m01 = rdv<float>(blk + 0x44), m03 = rdv<float>(blk + 0x4c);
+    const float pw = rdv<float>(pane + kPaneSize);
+    const int hpos = rdv<uint8_t>(pane + kPaneBase) & 3;
+    const float lx = hpos == 1 ? 0.0f : hpos == 2 ? -pw : -0.5f * pw;
+    const float xl = m03 + m00 * lx, xr = xl + m00 * pw;
+    float col[16];
+    for (int i = 0; i < 16; ++i) col[i] = rdv<float>(blk + 0x1d0 + 4 * i);
+    if (!F.dumped) {
+        F.dumped = true;
+        NXLOG_I(kTag, "ultrawide: world map art block: drawn x %.1f..%.1f (scale %.3f); colours %.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f | "
+                      "%.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f", xl, xr, m00, col[0], col[1], col[2], col[3], col[4], col[5], col[6], col[7],
+                col[8], col[9], col[10], col[11], col[12], col[13], col[14], col[15]);
+    }
+    // only at rest against an edge, and only with the colours as expected: four equal colours in 0..1 with a visible alpha
+    const bool right = std::fabs(xr - 960.0f) <= 4.0f, left = std::fabs(xl + 960.0f) <= 4.0f;
+    if (!(m00 > 0.0f) || m01 != 0.0f || !(pw > 0.0f) || right == left || m00 * pw <= 2.0f * kFadeWidth) return;
+    for (int i = 0; i < 16; ++i)
+        if (!(col[i] >= 0.0f && col[i] <= 1.0f) || col[i] != col[i % 4]) return;
+    if (col[3] < 0.5f) return;
+    uint32_t off;
+    if (!slice_take(res, size, &off)) return;
+    const float f = kFadeWidth / (m00 * pw);      // of the texture's width
+    const uint64_t sb = ring + off;
+    std::memcpy(reinterpret_cast<void*>(sb), reinterpret_cast<const void*>(blk), bytes);
+    auto put = [&](uint64_t b, float u0, float u1, float x0, float x1) {   // as the Perch slices: texture [u0, u1] over [x0, x1]
+        const float a = (x1 - x0) / pw;
+        wrv<float>(b + 0x40, a);
+        wrv<float>(b + 0x4c, x0 - a * lx);
+        float q[16];
+        for (int i = 0; i < 16; ++i) q[i] = rdv<float>(blk + 0xe0 + 4 * i);
+        for (int i = 0; i < 4; ++i) {
+            wrv<float>(b + 0xe0 + 4 * i, q[i] + (q[4 + i] - q[i]) * u0);
+            wrv<float>(b + 0xf0 + 4 * i, q[i] + (q[4 + i] - q[i]) * u1);
+            wrv<float>(b + 0x100 + 4 * i, q[8 + i] + (q[12 + i] - q[8 + i]) * u0);
+            wrv<float>(b + 0x110 + 4 * i, q[8 + i] + (q[12 + i] - q[8 + i]) * u1);
+        }
+    };
+    // the strip now; the game's own block is cut short only in fade_draw, when the strip is drawn with it (else the whole art, as before)
+    float x0, x1, u0, u1;
+    if (right) {
+        put(sb, 1.0f - f, 1.0f, xr - kFadeWidth, xr);
+        x0 = xl, x1 = xr - kFadeWidth, u0 = 0.0f, u1 = 1.0f - f;
+        wrv<float>(sb + 0x1d0 + 0x1c, 0.0f);      // top-right alpha
+        wrv<float>(sb + 0x1d0 + 0x3c, 0.0f);      // bottom-right alpha
+    } else {
+        put(sb, 0.0f, f, xl, xl + kFadeWidth);
+        x0 = xl + kFadeWidth, x1 = xr, u0 = f, u1 = 1.0f;
+        wrv<float>(sb + 0x1d0 + 0x0c, 0.0f);      // top-left alpha
+        wrv<float>(sb + 0x1d0 + 0x2c, 0.0f);      // bottom-left alpha
+    }
+    F.cut[0] = x0, F.cut[1] = x1, F.cut[2] = u0, F.cut[3] = u1;
+    F.mid = mid, F.strip = off, F.ready = true;
+    if (!F.logged) {
+        F.logged = true;
+        NXLOG_I(kTag, "ultrawide: world map art: its %s %.0f layout units fade out against the side band", right ? "right" : "left", kFadeWidth);
+    }
+}
+
+bool fade_draw(::Ctx* c, uint64_t pane) {         // Pane::Draw's DrawSelf call: the faded strip first, then (the game's call) the rest
+    Fade& F = fd();
+    if (!fade_on || pane != F.hot.load(std::memory_order_relaxed)) return false;
+    uint32_t strip, mid;
+    uint64_t mat;
+    {
+        std::lock_guard<std::mutex> lk(F.mu);
+        if (pane != F.hot.load(std::memory_order_relaxed) || !pane_named(pane, "Img00")) return false;   // not the art (address reused)
+        mat = rdv<uint64_t>(pane + kPaneMaterial);
+        const uint64_t res = guest_ptr(c->x[1]) ? rdv<uint64_t>(c->x[1] + kInfoRes) : 0;
+        const uint64_t ring = guest_ptr(res) ? rdv<uint64_t>(res + 0x38) : 0;
+        if (!F.ready || !guest_ptr(mat) || !guest_ptr(ring) || rdv<uint32_t>(mat + kMatBlock) != F.mid) return true;
+        F.ready = false;                          // cut once
+        strip = F.strip, mid = F.mid;
+        const uint64_t blk = ring + mid;
+        const float pw = rdv<float>(pane + kPaneSize);
+        const int hpos = rdv<uint8_t>(pane + kPaneBase) & 3;
+        const float lx = hpos == 1 ? 0.0f : hpos == 2 ? -pw : -0.5f * pw, a = (F.cut[1] - F.cut[0]) / pw;
+        float q[16];
+        for (int i = 0; i < 16; ++i) q[i] = rdv<float>(blk + 0xe0 + 4 * i);
+        wrv<float>(blk + 0x40, a);
+        wrv<float>(blk + 0x4c, F.cut[0] - a * lx);
+        for (int i = 0; i < 4; ++i) {
+            wrv<float>(blk + 0xe0 + 4 * i, q[i] + (q[4 + i] - q[i]) * F.cut[2]);
+            wrv<float>(blk + 0xf0 + 4 * i, q[i] + (q[4 + i] - q[i]) * F.cut[3]);
+            wrv<float>(blk + 0x100 + 4 * i, q[8 + i] + (q[12 + i] - q[8 + i]) * F.cut[2]);
+            wrv<float>(blk + 0x110 + 4 * i, q[8 + i] + (q[12 + i] - q[8 + i]) * F.cut[3]);
+        }
+    }
+    wrv<uint32_t>(mat + kMatBlock, strip);
+    call_keep(c, c->x[8], pane, c->x[1], c->x[2], c->x[3], c->x[4]);
+    wrv<uint32_t>(mat + kMatBlock, mid);
+    return true;
 }
 
 void hud_apply_zoom(Hud& H, Hud::Owned& o) {
@@ -1877,7 +2030,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     w.cam_aspect_num = static_cast<float>(9.0 * out_w / out_h);
     w.active = true;
     // [fefw] ultrawide_skip (debug): a comma-separated list of hook groups to leave out: camera, ui, backdrop, scissor, markers, fx, fxclip,
-    // fxworld, stillpan, zoomlayouts, slice, movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
+    // fxworld, stillpan, zoomlayouts, slice, fade, movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
     std::string skip = "," + config_get_str("fefw", "ultrawide_skip", "") + ",";
     skip.erase(std::remove(skip.begin(), skip.end(), ' '), skip.end());
     auto on = [&](const char* g) { return skip.find(std::string(",") + g + ",") == std::string::npos; };
@@ -1980,11 +2133,22 @@ void wide_install(uint64_t base, int out_w, int out_h) {
             NXLOG_W(kTag, "[fefw] ultrawide_perch = %s is not known: slice", perch.c_str());
             perch = "slice";
         }
-        if (zoom && perch == "slice" && on("slice") && mapped("slice", {gw.kSliceCalcEnd, gw.kSliceDraw})) {
-            H.slice = true;
+        const bool sites = gw.kSliceCalcEnd && gw.kSliceDraw;
+        if (zoom && perch == "slice" && on("slice") && mapped("slice", {gw.kSliceCalcEnd, gw.kSliceDraw})) H.slice = true;
+        // [fefw] ultrawide_skip = fade: the world map art ends in a hard line at the 16:9 edge, as before
+        // [fefw] ultrawide_map_edge: soft (default) or hard (as before)
+        std::string edge = config_get_str("fefw", "ultrawide_map_edge", "soft");
+        for (char& ch : edge) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (edge != "soft" && edge != "hard") {
+            NXLOG_W(kTag, "[fefw] ultrawide_map_edge = %s is not known: soft", edge.c_str());
+            edge = "soft";
+        }
+        fade_on = sites && edge == "soft" && on("fade") && on("backdrop");
+        if (H.slice || fade_on) {
             add(gw.kSliceCalcEnd, &hook_slice_calc_end);
             add(gw.kSliceDraw, &hook_slice_draw);
         }
+        if (fade_on) NXLOG_I(kTag, "ultrawide: the world map art fades out over its last %.0f layout units at a side band", kFadeWidth);
         if (layouts && (hud || zoom || on("backdrop"))) {   // also for kBackdropBgLayouts (keep_16_9), whatever the HUD and zoom options
             add(gw.kHudSetup, &hook_hud_setup);
             add(gw.kHudBuilt, &hook_hud_built);
