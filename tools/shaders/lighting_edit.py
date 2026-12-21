@@ -165,6 +165,13 @@ _PROBE_ACC = re.compile(r'(?:float )?(_\d+) = fma\((_\d+), log2\(.*\), (_\d+)\);
 # lines the edit may skip: `type _1 = ...;` or `_1 = ...;`, and a declaration alone
 _PROBE_SET = re.compile(r'(?:(?:precise )?\w+ )?(_\d+) = [^;]*;')
 _PROBE_VAR = re.compile(r'(?:precise )?\w+ _\d+;')
+# what they may call: built-ins that only compute their result from their arguments (no out argument, no derivatives or subgroup reads)
+_PROBE_CALLS = {'if', 'fma', 'log2', 'exp2', 'log', 'exp', 'pow', 'sqrt', 'inversesqrt', 'sin', 'cos', 'abs', 'sign', 'min', 'max', 'clamp', 'mix', 'step',
+                'floor', 'ceil', 'trunc', 'round', 'roundEven', 'fract', 'dot', 'cross', 'length', 'normalize', 'isnan', 'isinf', 'not', 'any', 'all',
+                'float', 'int', 'uint', 'bool', 'vec2', 'vec3', 'vec4', 'ivec2', 'ivec3', 'ivec4', 'uvec2', 'uvec3', 'uvec4', 'bvec2', 'bvec3', 'bvec4',
+                'floatBitsToInt', 'floatBitsToUint', 'intBitsToFloat', 'uintBitsToFloat', 'bitfieldExtract', 'bitfieldInsert', 'bitCount', 'findLSB', 'findMSB',
+                'packHalf2x16', 'unpackHalf2x16', 'textureLod', 'texelFetch', 'textureSize', 'nonuniformEXT', 'sampler2D', 'sampler2DArray', 'sampler3D',
+                'samplerCube', 'samplerCubeArray'}
 
 
 def edit_probes(src):
@@ -203,9 +210,12 @@ def edit_probes(src):
         t = l.strip()
         m = _PROBE_SET.fullmatch(t)
         _need((m or t in ('', '{', '}', 'else') or re.fullmatch(r'(?:else )?if \(.*\)', t) or _PROBE_VAR.fullmatch(t))
-              and not re.search(r'\b(?:image(?:Store|Atomic)|atomic)\w*\(', t), f"a line of the probe loop is not a plain assignment or test: {t[:60]}")
+              and set(re.findall(r'(\w+)\s*\(', t)) <= _PROBE_CALLS and t.count(' = ') <= 1, f"a line of the probe loop is not a plain assignment or test: {t[:60]}")
         if m:
             set_here.add(m.group(1))
+    for n in news:
+        sets = [l for l in body if (m := _PROBE_SET.fullmatch(l.strip())) and m.group(1) == n]
+        _need(len(sets) == 1 and indent(sets[0]) == indent(src[a]), f"the probe accumulator {n} is not set exactly once, on every path")
     # apart from the accumulators, skipped lines set nothing that is read outside them: not later, not in the next round of the loop
     set_here -= set(news)
     names = lambda l: set(re.findall(r'\b_\d+\b', l))
@@ -224,6 +234,15 @@ def edit_probes(src):
             outside |= names(l.split(' = ', 1)[1])
         elif not _PROBE_VAR.fullmatch(l.strip()):
             outside |= names(l)
+    # declared further out without a start value: the block has to set it on every path before reading it
+    for l in src[:scope]:
+        if _PROBE_VAR.fullmatch(l.strip()):
+            set_out.add(l.strip()[:-1].split()[-1])
+    for v in (set_here & set_out) - set_anew:
+        first = next(l for l in body if v in names(l))
+        m = _PROBE_SET.fullmatch(first.strip())
+        if m and m.group(1) == v and indent(first) == indent(src[a]) and v not in names(first.split(' = ', 1)[1]):
+            set_anew.add(v)
     bad = set_here & (outside | (set_out - set_anew))
     _need(not bad, f"values set in the probe loop are used outside it: {', '.join(sorted(bad))}")
     ind = src[a][:len(src[a]) - len(src[a].lstrip())]
@@ -603,7 +622,8 @@ def self_test():
         pass
     # lines that may not be skipped: control flow, writes outside the block, partial writes, a value the next round reads
     for bad in ("break;", "discard;", "fp_out0.x = _1;", "imageStore(img, ivec2(0), vec4(_1));", "_77 = imageAtomicAdd(img, ivec2(0), 1);",
-                "fp_s0._m0[1] = 2u;", "_77[0] = _3;", "_77.x = _3;", "_77 += _3;", "_77_copy = _3;", "_77 = _3;", "_2220 = _3;", "_2140 = _3;"):
+                "fp_s0._m0[1] = 2u;", "_77[0] = _3;", "_77.x = _3;", "_77 += _3;", "_77_copy = _3;", "_77 = _3;", "_2220 = _3;", "_2140 = _3;",
+                "_77 = modf(_5, _80);", "_77 = _200(_5);", "_77 = _80 = _5;", "_79 = dFdx(_5);", "_79 = texture(a, vec2(_5)).x;", "_2302 = _3;"):
         try:
             edit_probes(["void main()", "{", "    float _78 = _77;"] + body[:6] + ["        " + bad] + body[6:] + ["}"])
             raise AssertionError(f"the edit skips `{bad}`")
@@ -615,10 +635,16 @@ def self_test():
         + ["    vec2 _2266 = vec2(_2226, _2228);"] + body[7:]
     loop = lambda before, lines: ["void main()", "{", "    float _1 = 0.5;"] + before + ["    for (;;)", "    {"] + ["    " + l for l in lines] + ["    }", "}"]
     assert any('if (_2220 > 0.0)' in l for l in edit_probes(loop([], three))[0])
-    for ls in (loop([three[1]], three[:1] + three[2:]), loop([], three[:1] + ["    float _79 = _2226;"] + three[1:])):
+    at = three.index("    }") + 1
+    put = lambda k, *lines: three[:k] + list(lines) + three[k:]
+    far = ["    float _80;"]                 # no start value: fine when the block always sets it first
+    assert any('if (_2220 > 0.0)' in l for l in edit_probes(loop(far, put(at, "    _80 = _81;", "    float _90 = _80;")))[0])
+    for ls in (loop(far, put(at, "    if (_52)", "    {", "        _80 = _81;", "    }", "    float _90 = _80;")), loop(far, put(at, "    float _90 = _80;", "    _80 = _81;")),
+               loop([], put(len(three) - 1, "    _2302 = _2302 * 2.0;")),
+               loop([three[1]], three[:1] + three[2:]), loop([], three[:1] + ["    float _79 = _2226;"] + three[1:])):
         try:
             edit_probes(ls)
-            raise AssertionError("a value kept from the last round of the loop, and the edit was made")
+            raise AssertionError("a value kept from the last round of the loop or a changed sum, and the edit was made")
         except Skip:
             pass
     # an earlier copy + test before the weight's last sum, and a second group of six sums after the loop, change nothing
