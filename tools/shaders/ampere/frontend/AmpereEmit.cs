@@ -344,7 +344,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
                         IrOperand r = ctx.FPAdd(a, b);
-                        if (Directed(i))
+                        if (Directed(i) && (IsPlusZero(a) || IsPlusZero(b)))
+                        {
+                            // x + RZ (square root's slow path) is exact in every mode; only .RM differs from nearest: -0 + +0 is -0,
+                            // so the sum has x's sign. .SAT: see ZeroSignRm
+                            if (Has(i, "RM") && !Has(i, "SAT")) r = ctx.BitwiseOr(r, ctx.BitwiseAnd(IsPlusZero(a) ? b : a, Const(unchecked((int)0x80000000))));
+                        }
+                        else if (Directed(i))
                         {
                             IrOperand err = AddError(ctx, a, b, r);
                             r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, err), err, a, b);
@@ -994,6 +1000,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IrOperand av = ctx.FPSubtract(r, bv);
             return ctx.FPAdd(ctx.FPSubtract(a, av), ctx.FPSubtract(b, bv));
         }
+
+        static bool IsPlusZero(IrOperand x) => x.Type == OperandType.Constant && x.Value == 0;
 
         // a + b - r; on overflow of finite inputs (TwoSum gives NaN there) -r, the side of the largest finite float
         static IrOperand AddError(EmitterContext ctx, IrOperand a, IrOperand b, IrOperand r)
