@@ -614,11 +614,19 @@ def main():
         return 0
     if not a.spirv or not a.out:
         ap.error("--spirv and --out are needed")
+    # an edit from an earlier Set up goes first, before anything can stop this run (a missing tool, the launcher closed during the
+    # check): the runtime takes <out>/<hash>.spv by name, so a stale edit of an older translation must not stay behind
+    for h in TARGETS:
+        stale = os.path.join(a.out, h + '.spv')
+        if os.path.isfile(stale):
+            os.remove(stale)
     cross = find_tool(a.cross, ('spirv-cross',))
     glslang = find_tool(a.glslang, ('glslang', 'glslangValidator'))
     if not cross or not glslang:
-        print("lighting shader edit: " + ' and '.join(n for n, t in (('spirv-cross', cross), ('glslang', glslang)) if not t)
-              + " not found (tools/shaders/bin, the Vulkan SDK's Bin folder, or PATH). Nothing was changed.")
+        why = (' and '.join(n for n, t in (('spirv-cross', cross), ('glslang', glslang)) if not t)
+               + " not found (tools/shaders/bin, the Vulkan SDK's Bin folder, or PATH)")
+        print(f"lighting shader edit: {why}. The game uses the translated shader.")
+        write_report(a.out, {}, {h: f"{h}: left alone ({why})" for h in TARGETS})
         return 1
     edits = None
     if a.edits:
@@ -631,10 +639,6 @@ def main():
         os.makedirs(a.keep, exist_ok=True)
     done, left = {}, {}
     for h in TARGETS:
-        # an edit from an earlier Set up goes first: if this run stops part way (launcher closed during the check), no stale edit stays
-        stale = os.path.join(a.out, h + '.spv')
-        if os.path.isfile(stale):
-            os.remove(stale)
         r = edit_one(h, a.spirv, a.out, cross, glslang, a.allow_untested, a.keep, edits, verify)
         if isinstance(r, tuple):
             print("lighting shader edit: " + r[0])
@@ -645,10 +649,15 @@ def main():
             print("lighting shader edit: " + r)
             if 'left alone' in r:
                 left[h] = r
-    os.makedirs(a.out, exist_ok=True)
-    with open(os.path.join(a.out, 'edit.json'), 'w', encoding='utf-8') as f:
-        json.dump({"tool_version": TOOL_VERSION, "shaders": done, "left_alone": left}, f, indent=1)
+    write_report(a.out, done, left)
     return 0
+
+
+def write_report(out, done, left):
+    """<out>/edit.json: what was edited (with the module hashes) and what was left alone, and why."""
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, 'edit.json'), 'w', encoding='utf-8') as f:
+        json.dump({"tool_version": TOOL_VERSION, "shaders": done, "left_alone": left}, f, indent=1)
 
 
 if __name__ == '__main__':

@@ -151,7 +151,11 @@ namespace Nx.Shaders.Passes
             return true;
         }
 
-        /// <summary>UnpackHalf2x16 of a PackHalf2x16 is the packed source it selects.</summary>
+        /// <summary>
+        /// UnpackHalf2x16 of a PackHalf2x16 is the packed source it selects, when that source is a half-precision value already. The
+        /// pair rounds a float to half precision (GLSL.std.450 PackHalf2x16), so for any other float the fold would drop that rounding:
+        /// a TEX .F16 result of a 32-bit float texture is rounded on the console (a value below the smallest half reads as zero).
+        /// </summary>
         private static bool FoldUnpacks(Operation pack)
         {
             bool changed = false;
@@ -163,12 +167,38 @@ namespace Nx.Shaders.Passes
             {
                 if (use is Operation { Inst: IrOp.UnpackHalf2x16 } unpack && unpack.GetSource(0) == dest)
                 {
-                    unpack.TurnIntoCopy(unpack.Index == 1 ? high : low);
+                    Operand half = unpack.Index == 1 ? high : low;
+                    if (!IsHalfExact(half, 4))
+                    {
+                        continue;
+                    }
+
+                    unpack.TurnIntoCopy(half);
                     changed = true;
                 }
             }
 
             return changed;
+        }
+
+        /// <summary>
+        /// The float is a half-precision value (packing it to half and back gives the same bits): a constant that is one, the result
+        /// of an UnpackHalf2x16, or a select between such values. depth bounds the walk through selects.
+        /// </summary>
+        private static bool IsHalfExact(Operand value, int depth)
+        {
+            if (value.Type == OperandType.Constant)
+            {
+                float f = value.AsFloat();
+                return float.IsNaN(f) || (float)(System.Half)f == f;
+            }
+
+            return value.AsgOp switch
+            {
+                Operation { Inst: IrOp.UnpackHalf2x16 } => true,
+                Operation { Inst: IrOp.ConditionalSelect } sel => depth > 0 && IsHalfExact(sel.GetSource(1), depth - 1) && IsHalfExact(sel.GetSource(2), depth - 1),
+                _ => false,
+            };
         }
 
         /// <summary>

@@ -93,7 +93,7 @@ namespace Nx.Shaders.Passes
                 IrOp.FP32 | IrOp.CompareLessOrEqual => Bool(F(0) <= F(1)),
                 IrOp.FP32 | IrOp.CompareGreater => Bool(F(0) > F(1)),
                 IrOp.FP32 | IrOp.CompareGreaterOrEqual => Bool(F(0) >= F(1)),
-                IrOp.IsNan => Bool(float.IsNaN(F(0))),
+                IrOp.FP32 | IrOp.IsNan => Bool(float.IsNaN(F(0))),   // the emitter always adds the type (EmitterInsts.IsNan)
 
                 // One half of the packed pair, chosen by the operation's index, widened to float.
                 IrOp.UnpackHalf2x16 => Bits((float)BitConverter.UInt16BitsToHalf((ushort)((I(0) >> op.Index * 16) & 0xffff))),

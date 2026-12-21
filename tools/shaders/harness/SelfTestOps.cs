@@ -71,6 +71,11 @@ namespace SpirvHarness
 
             // ---- float arithmetic
             Op("fadd", b => { b.A("FADD", "", R(0), R(5), NegR(6)); b.A("FADD", "SAT", R(1), AbsR(5), F(0.25f)); b.A("FADD", "FTZ.RZ", R(2), R(5), C(3, 0x8)); b.A("FADD", "", R(3), R(5), I(1)); });
+            // directed rounding (.RZ/.RM/.RP): the nearest result stepped one ulp by the sign of its exact error (AmpereEmit RoundDirected)
+            Op("round_fmul", b => { b.A("FMUL", "FTZ.RZ", R(0), R(5), R(6)); b.A("FMUL", "RM", R(1), R(5), F(0.1f)); b.A("FMUL", "RP.SAT", R(2), NegR(5), R(6)); });
+            Op("round_ffma", b => { b.A("FFMA", "RZ", R(0), R(5), R(6), R(7)); b.A("FFMA", "RM", R(1), R(5), F(3f), NegR(7)); b.A("FFMA", "RP", R(2), R(5), R(6), R(8)); });
+            Op("round_fadd", b => { b.A("FADD", "FTZ.RM", R(0), R(5), R(6)); b.A("FADD", "RP", R(1), R(5), NegR(7)); b.A("FADD", "RZ", R(2), R(5), F(1e-8f)); });
+            Op("round_i2f", b => { b.A("I2FP", "F32.U32.RZ", R(0), R(9)); b.A("I2FP", "F32.S32.RM", R(1), R(10)); b.A("I2F", "RP", R(2), R(9)); b.A("I2F", "U32.RZ", R(3), R(10)); });
             Op("fmul", b => { int r = 0; foreach (string m in new[] { "", "M2", "M4", "M8", "D2", "D4", "D8", "SAT" }) b.A("FMUL", m, R(11 + r++), R(5), R(6));
                 b.A("FADD", "", R(0), R(11), R(12)); b.A("FADD", "", R(1), R(13), R(14)); b.A("FADD", "", R(2), R(15), R(16)); b.A("FADD", "", R(3), R(17), R(18)); });
             Op("ffma", b => { b.A("FFMA", "", R(0), R(5), R(6), R(7)); b.A("FFMA", "SAT", R(1), NegR(5), F(3f), AbsR(7)); b.A("FFMA", "FTZ", R(2), R(5), C(3, 0x4), R(8)); });

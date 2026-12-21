@@ -586,7 +586,7 @@ fn textures_ok(p: &Paths) -> bool {
     p.repo.join("tools").join("textures").join("third_party").join("astc-encoder").join("Source").join("astcenc.h").is_file()
 }
 
-const SHADER_TRANSLATOR_VERSION: u32 = 5; // 5: our own translator replaces the vendored Ryujinx one (output byte-identical to 4; translated again so every cache is ours); 4: integer abs without SAbs, which hangs NVIDIA GPUs (#121); 3: real derivatives for the NVN2 shuffle pattern (#29 eyes); 2: portable 32-lane warps (game-build/release/fefw_build.py has the same number)
+const SHADER_TRANSLATOR_VERSION: u32 = 6; // 6: exactness fixes from the Dec 21 review (F2I.U64 NaN gives 0, IsNan of a constant folds, the f16 pack/unpack fold keeps the half rounding); 5: our own translator replaces the vendored Ryujinx one (output byte-identical to 4; translated again so every cache is ours); 4: integer abs without SAbs, which hangs NVIDIA GPUs (#121); 3: real derivatives for the NVN2 shuffle pattern (#29 eyes); 2: portable 32-lane warps (game-build/release/fefw_build.py has the same number)
 
 /// U1 (opt-in, for Intel testers): `[setup] intel_shaders = true` in ObeliskChamber.ini translates the shaders as Ryujinx does for
 /// Intel GPUs: 64-bit float math lowered to 32-bit and no barriers in divergent branches (upstream #45, for issue #81). Changing it
@@ -712,6 +712,23 @@ fn edited_modules(p: &Paths) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Removes the modules the lighting tool wrote last time (edit.json's "shaders"), and edit.json. Other modules in the folder (a
+/// developer's own edited shaders) stay. Returns how many modules were removed.
+fn remove_tool_edits(p: &Paths) -> usize {
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(p.edited().join("edit.json")).unwrap_or_default()).unwrap_or_default();
+    let mut n = 0;
+    if let Some(shaders) = report.get("shaders").and_then(|s| s.as_object()) {
+        for h in shaders.keys() {
+            if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) && fs::remove_file(p.edited().join(format!("{h}.spv"))).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    let _ = fs::remove_file(p.edited().join("edit.json"));
+    n
+}
+
 /// Set up's lighting shader step (made for every player). It never stops Set up: when the tool
 /// cannot run or leaves the shader alone, the log says so and the game uses the translated shader.
 fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
@@ -729,7 +746,14 @@ fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
         return Ok(true);
     }
     if !p.lighting_tool().is_file() {
-        r.log(vec![format!("Lighting shader edit: {} is missing, nothing was changed.", crate::dump::fwd(&p.lighting_tool()))]);
+        // The tool removes its own earlier edits when it runs; without it, remove them here, or the runtime keeps taking an edit
+        // made from an older translation (it matches edited modules by file name only).
+        let removed = remove_tool_edits(p);
+        r.log(vec![format!(
+            "Lighting shader edit: {} is missing, so no edit was made{}. The game uses the translated shader.",
+            crate::dump::fwd(&p.lighting_tool()),
+            if removed > 0 { " and the earlier edit was removed" } else { "" }
+        )]);
     } else {
         let mut c = Command::new(p.python());
         c.arg("-I").arg(p.lighting_tool()).arg("--spirv").arg(p.spirv()).arg("--out").arg(p.edited());
@@ -1444,6 +1468,35 @@ mod tests {
         assert!(!same_build("DB93B012", main)); // too short to name a build
         assert!(!same_build("45EAC7636FFC32C7", main));
         assert!(same_build("45EAC7636FFC32C7", "")); // no build ID known: assume it
+    }
+
+    /// Without the lighting tool, the edit it made last time goes (it may be from an older translation); other edited modules stay.
+    #[test]
+    fn missing_lighting_tool_removes_its_old_edit() {
+        let root = std::env::temp_dir().join(format!("fefw-lighting-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let p = Paths {
+            repo: root.join("repo"),
+            exefs: root.join("dump"),
+            base_exefs: None,
+            romfs: root.join("base_romfs"),
+            romfs_patch: None,
+            build: FIRST_BUILD.into(),
+            dlc: None,
+            game_dir: root.join("play"),
+            package: None,
+            lighting_edit: true,
+        };
+        fs::create_dir_all(p.edited()).unwrap();
+        fs::write(p.edited().join("6385c299b541c5be.spv"), b"old").unwrap();
+        fs::write(p.edited().join("ee541a5d00000000.spv"), b"own").unwrap();
+        fs::write(p.edited().join("edit.json"), r#"{"tool_version": 4, "shaders": {"6385c299b541c5be": {}, "../x": {}}, "left_alone": {}}"#).unwrap();
+        assert_eq!(remove_tool_edits(&p), 1);
+        assert!(!p.edited().join("6385c299b541c5be.spv").exists());
+        assert!(p.edited().join("ee541a5d00000000.spv").exists());
+        assert!(!p.edited().join("edit.json").exists());
+        assert_eq!(remove_tool_edits(&p), 0); // no report: nothing to remove
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A new install has no shader_cache folder when translate_shaders first writes the stamp.
