@@ -344,13 +344,11 @@ NXTEST(render_grade_preserves_live_picture_and_effects) {
     CHECK_EQ(nxp::render_set_grade(&scene), 0);
     CHECK(!nxrt::extras::picture_live().active);
 
-    // A neutral grade is accepted but does not switch the picture step on.
-    nxp::RenderGrade flat = g;
-    flat.contrast = flat.saturation = flat.gamma = 1.0f;
-    flat.black = 0.0f;
-    CHECK_EQ(nxp::render_set_grade(&flat), 1);
-    CHECK(!nxrt::extras::picture_live().active);
+    // A near-neutral value from float maths still counts as neutral.
+    scene.shadows = 1.00001f;
+    CHECK_EQ(nxp::render_set_grade(&scene), 1);
     nxp::render_clear_grade();
+    CHECK(!nxrt::extras::picture_live().active);
 
     // With neutral player controls and no mod grade, the picture step stays off.
     nxrt::extras::set_picture_live(nxrt::extras::PictureSettings{});

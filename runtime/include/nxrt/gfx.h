@@ -429,8 +429,12 @@ public:
     void capture_next_frame(std::vector<uint8_t>* rgba, uint32_t* width, uint32_t* height);
     // True while a screenshot or a frame capture is requested and has not been taken yet (safe from any thread).
     bool capture_pending() const;
-    // Called once, on the PNG writer thread, after a request_screenshot() write finished (ok) or failed; the PNG exists on disk when
-    // it runs (ok). Set before frames run (nxp.capture's binding, play start). From EmblemWeave by XiØN (commit 2edf96c, GPL-3.0).
+    // As request_screenshot, but only when no screenshot or frame capture is requested or in progress (checked and set under one
+    // lock); false leaves the slot alone. nxp.capture uses it so it never replaces the player's or the game's screenshot.
+    bool request_screenshot_if_idle(const std::string& png_path);
+    // Called once per request_screenshot() path: on the PNG writer thread when the write finished (ok: the PNG exists) or failed,
+    // on the render thread when the frame could not be captured, or on the requester's thread when a later request replaced it
+    // before it was taken (not ok). From EmblemWeave by XiØN (commit 2edf96c, GPL-3.0-or-later), extended here.
     void set_capture_done_hook(std::function<void(bool ok, const std::string& path)> hook);
 
     RendererStats stats() const;

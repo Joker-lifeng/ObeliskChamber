@@ -50,17 +50,22 @@ void nxp_capture_bind_renderer(Renderer* renderer) {
             std::lock_guard<std::mutex> lk(g_mu);
             r = g_renderer;
         }
-        // The renderer holds one screenshot at a time. A game screenshot in
-        // flight makes this request fail now rather than overwrite its path.
-        if (!r || r->capture_pending()) return false;
+        // The renderer holds one screenshot at a time. A screenshot already
+        // requested or in progress makes this request fail now rather than
+        // overwrite its path (checked and set under the renderer's slot lock).
+        if (!r) return false;
         {
             std::lock_guard<std::mutex> lk(g_mu);
             g_expected = path;
             g_done = std::move(done);
             g_in_flight = true;
         }
-        r->request_screenshot(path);
-        return true;
+        if (r->request_screenshot_if_idle(path)) return true;
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_expected.clear();
+        g_done = nullptr;
+        g_in_flight = false;
+        return false;
     });
 }
 

@@ -159,7 +159,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
 - `gauge.h` (159) Gauges for long-session monitoring (S34).
-- `gfx.h` (466) Vulkan 1.3 device layer of the graphics shell (S4b).
+- `gfx.h` (470) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
@@ -283,7 +283,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `haptic.cpp` (831) Haptic feedback (declarations in include/nxrt/haptic.h).
 - `input.cpp` (157) Input event queue, raw mouse accumulator and gamepad info table (declarations in include/nxrt/input.h).
 - `menu_i18n.cpp` (186) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
-- `nxp_capture_sink.cpp` (80) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
+- `nxp_capture_sink.cpp` (85) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
 - `nxp_render_sink.cpp` (30) Binds the renderer to nxp.graphics (nxrt/mod_nxp.h): the output size and kind a plugin reads.
 - `overlay.cpp` (1613) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
 - `pad_diag.cpp` (139) Controller diagnostics for the log (declarations in pad_diag.h).
@@ -301,7 +301,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1349) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1387) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras

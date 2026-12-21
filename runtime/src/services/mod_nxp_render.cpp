@@ -8,8 +8,8 @@
 // gamma go to the present step's picture pass (extras::set_mod_picture), which
 // already runs for the player's own picture controls. No new GPU work and no new
 // resource lifetime; with no mod grade set the frame is untouched. Exposure,
-// shadows and highlights are accepted (the contract validates them) but have no
-// pass here, as the capability bits tell the plugin.
+// shadows and highlights have no pass here, so set_grade refuses them away from
+// neutral, as the contract asks for a capability not advertised.
 // Ported from EmblemWeave (github.com/XiONDiGiTaL/EmblemWeave, commit 2edf96c, GPL-3.0-or-later) by XiØN; adapted to this runtime.
 #include "nxrt/mod_nxp.h"
 
@@ -89,7 +89,8 @@ int table_set_grade(const RenderGrade* grade) {
 
     // Trinity's contract (include/nxp/nxp.h, nxp.render): a capability this host does not advertise makes set_grade answer 0.
     // Exposure, shadows and highlights are the scene grade, which this runtime does not have, so only their neutral values pass.
-    if (grade->exposure != 0.0f || grade->shadows != 1.0f || grade->highlights != 1.0f) {
+    constexpr float kEps = 1e-4f;   // a slider's or float maths' near-neutral value still counts as neutral
+    if (std::fabs(grade->exposure) > kEps || std::fabs(grade->shadows - 1.0f) > kEps || std::fabs(grade->highlights - 1.0f) > kEps) {
         NXLOG_W(kTag, "nxp.render: set_grade rejected, exposure/shadows/highlights are not served here (picture controls only)");
         return 0;
     }
@@ -104,9 +105,8 @@ int table_set_grade(const RenderGrade* grade) {
     g_grade.gamma = gamma;
     g_grade.black = black;
     g_grade.enabled = (!full || grade->enabled != 0) ? 1 : 0;
-    // A neutral grade changes nothing, so it does not switch the picture pass on either.
-    const bool neutral_picture = g_grade.contrast == 1.0f && g_grade.saturation == 1.0f && g_grade.black == 0.0f && g_grade.gamma == 1.0f;
-    g_active = g_grade.enabled != 0 && !neutral_picture;
+    // An enabled grade replaces the player's picture controls even when its values are neutral: a mod may want a flat picture.
+    g_active = g_grade.enabled != 0;
     apply_locked();
     return 1;
 }

@@ -120,7 +120,7 @@ differs here is marked.
   contrast, saturation, black level and gamma replace the player's picture controls while it is active (`extras::set_mod_picture`);
   the colour-blind filter stays the player's; `clear_grade` gives the player's controls back. Exposure, shadows and highlights have
   no pass here, so a grade that sets any of them away from neutral (0, 1, 1) is refused (`set_grade` answers 0, as the contract
-  asks for a capability not advertised). A grade with neutral picture values does not switch the picture pass on. No new GPU work: it is the picture pass the player's controls already use, and with no mod grade the
+  asks for a capability not advertised). An enabled grade with neutral picture values still replaces the player's controls (a flat picture). No new GPU work: it is the picture pass the player's controls already use, and with no mod grade the
   frame is unchanged. `frame_info` answers 0.
 - **`nxp.graphics`** (*differs in detail*): output size and kind (SDR, HDR10, scRGB), paper white and peak nits, the upscaler,
   frame generation as the backend last reported it (`dlss-g`, `fsr3`, `on` for another backend, or `off`), the present step's adjustment (`picture`,
