@@ -119,12 +119,13 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The suffix of the save folder of the update the run folder is set up for: main's build ID in the ini's `[fs] exefs` (relative to
-/// the run folder). "-131072" for 131072; "" for the newest update and when it cannot be read (layout::suffix_of).
+/// The suffix of the save folder of the update the run folder is set up for: main's build ID in the ini's `[fs] exefs` (ini_path:
+/// relative to the run folder, or absolute; `Z:/...` on Linux). "-131072" for 131072; "" for the newest update and when it cannot be read (layout::suffix_of).
 pub fn version_suffix(game_dir: &Path) -> &'static str {
-    let ex = crate::mods::game_setting(game_dir, "fs", "exefs").unwrap_or_else(|| "exefs".into()).replace('\\', "/");
-    let ex = PathBuf::from(ex.trim());
-    let main = if ex.is_absolute() { ex } else { game_dir.join(ex) }.join("main");
+    let ex = crate::mods::game_setting(game_dir, "fs", "exefs").unwrap_or_default();
+    let ex = if ex.trim().is_empty() { "exefs" } else { ex.as_str() };
+    let Some(ex) = ini_path(game_dir, ex) else { return "" };
+    let main = ex.join("main");
     let mut h = [0u8; 0x54];
     let ok = fs::File::open(&main).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut h)).is_ok() && &h[..4] == b"NSO0";
     let id: String = if ok { h[0x40..0x54].iter().map(|b| format!("{b:02X}")).collect() } else { String::new() };
@@ -138,20 +139,26 @@ pub fn save_root(game_dir: &Path) -> Option<PathBuf> {
 
 /// [fs] save_dir itself: the newest update's save folder.
 fn save_base(game_dir: &Path) -> Option<PathBuf> {
-    let v = crate::mods::game_setting(game_dir, "fs", "save_dir").unwrap_or_default().replace('\\', "/");
-    let v = v.trim();
-    if v.is_empty() {
+    let v = crate::mods::game_setting(game_dir, "fs", "save_dir").unwrap_or_default();
+    if v.trim().is_empty() {
         if cfg!(windows) {
             let appdata = std::env::var_os("APPDATA")?;
             return Some(PathBuf::from(appdata).join("FortunesWeaveRecompPC").join("save"));
         }
         return None;
     }
+    ini_path(game_dir, &v)
+}
+
+/// A folder path from ObeliskChamber.ini as a path here: relative to the run folder unless absolute. On Linux the game runs under
+/// Wine, so the launcher writes absolute paths as `Z:/...` (dump::game_path): `Z:/x` is /x, and another drive of the Wine prefix
+/// (C:/users/...) is no path here (None).
+fn ini_path(game_dir: &Path, v: &str) -> Option<PathBuf> {
+    let v = v.trim().replace('\\', "/");
     if !cfg!(windows) {
         if let Some(rest) = v.strip_prefix("Z:").or_else(|| v.strip_prefix("z:")) {
             return Some(PathBuf::from(rest));
         }
-        // another drive of the Wine prefix (C:/users/...): not a path here
         if v.len() >= 2 && v.as_bytes()[1] == b':' && v.as_bytes()[0].is_ascii_alphabetic() {
             return None;
         }
@@ -437,7 +444,8 @@ pub fn restore(game_dir: &Path, name: &str, version: &str) -> Result<Option<Back
     }
     let _g = may_replace()?;
     let src = backups_dir(game_dir).join(name).join("save");
-    if !src.join("account").is_dir() && measure(&src).0 == 0 {
+    // account saves are files below account/ (an empty account/ would replace the saves with nothing)
+    if measure(&src.join("account")).0 == 0 {
         return Err("That backup holds no saves.".into());
     }
     let root = save_root(game_dir).ok_or("The save folder is not known: set Save folder in Settings.")?;
@@ -577,6 +585,13 @@ mod tests {
         fs::write(g.join("exefs").join("main"), &h).unwrap();      // 131072: its own folders
         assert_eq!(save_root(&g), Some(g.join("save-131072")));
         assert_eq!(backups_dir(&g), g.join("save-backups-131072"));
+        assert_eq!(crate::mods::mods_root(&g), g.join("mods-131072"));
+        // Play writes absolute paths; on Linux as the game sees them under Wine (Z:/home/...): still 131072's folders
+        let abs = crate::dump::game_path(&g.join("exefs"));
+        put(&g.join("ObeliskChamber.ini"), &format!("[fs]\nsave_dir = save\nexefs = {abs}\n"));
+        assert_eq!(save_root(&g), Some(g.join("save-131072")));
+        assert_eq!(backups_dir(&g), g.join("save-backups-131072"));
+        assert_eq!(crate::mods::mods_root(&g), g.join("mods-131072"));
         h[0x41] = 0;                                               // an unknown build: as the newest
         fs::write(g.join("exefs").join("main"), &h).unwrap();
         assert_eq!(save_root(&g), Some(g.join("save")));
@@ -626,6 +641,12 @@ mod tests {
         assert!(!user.join("001").exists(), "a restore is not a merge");
         assert_eq!(fs::read_to_string(backups_dir(&g).join(&kept.name).join("save/account").join(DEFAULT_USER).join("001/Auto")).unwrap(), "later slot");
         assert!(restore(&g, "../x", "v").is_err());
+        // a backup whose account/ is there but empty (other files beside it) holds no saves: refused, the saves stay
+        let empty = backups_dir(&g).join("empty");
+        fs::create_dir_all(empty.join("save/account")).unwrap();
+        put(&empty.join("save/note.txt"), "x");
+        assert!(restore(&g, "empty", "v").is_err());
+        assert_eq!(fs::read_to_string(user.join("000/Auto")).unwrap(), "old");
         let _ = fs::remove_dir_all(&g);
     }
 
