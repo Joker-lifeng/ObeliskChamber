@@ -737,6 +737,7 @@ bool Overlay::visible() const { return impl_->visible; }
 void Overlay::toggle() { set_visible(!impl_->visible); }
 int Overlay::toggle_scancode() const { return impl_->toggle_sc; }
 int Overlay::mods_scancode() const { return impl_->mods_sc; }
+int Overlay::capture_scancode() const { return impl_->capture_sc; }
 void Overlay::set_toggle_scancode(int sc) { impl_->toggle_sc = sc; }
 uint64_t Overlay::frames_drawn() const { return impl_->drawn; }
 
@@ -1507,14 +1508,15 @@ void Overlay::draw(const FrameInfo& f) {
     const bool ptr_on = s.ptr_show.load(std::memory_order_relaxed) && (s.ptr_in_shots.load(std::memory_order_relaxed) || !s.ctx.renderer->capture_pending());
     const bool kb_on = s.kb_poll();
     // Code mods' notices: the menu or the keyboard pauses expiry so a notice is not lost unseen. Notices stay in screenshots (a
-    // screenshot shows what the player saw).
+    // screenshot shows what the player saw), except the runtime's own (the screenshot key's "saved" would land in the next shot).
     const bool notice_paused = s.visible || kb_on;
     double notice_dt = 0.0;
     if (s.notice_clock_valid && !notice_paused) notice_dt = std::clamp(std::chrono::duration<double>(now - s.notice_clock).count(), 0.0, 0.25);
     s.notice_clock = now;
     s.notice_clock_valid = true;
     s.notice_active = modnotice::poll(notice_paused ? 0.0 : notice_dt, s.notice_view);
-    const bool notice_on = s.notice_active && !notice_paused;
+    const bool notice_on = s.notice_active && !notice_paused &&
+                           !(s.notice_view.owner == modnotice::kHostOwner && s.ctx.renderer->capture_pending());
     if (!s.visible && !counter_on && !note_on && !mods_on && !ptr_on && !kb_on && !notice_on) {
         s.last_frame = now;
         s.counter_was_on = false;
