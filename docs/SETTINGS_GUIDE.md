@@ -147,11 +147,11 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | `[hdr] gt_tonemap` | `0` | `1`: the game's own tone curve, its highlights rolled off up to your display's peak instead of stopping at paper white. Only with `mode = on` or `auto` | Highlights look flat or clipped in `on`/`auto` |
 | `[hdr] sdr_gamma` | `srgb` | `2.2`: the SDR range on a 2.2 power curve (deeper shadows, like a Switch on a TV) instead of sRGB. Only with `mode = on` or `auto` | Dark scenes look washed out in `on`/`auto` |
 | `[hdr] ui_nits` | `0` | Menu, text and HUD brightness in nits (40 to 500), apart from the 3D scene; `0` keeps them at paper white. Only with `mode = on` or `auto` | Menus are too bright or too dim in `on`/`auto` |
-| `[hdr] gamut_expand` | `0` | 0 to 1: strongly saturated colours reach past the game's own colour range on a wide-colour HDR display; greys and skin stay. Only with `mode = on` or `auto`. F1 > Graphics > HDR > Wider colour | You want more vivid reds, greens and blues in HDR |
+| `[hdr] gamut_expand` | `0` | 0 to 1: strongly saturated colours reach past the game's own colour range on a wide-colour HDR display; greys and skin stay. Only with `mode = on` or `auto`. F1 > Graphics > HDR > Wider colour. By moistman7 in fefw-recomp | You want more vivid reds, greens and blues in HDR |
 | `[picture] exposure` | `0` | Brightness of the whole picture in camera stops (-2 to 2); bright parts roll off to white (SDR) or your peak (HDR) instead of clipping. SDR, `on`/`auto` and `native` alike, menus included. F1 > Graphics > Picture | The game looks too dark or too bright overall |
 | `[picture] shadows` / `highlights` | `0` / `0` | -1 to 1: up to a stop darker or brighter for the dark tones (black stays black) or the bright tones; mid-tones stay | Shadows are crushed or murky, or bright areas are too harsh or too dull |
 | `[picture] highlight_saturation` | `1` | 0 to 2: below 1 bright tones fade toward white, above 1 they keep more colour | Bright lights and skies look too coloured or too washed out |
-| `[picture] dither` | `0` | `1`: a fine grain of one code value against banding in smooth gradients (skies, fog), where the colours were worked on (HDR, or any picture setting) | You see steps in skies or fog |
+| `[picture] dither` | `0` | `1`: a fine grain of one code value against banding in smooth gradients (skies, fog), where the colours were worked on (HDR, or any picture setting). By moistman7 in fefw-recomp | You see steps in skies or fog |
 
 ## Loading and texture streaming (`[nvn]`, `ObeliskChamber.ini`)
 

@@ -292,8 +292,11 @@ int OutputPass::record(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_fo
 
     // the game's own PQ picture: the shader decodes it to light for every control (cb.z) and copies it unchanged when none is set
     const bool pq_copy = p.src_pq && p.out == OutputKind::Hdr10;
-    const float* pic = p.picture ? p.pic : nullptr;
     const int colour_blind = p.picture ? p.colour_blind : 0;
+    // the colour controls run when one of them is set, or (as before) with the colour-blind filter on a picture that is not the game's own PQ
+    // one; with the tone controls alone, or the filter alone on the PQ picture, they stay off, so neutral values add no rounding
+    const bool pic_set = p.pic[0] != 1.0f || p.pic[1] != 1.0f || p.pic[2] != 0.0f || p.pic[3] != 1.0f;
+    const float* pic = p.picture && (pic_set || (colour_blind && !pq_copy)) ? p.pic : nullptr;
     const bool tone_set = p.picture && (p.tone[0] != 0.0f || p.tone[1] != 0.0f || p.tone[2] != 0.0f || p.tone[3] != 1.0f);
     const float* tone = tone_set ? p.tone : nullptr;
     // dither: one code value of the destination (scRGB is float: none), only where the colours were worked on: a scene-linear source, or

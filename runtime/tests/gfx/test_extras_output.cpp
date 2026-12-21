@@ -503,7 +503,7 @@ static void tone_ref(float* c, const float t[4]) {
         const float hs = 1.0f + (t[3] - 1.0f) * ss(0.25f, 1.0f, y);
         for (int i = 0; i < 3; ++i) c[i] = y + (c[i] - y) * hs;
     }
-    const float L = std::exp2(t[0] + std::max(t[2], 0.0f));
+    const float L = std::exp2(t[0] + t[2]);
     if (L > 1.0001f) {
         const float knee = 0.6f, m = std::max(c[0], std::max(c[1], c[2]));
         if (m > knee) {
@@ -587,6 +587,41 @@ NXTEST(dither_leaves_a_plain_copy_alone) {
     size_t mismatch = 0;
     for (size_t i = 0; i < src.size(); ++i)
         if (got[i] != src[i]) ++mismatch;
+    CHECK_EQ(mismatch, 0ull);
+}
+
+// The game's own PQ picture ([hdr] mode = native) with the picture step on but every control neutral, and dither asked for: copied exactly.
+NXTEST(pq_copy_with_neutral_controls_is_exact) {
+    Rig r;
+    Teardown td{r};
+    if (!make_device(r)) {
+        nxtest::skip("no headless Vulkan device");
+        return;
+    }
+    if (!formats_supported(*r.dev, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_UNORM_PACK32)) {
+        nxtest::skip("needed format not supported");
+        return;
+    }
+    std::vector<uint8_t> src(8 * 8 * 4);
+    uint32_t s = 777u;
+    for (size_t i = 0; i < src.size(); i += 4) {
+        s = s * 1664525u + 1013904223u;
+        const uint32_t word = (s & 0x3fffffffu) | 0xc0000000u;   // alpha 3 (opaque), three random 10-bit channels
+        std::memcpy(&src[i], &word, 4);
+    }
+    REQUIRE(upload_source(r, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 8, 8, src));
+    REQUIRE(make_dst(r, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 8, 8, 4));
+    hdr::OutputParams p = base_params(r, 8, 8);
+    p.out = hdr::OutputKind::Hdr10;
+    p.src_pq = true;
+    p.picture = true;   // e.g. only dither set elsewhere: nothing to work on
+    p.dither = true;
+    std::vector<uint8_t> got;
+    CHECK_EQ(run_pass(r, p, &got), 0);
+    size_t mismatch = 0;
+    for (size_t i = 0; i < src.size(); ++i)
+        if (got[i] != src[i]) ++mismatch;
+    std::printf("    pq copy: %zu of %zu bytes differ from the input\n", mismatch, src.size());
     CHECK_EQ(mismatch, 0ull);
 }
 

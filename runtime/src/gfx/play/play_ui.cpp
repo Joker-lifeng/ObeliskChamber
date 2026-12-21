@@ -1083,7 +1083,8 @@ void color_group(Page& p) {
         extras::set_picture_live(c);
         mark(p);
     }
-    ImGui::TextDisabled(c.neutral() ? "Neutral: the picture is presented as the game drew it." : "Applies live; Apply and save keeps it.");
+    ImGui::TextDisabled(c.neutral() ? (c.dither ? "Neutral (dither only where the HDR picture is encoded)." : "Neutral: the picture is presented as the game drew it.")
+                                    : "Applies live; Apply and save keeps it.");
 }
 
 void graphics_page(Page& p) {
