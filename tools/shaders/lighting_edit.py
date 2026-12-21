@@ -27,7 +27,7 @@ A shader this was not written for is left alone: the edit is applied only to a m
 shader verifier (nxrt_shader_verify, runtime/apps/shader_verify.cpp) is at hand, the exact edits alone are made first and run against the
 translated shader on the GPU with the same seeded finite inputs (--finite): only if every output word matches is that checked module
 written, with the exact edits alone (sun_shadows, not exact, and fake_loops, which the verifier's loop budget can't compare, wait for a
-review of the new translation and a new TESTED hash). Otherwise the shader is left alone and edit.json says why, so a translator update can no longer drop the edit without a word. Measured on an RTX 3090 Ti at 4K DLAA: the pass went
+review of the new translation: a new TESTED hash for sun_shadows, new loop ids for fake_loops). Otherwise the shader is left alone and edit.json says why, so a translator update can no longer drop the edit without a word. Measured on an RTX 3090 Ti at 4K DLAA: the pass went
 from 1.85 ms to 1.30 ms and a walk through the town from 88.3 to 90.9 fps, with matching screenshots.
 
 usage: lighting_edit.py --spirv <shader cache>/spirv --out <shader cache>/edited [--spirv-cross exe] [--glslang exe] [--verify exe] [--edits a,b,..]
@@ -207,13 +207,17 @@ def edit_probes(src):
     _need(len(set(news)) == 6 and len(set(olds)) == 6 and not set(news) & set(olds), "the probe accumulators are not six separate values")
     a, b = start + 1, acc[-1][0]
     body = src[a:b + 1]
+    depth = 0
+    for l in body:
+        depth += l.count('{') - l.count('}')
+        _need(depth >= 0, "the probe loop's sums are in another block than its box test")
     # only tests and assignments to whole values: no output, buffer or image writes, loops, break or discard
     set_here = set()
     for l in body:
         t = l.strip()
         m = _PROBE_SET.fullmatch(t)
         _need((m or t in ('', '{', '}', 'else') or re.fullmatch(r'(?:else )?if \(.*\)', t) or _PROBE_VAR.fullmatch(t))
-              and set(re.findall(r'(\w+)\s*\(', t)) <= _PROBE_CALLS and t.count(' = ') <= 1, f"a line of the probe loop is not a plain assignment or test: {t[:60]}")
+              and set(re.findall(r'(\w+)\s*\(', t)) <= _PROBE_CALLS and len(re.findall(r'(?<![=<>!])=(?!=)', t)) <= 1 and not re.search(r'\+\+|--|[-+*/%&|^]=', t), f"a line of the probe loop is not a plain assignment or test: {t[:60]}")
         if m:
             set_here.add(m.group(1))
     for n in news:
@@ -258,7 +262,7 @@ def edit_probes(src):
 # ---------------------------------------------------------------------------------------------------------------------
 # edit: dispatch loops from the jump tables
 
-# The closing line of each loop, as spirv-cross writes it for the TESTED module (its own result ids); the count of `break;`
+# The closing line of each loop, as spirv-cross writes it for _FAKE_LOOPS_SHA's module (its own result ids); the count of `break;`
 # that belong to the loop itself (they jump to its end, which after the edit is where the block ends anyway).
 _FAKE_LOOPS = (
     ('} while (_534);', 0),                              # sun shadow cascade switch, outer
@@ -286,8 +290,8 @@ def _block_end(src, o):
 
 def edit_fake_loops(src):
     """Each do { if (..) {A} else {B} [if (flag) { continue; } ...] } while (flags); listed in _FAKE_LOOPS becomes { if (..) {A} {B} }.
-    The checks below prove the shape, not that A always sets a flag that makes the test false and B clears it again: that was read off the
-    TESTED module (reviewed in PR #259), which the result-id anchors stand for. Do not use it with --allow-untested on another module."""
+    The checks below prove the shape, not that A always sets a flag that makes the test false and B clears it again: that was read off
+    _FAKE_LOOPS_SHA's module (reviewed in PR #259), which the result-id anchors stand for. Do not use it with --allow-untested on another module."""
     drop, repl = set(), {}
     for close, nbreak in _FAKE_LOOPS:
         hits = [i for i, l in enumerate(src) if l.strip() == close]
@@ -629,7 +633,7 @@ def self_test():
     # lines that may not be skipped: control flow, writes outside the block, partial writes, a value the next round reads
     for bad in ("break;", "discard;", "fp_out0.x = _1;", "imageStore(img, ivec2(0), vec4(_1));", "_77 = imageAtomicAdd(img, ivec2(0), 1);",
                 "fp_s0._m0[1] = 2u;", "_77[0] = _3;", "_77.x = _3;", "_77 += _3;", "_77_copy = _3;", "_77 = _3;", "_2220 = _3;", "_2140 = _3;",
-                "_77 = modf(_5, _80);", "_77 = _200(_5);", "_77 = _80 = _5;", "_79 = dFdx(_5);", "_79 = texture(a, vec2(_5)).x;", "_2302 = _3;"):
+                "_77 = modf(_5, _80);", "_77 = _200(_5);", "_77 = _80 = _5;", "_79 = _80++;", "_79 = _80=_5;", "_79 = _80 += _5;", "_79 = dFdx(_5);", "_79 = texture(a, vec2(_5)).x;", "_2302 = _3;"):
         try:
             edit_probes(["void main()", "{", "    float _78 = _77;"] + body[:6] + ["        " + bad] + body[6:] + ["}"])
             raise AssertionError(f"the edit skips `{bad}`")
@@ -646,6 +650,7 @@ def self_test():
     far = ["    float _80;"]                 # no start value: fine when the block always sets it first
     assert any('if (_2220 > 0.0)' in l for l in edit_probes(loop(far, put(at, "    _80 = _81;", "    float _90 = _80;")))[0])
     for ls in (loop(far, put(at, "    if (_52)", "    {", "        _80 = _81;", "    }", "    float _90 = _80;")), loop(far, put(at, "    float _90 = _80;", "    _80 = _81;")),
+               loop([], ["    if (_52)", "    {"] + ["    " + l for l in three[:-6]] + ["    }", "    if (_53)", "    {"] + ["    " + l for l in three[-6:]] + ["    }"]),
                loop([], put(len(three) - 1, "    _2302 = _2302 * 2.0;")),
                loop([three[1]], three[:1] + three[2:]), loop([], three[:1] + ["    float _79 = _2226;"] + three[1:])):
         try:
