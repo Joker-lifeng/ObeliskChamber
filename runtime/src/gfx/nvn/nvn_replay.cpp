@@ -4527,6 +4527,7 @@ struct Row {
     char label[40];           // "WxH cN:fmt dfmt"
     char vs[9], fs[9];
     uint32_t count, instances;
+    uint64_t mesh;            // the index buffer's GPU address (0: not indexed): the same mesh keeps it within a run
     bool stats;               // a statistics query was taken
 };
 VkQueryPool g_ts = VK_NULL_HANDLE, g_ps = VK_NULL_HANDLE;
@@ -4583,7 +4584,7 @@ void begin() {
 }
 
 // After it (also on the early returns of the draw functions, through Scope).
-void end(uint32_t count, uint32_t instances) {
+void end(uint32_t count, uint32_t instances, uint64_t mesh = 0) {
     if (g_open == ~0u) return;
     if (F) {
         if (g_open_stats) vkCmdEndQuery(F->cb, g_ps, g_open);
@@ -4591,6 +4592,7 @@ void end(uint32_t count, uint32_t instances) {
     }
     g_rows[g_open].count = count;
     g_rows[g_open].instances = std::max<uint32_t>(1, instances);
+    g_rows[g_open].mesh = mesh;
     g_open = ~0u;
 }
 
@@ -4598,9 +4600,10 @@ void on_pass_end() { if (g_on) ++g_pass; }
 
 struct Scope {
     uint32_t count = 0, instances = 1;
+    uint64_t mesh = 0;
     Scope() { begin(); }
-    void close() { end(count, instances); }
-    ~Scope() { end(count, instances); }
+    void close() { end(count, instances, mesh); }
+    ~Scope() { end(count, instances, mesh); }
 };
 
 struct Agg { uint64_t draws = 0, ns = 0, ia = 0, vsi = 0, prims = 0, px = 0; uint32_t first_pass = ~0u; };
@@ -4616,7 +4619,7 @@ void dump() {
     uint64_t total_ns = 0, missing = 0;
     std::FILE* csv = g_csv.empty() ? nullptr : std::fopen(g_csv.c_str(), "ab");
     if (csv) std::fseek(csv, 0, SEEK_END);   // "ab" reports 0 until the first write
-    if (csv && std::ftell(csv) == 0) std::fprintf(csv, "frame,draw,pass,target,vs,fs,count,instances,gpu_us,ia_vertices,vs_invocations,clip_primitives,fs_invocations\n");
+    if (csv && std::ftell(csv) == 0) std::fprintf(csv, "frame,draw,pass,target,vs,fs,count,instances,gpu_us,ia_vertices,vs_invocations,clip_primitives,fs_invocations,mesh\n");
     for (uint32_t i = 0; i < n && i < g_rows.size(); ++i) {
         const Row& r = g_rows[i];
         const uint64_t a = ts[i * 4], a_ok = ts[i * 4 + 1], b = ts[i * 4 + 2], b_ok = ts[i * 4 + 3];
@@ -4633,9 +4636,9 @@ void dump() {
             g->first_pass = std::min(g->first_pass, r.pass);
         }
         if (csv)
-            std::fprintf(csv, "%lld,%u,%u,%s,%s,%s,%u,%u,%.2f,%llu,%llu,%llu,%llu\n", static_cast<long long>(g_frame), i + 1, r.pass, r.label, r.vs, r.fs, r.count, r.instances,
+            std::fprintf(csv, "%lld,%u,%u,%s,%s,%s,%u,%u,%.2f,%llu,%llu,%llu,%llu,%llx\n", static_cast<long long>(g_frame), i + 1, r.pass, r.label, r.vs, r.fs, r.count, r.instances,
                          static_cast<double>(ns) / 1000.0, static_cast<unsigned long long>(ia), static_cast<unsigned long long>(vsi), static_cast<unsigned long long>(pr),
-                         static_cast<unsigned long long>(px));
+                         static_cast<unsigned long long>(px), static_cast<unsigned long long>(r.mesh));
     }
     if (csv) std::fclose(csv);
     NXLOG_I("nvn.drawcost", "---- frame %lld: %u draws timed one at a time, %.3f ms in all (serialised: more than the frame's real GPU time); %llu not ready (left out), %u past the %u limit (not timed) ----",
@@ -4737,6 +4740,7 @@ void do_draw_elements(const P_DrawElements& p) {
     dcost::Scope dcs;   // [prof] draw_cost_sec: times this draw in the chosen frame
     dcs.count = p.count;
     dcs.instances = p.instance_count;
+    dcs.mesh = p.index_address;
     draw_log(p.count, p.instance_count, true);
     if (g_trace) {   // the indices and the first attributes of the first vertices
         const uint32_t isz0 = index_size_bytes(static_cast<int>(p.type));
@@ -4902,7 +4906,7 @@ void draw_indirect_cpu(const P_DrawIndirect& p, PrimConversion conv, uint32_t is
     } else {
         counters().draws_skipped.fetch_add(1);
     }
-    dcost::end(0, 1);   // [prof] draw_cost_sec: before a trace snap, which may end the pass
+    dcost::end(0, 1, indexed ? p.index_address : 0);   // [prof] draw_cost_sec: before a trace snap, which may end the pass
     trace_snap_after_draw();
 }
 
@@ -4912,6 +4916,7 @@ void do_draw_indirect(const P_DrawIndirect& p) {
     if (!begin_draw(static_cast<int>(p.mode), indexed, indexed ? static_cast<int>(p.type) : 0, &topo)) { counters().draws_skipped.fetch_add(1); return; }
     census_draw();
     dcost::Scope dcs;   // [prof] draw_cost_sec: times this draw in the chosen frame
+    dcs.mesh = indexed ? p.index_address : 0;
     const PrimConversion conv = prim_conversion(static_cast<int>(p.mode));
     const uint32_t isz = indexed ? index_size_bytes(static_cast<int>(p.type)) : 0;
     if (conv != PrimConversion::None || (indexed && isz == 1 && !device().features().index_type_uint8)) {
