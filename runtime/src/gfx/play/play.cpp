@@ -583,7 +583,7 @@ bool jc2_owns_clicks() {
 // nxp.input hold), or a mod holds the input with no overlay made (headless, overlay off).
 bool game_input_blocked(const G& st) { return st.overlay ? st.overlay->blocks_game() : ::nxrt::nxmod::nxp::input_captured(); }
 
-// ---- the screenshot key ([screenshot] key in controls.ini, F1 > Frame rate) --------------------------------------------------------
+// ---- the screenshot key ([screenshot] key in controls.ini, F1 > Display) --------------------------------------------------------
 // The next presented frame is written as a PNG into the screenshots folder beside the exe (with HDR output: the picture clipped to SDR, no
 // HDR map or PFM beside it). The renderer takes one capture per frame: while a screenshot of the game, a test script or a mod waits to be
 // taken, a press takes none and the log says so. The PNG is encoded on a worker after the frame, so presses can follow each other; at most
@@ -1554,6 +1554,16 @@ void attach_graphics_now(G& st, bool overlay) {
         gfx::nxp_capture_bind_renderer(st.renderer);   // nxp.capture: the presented frame as a PNG, with a request id and a status
         gfx::nxp_render_bind_renderer(st.renderer);    // nxp.graphics: output size and kind
         st.renderer->set_player_capture_done_hook(&shot_done);   // the screenshot key's notice
+        const InputId& sk = st.settings.shot.key;   // the frame rate hotkey is handled first; bindings on the same key never fire
+        if (sk.kind == InKind::Key) {
+            const std::string name = input_name(sk);
+            if (st.settings.fps.key == sk) NXLOG_W(kTag, "[screenshot] key %s is also the [fps] key: it flips the counter and takes no screenshot", name.c_str());
+            for (const Binding& b : st.settings.bindings)
+                if (b.in == sk) {
+                    NXLOG_W(kTag, "[screenshot] key %s is also bound to a game action in controls.ini: it takes screenshots, the action never fires", name.c_str());
+                    break;
+                }
+        }
     }
     if (st.renderer) {
         st.limiter.set_pre_frame_hook(&pre_frame, nullptr);

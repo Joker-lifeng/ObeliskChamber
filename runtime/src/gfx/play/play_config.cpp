@@ -401,7 +401,7 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
                     return true;
                 }
                 if (!parse_input(v, &id) || id.kind != InKind::Key) {
-                    *msg = "key must be a keyboard key name (F12, Print Screen ...) or none, got '" + v + "'";
+                    *msg = "key must be a keyboard key name (F12, F11 ...) or none, got '" + v + "'";
                     return false;
                 }
                 s->shot.key = id;
