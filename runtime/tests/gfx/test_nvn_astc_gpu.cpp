@@ -5,6 +5,7 @@
 //   * an RGBA8 image ([gfx] astc_quality = uncompressed): the decode alone, compared byte for byte (mip levels, odd sizes, two footprints)
 //   * a BC7 image: the blocks read back, decoded with the reference decoder and held to a PSNR bound; opaque 4x4 blocks stay opaque
 //   * a texture over the budget: queued, shown as the CPU stand-in, then transcoded in bands by astc_gpu_pump over the next presents
+//   * [nvn] gpu_standin_rows: a queued texture's compact stand-in puts the same blocks in the image as the whole-level one
 //   * [gfx] astc_gpu_cache = on: the blocks reach the cache folder, and a second texture with the same storage is served from that entry
 //     with the same blocks
 // Each case checks the validation layer (when it is installed) and the allocation count after the back end is shut down.
@@ -676,6 +677,50 @@ NXTEST(queued_texture_demoted_before_pump_is_dropped) {
                 gpu::run_frame_sync([&](Frame& f) { gpu::astc_gpu_pump(f); });
                 CHECK(!t->cpu_dirty.load());
             }
+        } else {
+            CHECK(false);
+        }
+    }
+    teardown(r);
+}
+
+// ---- [nvn] gpu_standin_rows: the stand-in of a queued transcode, laid out compact (its big solid levels as their distinct block rows,
+// copied in row by row), puts the same blocks in the image as the whole-level stand-in. Two textures with the same storage content, one
+// queued with the switch off and one with it on; every level is read back before the pump runs. The validation layer checks the ~200
+// row copies.
+NXTEST(queued_texture_compact_standin_matches_whole) {
+    struct Restore {
+        ~Restore() { config_set("nvn", "gpu_standin_rows", ""); }
+    } restore;
+    Rig r;
+    if (!bring_up(r, false, "0.5", "400")) {
+        CHECK(false);
+        return;
+    }
+    if (gpu_path(r)) {
+        Tex whole, compact;
+        std::vector<std::vector<uint8_t>> expect_w, expect_c, got_w, got_c;
+        const std::vector<uint8_t> blocks = valid_blocks(8, 8, false, 123, false);
+        if (make_tex(whole, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(whole, blocks, expect_w) &&
+            make_tex(compact, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(compact, blocks, expect_c)) {
+            CHECK(expect_w == expect_c);   // the same storage content
+            config_set("nvn", "gpu_standin_rows", "false");
+            gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(whole.t.get(), f); });
+            CHECK(gpu::astc_gpu_work());   // queued
+            CHECK(read_image(*r.dev, whole.t.get(), whole.L, true, got_w));
+            config_set("nvn", "gpu_standin_rows", "true");
+            gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(compact.t.get(), f); });
+            CHECK(gpu::astc_gpu_work());
+            CHECK(read_image(*r.dev, compact.t.get(), compact.L, true, got_c));
+            CHECK_EQ(got_w.size(), got_c.size());
+            CHECK_EQ(got_w.size(), static_cast<size_t>(10));
+            size_t same = 0;
+            for (size_t i = 0; i < got_w.size() && i < got_c.size(); ++i) {
+                if (got_w[i] == got_c[i]) ++same;
+                else std::printf("    level %zu differs (%zu bytes)\n", i, got_w[i].size());
+            }
+            CHECK_EQ(same, got_w.size());
+            std::printf("    512x512, 10 levels: %zu of %zu stand-in levels identical, compact and whole\n", same, got_w.size());
         } else {
             CHECK(false);
         }
