@@ -334,6 +334,24 @@ NXTEST(render_grade_preserves_live_picture_and_effects) {
     CHECK(std::fabs(cleared.saturation - 1.3f) < 1e-5f);
     CHECK_EQ(cleared.colour_blind, 2);
 
+    // Exposure, shadows and highlights have no pass here: the contract makes set_grade answer 0 for them, and nothing changes.
+    nxrt::extras::set_picture_live(nxrt::extras::PictureSettings{});
+    nxp::RenderGrade scene = g;
+    scene.exposure = 0.5f;
+    CHECK_EQ(nxp::render_set_grade(&scene), 0);
+    scene.exposure = 0.0f;
+    scene.shadows = 1.2f;
+    CHECK_EQ(nxp::render_set_grade(&scene), 0);
+    CHECK(!nxrt::extras::picture_live().active);
+
+    // A neutral grade is accepted but does not switch the picture step on.
+    nxp::RenderGrade flat = g;
+    flat.contrast = flat.saturation = flat.gamma = 1.0f;
+    flat.black = 0.0f;
+    CHECK_EQ(nxp::render_set_grade(&flat), 1);
+    CHECK(!nxrt::extras::picture_live().active);
+    nxp::render_clear_grade();
+
     // With neutral player controls and no mod grade, the picture step stays off.
     nxrt::extras::set_picture_live(nxrt::extras::PictureSettings{});
     CHECK(!nxrt::extras::picture_live().active);

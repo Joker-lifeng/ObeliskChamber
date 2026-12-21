@@ -171,11 +171,13 @@ void set_picture_live(const PictureSettings& in) {
 // contrast, saturation, black level and gamma; the colour-blind filter stays the player's.
 std::mutex g_mod_pic_mu;
 bool g_mod_pic_active = false;
+std::atomic<bool> g_mod_pic_any{false};   // g_mod_pic_active without the lock: picture_live() runs every frame
 float g_mod_pic[4] = {1, 1, 0, 1};   // contrast, saturation, black, gamma
 
 void set_mod_picture(bool active, float contrast, float saturation, float black, float gamma) {
     std::lock_guard<std::mutex> lk(g_mod_pic_mu);
     g_mod_pic_active = active;
+    g_mod_pic_any.store(active, std::memory_order_release);
     g_mod_pic[0] = contrast;
     g_mod_pic[1] = saturation;
     g_mod_pic[2] = black;
@@ -194,6 +196,7 @@ PictureLive picture_live() {
         l.colour_blind = g_pic_cb.load(std::memory_order_relaxed);
         l.colour_blind_strength = g_pic_cb_strength.load(std::memory_order_relaxed);
     }
+    if (!g_mod_pic_any.load(std::memory_order_acquire)) return l;   // no mod grade: the player's picture as before, no lock
     std::lock_guard<std::mutex> lk(g_mod_pic_mu);
     if (g_mod_pic_active) {
         l.contrast = g_mod_pic[0];

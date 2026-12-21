@@ -403,7 +403,12 @@ struct Renderer::Impl {
     std::vector<uint8_t>* cap_out = nullptr;
     uint32_t* cap_w = nullptr;
     uint32_t* cap_h = nullptr;
-    std::function<void(bool, const std::string&)> cap_done;   // nxp.capture completion, called on the PNG writer thread (set before frames run)
+    std::function<void(bool, const std::string&)> cap_done;   // nxp.capture completion, called on the PNG writer thread; under cap_done_mu
+    std::mutex cap_done_mu;
+    std::function<void(bool, const std::string&)> done_hook() {
+        std::lock_guard<std::mutex> lk(cap_done_mu);
+        return cap_done;
+    }
 
     RendererStats st;
 
@@ -1028,11 +1033,11 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
     // waiting at exit. The hook runs last so its caller can queue the next capture. (From EmblemWeave by XiØN, commit 2edf96c, GPL-3.0.)
     auto abandon_capture = [&s](const char* why) {
         const std::string path = s.cap_path;
-        std::function<void(bool, const std::string&)> hook = s.cap_done;
-        s.cap_pending.store(false, std::memory_order_relaxed);
-        s.cap_path.clear();
+        std::function<void(bool, const std::string&)> hook = s.done_hook();
+        s.cap_path.clear();          // the slot is cleared before the flag is released: a request after it must not be erased
         s.cap_out = nullptr;
         s.cap_w = s.cap_h = nullptr;
+        s.cap_pending.store(false, std::memory_order_release);
         NXLOG_E(kTag, "%s", why);
         if (path.empty()) return;
         g_png_writes.fetch_sub(1);
@@ -1246,7 +1251,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         }
         if (!s.cap_path.empty()) {
             // the PNG encode takes seconds: write it on a worker so the frame is not held up (wait_screenshot_writes before exit)
-            auto done_hook = s.cap_done;   // copied: the worker outlives this frame
+            auto done_hook = s.done_hook();   // copied: the worker outlives this frame
             std::thread([path = s.cap_path, data = s.cap_out ? px : std::move(px), w, h, done_hook = std::move(done_hook)]() {
                 const bool ok = save_png_rgba(path, data.data(), w, h);
                 if (ok) NXLOG_I(kTag, "screenshot %ux%u written to %s", w, h, path.c_str());
@@ -1258,10 +1263,10 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         if (s.cap_out) *s.cap_out = std::move(px);
         if (s.cap_w) *s.cap_w = w;
         if (s.cap_h) *s.cap_h = h;
-        s.cap_pending.store(false, std::memory_order_relaxed);
-        s.cap_path.clear();
+        s.cap_path.clear();          // cleared before the flag is released: the completion hook (worker thread) may already ask for the next one
         s.cap_out = nullptr;
         s.cap_w = s.cap_h = nullptr;
+        s.cap_pending.store(false, std::memory_order_release);
         s.st.screenshots++;
     }
 }
@@ -1310,9 +1315,17 @@ uint32_t Renderer::frames_in_flight() const { return impl_->desc.frames_in_fligh
 bool Renderer::headless() const { return impl_->headless; }
 
 void Renderer::request_screenshot(const std::string& png_path) {
-    g_png_writes.fetch_add(1);   // until the worker has written the file (wait_screenshot_writes)
+    // until the worker has written the file (wait_screenshot_writes). A request that replaces one not yet taken counts once, and
+    // the replaced one is reported failed to the completion hook, so a mod's nxp.capture id cannot stay pending for good.
+    std::string replaced;
+    if (impl_->cap_pending.load(std::memory_order_acquire) && !impl_->cap_path.empty()) replaced = impl_->cap_path;
+    if (replaced.empty()) g_png_writes.fetch_add(1);
     impl_->cap_path = png_path;
     impl_->cap_pending.store(true, std::memory_order_release);   // after the path is set: end_frame reads the path once it sees the flag
+    if (!replaced.empty() && replaced != png_path) {
+        NXLOG_W(kTag, "a screenshot request replaced one not yet taken");
+        if (auto hook = impl_->done_hook()) hook(false, replaced);
+    }
 }
 
 void Renderer::capture_next_frame(std::vector<uint8_t>* rgba, uint32_t* width, uint32_t* height) {
@@ -1323,7 +1336,10 @@ void Renderer::capture_next_frame(std::vector<uint8_t>* rgba, uint32_t* width, u
 }
 
 bool Renderer::capture_pending() const { return impl_->cap_pending.load(std::memory_order_relaxed); }
-void Renderer::set_capture_done_hook(std::function<void(bool, const std::string&)> hook) { impl_->cap_done = std::move(hook); }
+void Renderer::set_capture_done_hook(std::function<void(bool, const std::string&)> hook) {
+    std::lock_guard<std::mutex> lk(impl_->cap_done_mu);
+    impl_->cap_done = std::move(hook);
+}
 
 RendererStats Renderer::stats() const { return impl_->st; }
 void Renderer::wait_idle() { impl_->dev->wait_idle(); }

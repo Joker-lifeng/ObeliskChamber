@@ -348,8 +348,8 @@ Obelisk Chamber answers:
 | `nxp.host` | 1 | Which runtime this is (`obelisk-chamber`), its versions, what it offers, and the language the game runs in (`en-US`, `ja-JP`, ...) |
 | `nxp.notice` | 1 | The same on-screen messages as `notice`, for plugins built on Trinity |
 | `nxp.input` | 1 | Take the player's input for your own screen (`hold` / `release`; the game gets none meanwhile), and read the pad and keyboard |
-| `nxp.capture` | 1 | Save the next frame shown as a PNG; returns an id you can ask the status of. Not offered without a window |
-| `nxp.render` | 1 | Set contrast, saturation, black level and gamma for the whole picture while your mod wants them; clearing gives the player's own settings back |
+| `nxp.capture` | 1 | Save the next frame shown as a PNG; returns an id you can ask the status of. Offered from the first frame on, not in `nxmod_early` |
+| `nxp.render` | 1 | Set contrast, saturation, black level and gamma for the whole picture while your mod wants them; clearing gives the player's own settings back. Exposure, shadows and highlights are refused here |
 | `nxp.graphics` | 1 | Read the output size, SDR or HDR, the upscaler, whether frame generation is on, and recent frame times |
 
 The `nxp.*` tables' layouts are Trinity's (`include/nxp/nxp.h`); details in `runtime/docs/MOD_INTERFACES.md`.

@@ -38,7 +38,9 @@ from EmblemWeave 2edf96c). The shared `nxp.notice` interface (below) offers the 
   instead of queueing again, without extending its time.
 - Limits: 512 bytes and 4 lines per notice (cut at a UTF-8 boundary), 32 waiting in all and 8 per mod; more are dropped.
 - The menu (F1) or the on-screen keyboard pauses expiry, so a notice is not lost behind them. Notices are in screenshots.
-- A mod that declines (`nxmod_early` or `nxmod_init` answers nonzero) loses its queued notices.
+- A mod that declines (`nxmod_early` or `nxmod_init` answers nonzero) loses the notices it queued until then.
+- Without the overlay (a run with no window, or the overlay could not be made) notices are not drawn; they still queue and
+  expire only when drawn, up to the limits above.
 
 ```c
 if (api->version >= 7 && api->size >= offsetof(NxModApi, notice) + sizeof(api->notice))
@@ -101,22 +103,27 @@ differs here is marked.
   `abi_version` 1, and `game_language`: the BCP-47 tag (`en-US`, `ja-JP`, `zh-Hant`, ...) of the language the game runs in
   (`[system] language`), with `NXP_CAP_GAME_LANGUAGE` set. A profile with no language publishes the short table (44 bytes).
 - **`nxp.input`**: `hold(id)` gives one plugin the player's input (the game then gets none, through the same check the F1
-  menu uses, `Overlay::blocks_game`); `release(id)` gives it back. A second plugin is refused while one holds it. Play mode
-  ending releases every hold. `pad(buttons, axes)` reads the first open pad's raw axes and every pad's buttons (SDL order,
+  menu uses, `Overlay::blocks_game`, or the hold alone when there is no overlay); `release(id)` gives it back. A second plugin
+  is refused while one holds it. Play mode ending releases every hold; a mod that declines after holding does not (holds are by
+  plugin id, not by DLL), so release before declining. `pad(buttons, axes)` reads the first open pad's raw axes and every pad's buttons (SDL order,
   before the player's mapping); `key_down(scancode)` reads the keyboard (SDL scancodes). Both work whether or not input is
   held. `mouse_delta` is not offered (NULL), as on EmblemWeave.
 - **`nxp.capture`**: `request_png(path)` asks for the next presented frame as a PNG and answers an id (0 = refused: a path
   that is empty, too long, not `.png`, or has a `..` part); `status(id)` says pending, done or failed. One request is in the
   renderer at a time; more wait their turn. A screenshot already in the renderer (the player's or the game's) makes the
-  request fail rather than overwrite it. Offered only while a renderer exists (not in a headless run). *Here*: the renderer resolves a screenshot it
-  cannot take (allocation failure, a swapchain that cannot be read back) as failed instead of leaving it pending.
+  request fail rather than overwrite it; one asked for later replaces the mod's, which then fails. Offered once the renderer is attached to play mode (so not yet in `nxmod_early`) until play mode ends. *Here*: the
+  renderer resolves a screenshot it cannot take (allocation failure, a swapchain that cannot be read back) as failed instead
+  of leaving it pending, and a screenshot request that replaces one not yet taken (a test script's or the shot mode's) reports
+  the replaced one failed. On an HDR display the PNG is the picture clipped to SDR, and the renderer also writes
+  `<name>.hdrmap.png` and `<name>.pfm` beside it, as for every screenshot there.
 - **`nxp.render`** (*differs*): this runtime has no scene grade, so only `NXP_RENDER_CAP_PICTURE` is offered. An accepted grade's
   contrast, saturation, black level and gamma replace the player's picture controls while it is active (`extras::set_mod_picture`);
-  the colour-blind filter stays the player's; `clear_grade` gives the player's controls back. Exposure, shadows and highlights are
-  checked but have no pass. No new GPU work: it is the picture pass the player's controls already use, and with no mod grade the
+  the colour-blind filter stays the player's; `clear_grade` gives the player's controls back. Exposure, shadows and highlights have
+  no pass here, so a grade that sets any of them away from neutral (0, 1, 1) is refused (`set_grade` answers 0, as the contract
+  asks for a capability not advertised). A grade with neutral picture values does not switch the picture pass on. No new GPU work: it is the picture pass the player's controls already use, and with no mod grade the
   frame is unchanged. `frame_info` answers 0.
 - **`nxp.graphics`** (*differs in detail*): output size and kind (SDR, HDR10, scRGB), paper white and peak nits, the upscaler,
-  frame generation as the backend last reported it (`dlss-g`, `fsr3` or `off`), the present step's adjustment (`picture`,
+  frame generation as the backend last reported it (`dlss-g`, `fsr3`, `on` for another backend, or `off`), the present step's adjustment (`picture`,
   `colour-blind` or `none`), flags (picture on, sharpening with FSR 1/NIS, frame generation, HDR scene, HDR output), and frame
   counts and recent frame times. No GPU handle crosses it.
 

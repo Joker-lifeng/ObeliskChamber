@@ -301,12 +301,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1333) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1349) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
 
-- `extras_state.cpp` (372) Settings and runtime state of the display extras (include/nxrt/extras.h).
+- `extras_state.cpp` (375) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
 - `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
 - `framegen.cpp` (745) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
@@ -437,7 +437,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1610) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1615) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
 - `play_config.cpp` (1160) Play mode: factory settings and the settings file (reader and writer).
@@ -546,7 +546,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `mod_nxp_graphics.cpp` (198) nxp.graphics v1: read-only graphics capability, presentation state and frame timing.
 - `mod_nxp_host.cpp` (103) nxp.host version 1: this runtime's identity as a versioned interface (NxModApi get_interface).
 - `mod_nxp_input.cpp` (160) nxp.input v1: exclusive, idempotent, recoverable ownership of player input.
-- `mod_nxp_render.cpp` (153) nxp.render v1: host-owned frame effects. A plugin sets parameters;
+- `mod_nxp_render.cpp` (162) nxp.render v1: host-owned frame effects. A plugin sets parameters;
 - `mods_dll.cpp` (843) Code mods as DLLs (nxrt/mod_api.h): every *.dll in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
 - `network.cpp` (1312) Offline network services (S3c): nifm, bsd, bsdcfg, ssl, nim:eca, friend, prepo, pctl, bcat, ldn, nsd, sfdnsres, ntc, ngct, ngc, notif.
 - `pl.cpp` (324) nn::pl:u and pl:s (S3c): the six shared system fonts in the 0x1100000-byte shared memory.

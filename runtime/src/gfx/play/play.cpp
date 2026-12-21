@@ -576,6 +576,10 @@ bool jc2_owns_clicks() {
     return device_only && st.engine && ctx_in_play(st.engine->context()) && hid::jc2_mouse_engaged();
 }
 
+// The game gets no player input: the menu or the on-screen keyboard is open (Overlay::blocks_game, which also covers a mod's
+// nxp.input hold), or a mod holds the input with no overlay made (headless, overlay off).
+bool game_input_blocked(const G& st) { return st.overlay ? st.overlay->blocks_game() : ::nxrt::nxmod::nxp::input_captured(); }
+
 void handle_event(const input::Event& e, uint64_t now) {
     G& st = g();
     using input::EventType;
@@ -614,7 +618,7 @@ void handle_event(const input::Event& e, uint64_t now) {
         return;
     }
     if (st.overlay && st.overlay->handle_event(e)) return;
-    const bool menu_blocked = st.overlay && st.overlay->blocks_game();
+    const bool menu_blocked = game_input_blocked(st);
     if ((e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) || e.type == EventType::MouseButtonDown || e.type == EventType::MouseWheel)
         st.last_dev = LastDevice::KeyboardMouse;
     switch (e.type) {
@@ -755,7 +759,7 @@ void poll_pads(uint64_t now) {
                 st.last_dev = LastDevice::Pad;
                 st.last_pad_kind = static_cast<int>(infos[i].kind);
                 mm::pointer().on_other_input();
-                if (!(st.overlay && st.overlay->blocks_game())) hid::jc2_mouse_other_input();   // the last device used wins
+                if (!(game_input_blocked(st))) hid::jc2_mouse_other_input();   // the last device used wins
             }
         }
         if (look_ctx) tmp.right = adjust_look_stick(tmp.right, st.settings.pad);
@@ -792,7 +796,7 @@ void poll_pads(uint64_t now) {
     }
     // The settings menu or the on-screen keyboard is open: the pad does not reach the game (the keyboard and mouse are held back the same way in
     // handle_event).
-    if (st.overlay && st.overlay->blocks_game()) {
+    if (game_input_blocked(st)) {
         static uint64_t s_held_logged = 0;   // test runs check this line: a new press while the menu is open is logged once
         if (const uint64_t fresh = raw_buttons & ~s_held_logged; fresh && tt::enabled())
             NXLOG_I(kTag, "menu open: pad buttons 0x%llx held back from the game (sent 0x%llx)", static_cast<unsigned long long>(raw_buttons),
@@ -947,7 +951,7 @@ int update_hook(::Ctx*, uint64_t, void*) {
         prompts_update(st.settings, pin);
     }
 
-    const bool overlay_visible = st.overlay && st.overlay->blocks_game();
+    const bool overlay_visible = game_input_blocked(st);
     if (overlay_visible && !st.overlay_was_visible) st.engine->release_all(now);
     st.overlay_was_visible = overlay_visible;
 
@@ -1585,6 +1589,7 @@ void stop() {
     }
     st.limiter.set_pre_frame_hook(nullptr, nullptr);
     if (st.renderer) gfx::nxp_capture_unbind_renderer(st.renderer);   // fails queued captures, stops offering nxp.capture
+    ::nxrt::nxmod::nxp::graphics_bind(nullptr);                        // nxp.graphics no longer reads the renderer
     ::nxrt::nxmod::nxp::input_release_all();                           // a mod's input hold does not outlive play mode
     ::nxrt::services::modapi::input_snapshot_clear();
     st.started = false;

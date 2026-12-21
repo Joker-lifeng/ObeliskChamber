@@ -87,6 +87,13 @@ int table_set_grade(const RenderGrade* grade) {
         }
     }
 
+    // Trinity's contract (include/nxp/nxp.h, nxp.render): a capability this host does not advertise makes set_grade answer 0.
+    // Exposure, shadows and highlights are the scene grade, which this runtime does not have, so only their neutral values pass.
+    if (grade->exposure != 0.0f || grade->shadows != 1.0f || grade->highlights != 1.0f) {
+        NXLOG_W(kTag, "nxp.render: set_grade rejected, exposure/shadows/highlights are not served here (picture controls only)");
+        return 0;
+    }
+
     std::lock_guard<std::mutex> lk(g_mu);
     g_grade = neutral();
     g_grade.exposure = grade->exposure;
@@ -97,7 +104,9 @@ int table_set_grade(const RenderGrade* grade) {
     g_grade.gamma = gamma;
     g_grade.black = black;
     g_grade.enabled = (!full || grade->enabled != 0) ? 1 : 0;
-    g_active = g_grade.enabled != 0;
+    // A neutral grade changes nothing, so it does not switch the picture pass on either.
+    const bool neutral_picture = g_grade.contrast == 1.0f && g_grade.saturation == 1.0f && g_grade.black == 0.0f && g_grade.gamma == 1.0f;
+    g_active = g_grade.enabled != 0 && !neutral_picture;
     apply_locked();
     return 1;
 }

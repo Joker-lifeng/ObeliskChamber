@@ -99,7 +99,7 @@ InterfaceRegistry& interfaces() {
                         [](const void* context, void*) { return context; });
         // The shared optional NXP interfaces (nxrt/mod_nxp.h; Trinity's include/nxp/nxp.h), as EmblemWeave serves them (ported from
         // EmblemWeave by XiØN, commit 2edf96c, GPL-3.0-or-later). nxp.host, nxp.input, nxp.render, nxp.notice and nxp.graphics are
-        // always present; nxp.capture answers only while a renderer is bound, so a headless process never offers it. nxp.notice is
+        // always present; nxp.capture answers only while play mode has a renderer bound (not in nxmod_early). nxp.notice is
         // the NXP bridge (its calls are attributed to "nxp"); NxModApi::notice (version 7) keeps the calling mod's name.
         namespace nxp = ::nxrt::nxmod::nxp;
         r->add_resolver(nxp::kHostName, nxp::kVersion, [](const void*, void*) -> const void* { return nxp::host_table(); });
