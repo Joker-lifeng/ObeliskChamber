@@ -188,6 +188,7 @@ uint64_t vfn(uint64_t obj, uint64_t slot) {
 
 bool guest_ptr(uint64_t v);   // below
 bool hud_zoomed(uint64_t pane);   // a pane under a layout zoomed as one piece (the HUD section)
+bool root_is_backdrop_layout(uint64_t root);   // the root pane of a layout whose 1920x1080 Bg is a backdrop (the HUD section)
 
 // Calls fn(x0..x4) on the guest thread's context and puts every register back: the site's code goes on as if nothing ran.
 void call_keep(::Ctx* c, uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
@@ -237,11 +238,14 @@ bool pane_named(uint64_t pane, const char* name) {
 //   Img00, 1480x1080   the world map's image (RootPane/Right/L_Img/Img00), on the right edge
 //   Bg, 1920x1080      the Stats / roster screen's frame, painted into the texture, directly under the root (RootPane or, while the layout
 //                      is built, __NewRoot__); the header bar Bg under the same root is 1920x200 and stays widened
+//   (not the adventure journal's: Common_GuideTopMenu's Bg under RootPane is a backdrop, a teal field with a large circle, and fills like
+//   any full-screen picture; the layout is known by its root pane, noted at Build)
 bool keep_16_9(uint64_t pane, float w, float h) {
     if (pane_named(pane, "Img00")) return w == 1480.0f && h == 1080.0f;
     if (pane_named(pane, "Bg") && w == 1920.0f && h == 1080.0f) {
         const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
-        return pane_named(parent, "RootPane") || pane_named(parent, "__NewRoot__");
+        if (!pane_named(parent, "RootPane") && !pane_named(parent, "__NewRoot__")) return false;
+        return !root_is_backdrop_layout(parent);
     }
     return false;
 }
@@ -644,8 +648,15 @@ void hook_spot_info_fade(::Ctx* c, uint64_t, void*) {
 // [fefw] ultrawide_hud_layouts replaces the built-in list (comma separated, for tests); [fefw] ultrawide_hud_log = N logs N census lines
 // (each layout built, each root child's name, rect, origin bits and side).
 const char* const kHudLayouts[] = {"Battle_UnitInfoSimple", "Battle_TerrainInfo", "Common_MiniMap",  "Battle_MiniMap_Base",
-                                   "Battle_BlazeGaugeInfo", "Common_MouseGuide",  "Common_Footer",   "Hub_UI",
-                                   "Hub_MiniMap",           "Common_Schedule",    "Common_FirstSpotInfo"};
+                                   "Battle_BlazeGaugeInfo", "Common_MouseGuide",  "Common_Footer",   "Hub_MiniMap",
+                                   "Common_Schedule",       "Common_FirstSpotInfo"};
+// (Hub_UI is not on it: its root holds the access point and name popups over people and objects, placed by the widened world-to-screen;
+// moving them pulled them off their owners.)
+// HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
+// scissor that reaches across the centre, so its pieces must not be judged one by one.
+const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
+// Layouts whose 1920x1080 Bg under the root is a backdrop that fills, not the Stats / roster frame (keep_16_9).
+const char* const kBackdropBgLayouts[] = {"Common_GuideTopMenu"};
 // Layouts zoomed as one piece with `[fefw] ultrawide_images = fill` (their root pane scaled by k about the centre, so a full-screen frame
 // and the pieces placed in it stay together; the frame is not zoomed again by the full-screen picture rule): the Perch quiz (#357).
 const char* const kZoomLayouts[] = {"Hub_PerchQuestion"};
@@ -668,6 +679,7 @@ struct Hud {
     struct Cand {
         uint64_t pane;
         int depth;
+        uint64_t parent = 0;                      // to tell a pane the game destroyed (it leaves its parent's child list)
         int side = 0;                             // -1 left, 1 right, 0 not yet known, 2 stays (opened or centred)
         float game = 0.0f, ours = 0.0f;           // the translate x the game set, and ours
         bool set = false;
@@ -676,6 +688,9 @@ struct Hud {
         uint64_t layout;                          // the ui::Layout
         uint64_t root = 0;
         bool zoom = false;
+        bool whole = false;                       // moved as one piece (kWholeLayouts)
+        float root_game = 0.0f, root_ours = 0.0f; // its root's translate x, the game's and ours
+        bool root_set = false;
         bool census = false;                      // not on a list: logged once, then dropped
         uint32_t frames = 0;
         float game_sx = 0.0f, game_sy = 0.0f, ours_sx = 0.0f, ours_sy = 0.0f;
@@ -690,9 +705,10 @@ struct Hud {
     std::vector<Owned> owned;
     struct Pending {
         uint64_t layout;
-        bool zoom, census;
+        bool zoom, census, whole, backdrop;
     };
     std::vector<Pending> pending;                 // layouts noted at setup, before their Build
+    std::atomic<uint64_t> backdrop_roots[4] = {}; // root panes of kBackdropBgLayouts
 };
 Hud& hd() {
     static Hud h;
@@ -706,6 +722,11 @@ void hud_counts(Hud& H) {                         // under mu
     H.tracked.store(static_cast<int>(H.owned.size()), std::memory_order_relaxed);
 }
 // a pane under a zoomed layout's root (walks up at most 16 parents; only asked for full-screen and edge pictures)
+bool root_is_backdrop_layout(uint64_t root) {
+    for (const auto& r : hd().backdrop_roots)
+        if (r.load(std::memory_order_relaxed) == root) return true;
+    return false;
+}
 bool hud_zoomed(uint64_t pane) {
     Hud& H = hd();
     if (H.zoom <= 0.0f) return false;
@@ -728,15 +749,28 @@ void hook_hud_setup(::Ctx* c, uint64_t, void*) {
     bool zoom = false;
     if (H.zoom > 0.0f)
         for (const char* z : kZoomLayouts) zoom = zoom || std::strcmp(z, buf) == 0;
+    bool whole = false, backdrop = false;
+    for (const char* n : kWholeLayouts) whole = whole || (listed && std::strcmp(n, buf) == 0);
+    for (const char* n : kBackdropBgLayouts) backdrop = backdrop || std::strcmp(n, buf) == 0;
     const bool census = !listed && !zoom && H.log_left.load(std::memory_order_relaxed) > 0;
     if (hud_log())
         NXLOG_I(kTag, "ultrawide_hud: layout '%s' (0x%llx) %s", buf, static_cast<unsigned long long>(layout),
-                listed ? "is HUD" : zoom ? "zoomed as one piece" : "stays");
-    if (!listed && !zoom && !census) return;
+                listed ? (whole ? "is HUD (one piece)" : "is HUD") : zoom ? "zoomed as one piece" : "stays");
+    if (!listed && !zoom && !census && !backdrop) return;
     std::lock_guard<std::mutex> lk(H.mu);
     for (const auto& p : H.pending)
         if (p.layout == layout) return;
-    H.pending.push_back(Hud::Pending{layout, zoom, census});
+    H.pending.push_back(Hud::Pending{layout, zoom, census, whole, backdrop});
+}
+
+// The pane is still in the parent's child list (a moved pane the game destroyed, its memory perhaps reused, is not written to).
+bool hud_still_child(uint64_t parent, uint64_t pane) {
+    if (!guest_ptr(parent) || rdv<uint64_t>(pane + kPaneParent) != parent) return false;
+    const uint64_t head = parent + kPaneChildHead;
+    uint64_t node = rdv<uint64_t>(head + 8);
+    for (int n = 0; node && node != head && n < 256; ++n, node = rdv<uint64_t>(node + 8))
+        if (node - 8 == pane) return true;
+    return false;
 }
 
 void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
@@ -748,7 +782,11 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
         if (!guest_ptr(pane) || !mem::is_mapped(pane, 0xd0)) return;
         bool known = false;
         for (const auto& c : o.cands) known = known || c.pane == pane;
-        if (!known) o.cands.push_back(Hud::Cand{pane, depth});
+        if (!known) {
+            Hud::Cand c{pane, depth};
+            c.parent = parent;
+            o.cands.push_back(c);
+        }
     }
 }
 
@@ -763,7 +801,15 @@ void hook_hud_built(::Ctx* c, uint64_t, void*) {
     H.pending.erase(it);
     const uint64_t root = rdv<uint64_t>(layout + kLayoutRoot);
     if (!guest_ptr(root)) return;
-    Hud::Owned own{layout, root, p.zoom, p.census};
+    if (p.backdrop) {
+        for (auto& r : H.backdrop_roots) {
+            uint64_t z = 0;
+            if (r.compare_exchange_strong(z, root)) break;
+        }
+        if (!p.zoom && !p.census) return;         // only noted for keep_16_9; forgotten at its destructor
+    }
+    Hud::Owned own{layout, root, p.zoom, p.whole};
+    own.census = p.census;
     if (!p.zoom) hud_add_children(own, root, 0);
     if (p.zoom)
         for (auto& r : H.zoom_roots) {
@@ -778,6 +824,12 @@ void hook_hud_layout_dtor(::Ctx* c, uint64_t, void*) {
     Hud& H = hd();
     const uint64_t layout = c->x[0];
     std::lock_guard<std::mutex> lk(H.mu);
+    if (guest_ptr(layout))
+        if (const uint64_t root = rdv<uint64_t>(layout + kLayoutRoot))
+            for (auto& r : H.backdrop_roots) {
+                uint64_t z = root;
+                r.compare_exchange_strong(z, 0);
+            }
     H.pending.erase(std::remove_if(H.pending.begin(), H.pending.end(), [&](const Hud::Pending& p) { return p.layout == layout; }), H.pending.end());
     for (const auto& o : H.owned)
         if (o.layout == layout && o.zoom)
@@ -823,29 +875,33 @@ void pane_name(uint64_t pane, char (&nm)[25]) {
 // Sides are decided where the pieces really are on screen, not from the authored tree: the game and its animations place many of them
 // at run time (the hub minimap's root children are all at x 0 after Build). Every 15 frames each root child not yet decided gets the box
 // its visible subtree was drawn in: wholly left of the centre and reaching past -480 is left, the mirror right; a box across the centre
-// opens the pane (its children decide, three levels); nothing drawn waits. Children added to the root later join.
+// opens the pane (its children decide, three levels); anything else stays; nothing drawn waits. Children added to the root later join;
+// a moved pane that leaves its parent (destroyed) is dropped.
 void hud_classify(Hud& H, Hud::Owned& o) {
     hud_add_children(o, o.root, 0);
     const size_t count = o.cands.size();
     for (size_t i = 0; i < count; ++i) {
-        Hud::Cand& c = o.cands[i];
-        if (c.side != 0) continue;
+        if (o.cands[i].side != 0) continue;
+        const Hud::Cand c0 = o.cands[i];          // a copy: hud_add_children may grow the vector
         Box b;
         int budget = 512;
-        hud_box(c.pane, 0, b, budget);
+        hud_box(c0.pane, 0, b, budget);
         if (!b.n) continue;
-        const float shift = c.set ? c.ours - c.game : 0.0f;
+        const float shift = (c0.set ? c0.ours - c0.game : 0.0f) + (o.root_set ? o.root_ours - o.root_game : 0.0f);
         b.l -= shift;
         b.r -= shift;
-        if (b.r <= 10.0f && b.l < -480.0f) c.side = -1;
-        else if (b.l >= -10.0f && b.r > 480.0f) c.side = 1;
-        else c.side = 2;
-        if (c.side == 2 && c.depth < 3) hud_add_children(o, c.pane, c.depth + 1);
+        int side = 2;
+        if (b.r <= 10.0f && b.l < -480.0f) side = -1;
+        else if (b.l >= -10.0f && b.r > 480.0f) side = 1;
+        const bool opened = side == 2 && b.l < 0.0f && b.r > 0.0f && c0.depth < 3;   // across the centre: its children decide
+        o.cands[i].side = side;
+        if (opened) hud_add_children(o, c0.pane, c0.depth + 1);
+        const Hud::Cand& c = o.cands[i];
         if (hud_log()) {
             char nm[25];
             pane_name(c.pane, nm);
             NXLOG_I(kTag, "ultrawide_hud: %*s'%s' drawn x %.0f..%.0f (%d panes): %s", c.depth * 2, "", nm, b.l, b.r, b.n,
-                    c.side < 0 ? "to the left edge" : c.side == 1 ? "to the right edge" : c.depth < 3 ? "opened" : "stays");
+                    c.side < 0 ? "to the left edge" : c.side == 1 ? "to the right edge" : opened ? "opened" : "stays");
         }
         if ((c.side == -1 || c.side == 1) && first(kCHud))
             NXLOG_I(kTag, "ultrawide_hud: HUD pieces moved %.0f layout units out to the edges", H.d);
@@ -924,13 +980,32 @@ void hook_hud_calc(::Ctx* c, uint64_t, void*) {
             hud_apply_zoom(H, o);
             return;
         }
-        if (o.frames % 15 == 1) {
+        if (o.frames % 15 == 2) {                 // from the second frame: the first Calculate after Build has no matrices yet
             const bool was = o.sided();
             hud_classify(H, o);
             if (o.sided() != was) hud_counts(H);
         }
+        if (o.whole) {
+            int side = 0;
+            for (const auto& m : o.cands)
+                if (m.side == -1 || m.side == 1) side = side ? side : m.side;
+            if (!side) return;
+            const float cur = rdv<float>(o.root + kPaneTranslate);
+            if (!(o.root_set && cur == o.root_ours)) o.root_game = cur;
+            o.root_ours = o.root_game + static_cast<float>(side) * H.d;
+            o.root_set = true;
+            if (cur != o.root_ours) {
+                wrv<float>(o.root + kPaneTranslate, o.root_ours);
+                wrv<uint8_t>(o.root + kPaneFlags, rdv<uint8_t>(o.root + kPaneFlags) | 0x10);
+            }
+            return;
+        }
         for (auto& m : o.cands) {
             if (m.side != -1 && m.side != 1) continue;
+            if (!hud_still_child(m.parent, m.pane)) {   // the game destroyed it: never write into it again
+                m.side = 3;
+                continue;
+            }
             const float cur = rdv<float>(m.pane + kPaneTranslate);
             if (!(m.set && cur == m.ours)) m.game = cur;
             m.ours = m.game + static_cast<float>(m.side) * H.d;
@@ -1525,7 +1600,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
             }
         }
         if (zoom) H.zoom = w.k;
-        if (hud || zoom) {
+        if (layouts && (hud || zoom || on("backdrop"))) {   // also for kBackdropBgLayouts (keep_16_9), whatever the HUD and zoom options
             add(gw.kHudSetup, &hook_hud_setup);
             add(gw.kHudBuilt, &hook_hud_built);
             add(gw.kHudCalc, &hook_hud_calc);
