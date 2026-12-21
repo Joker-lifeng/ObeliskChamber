@@ -1319,7 +1319,7 @@ void hook_slice_draw(::Ctx* c, uint64_t, void*) {
 // The world map's art (Img00, 1480x1080 on the right edge, kept at 16:9 by keep_16_9) ended in a hard line against the side band. Its
 // last kFadeWidth layout units at the side facing a band are drawn as a strip of their own whose outer vertex colours have alpha 0, so the
 // art fades out there; the rest of the picture is drawn as before (the game's block, its x row and UVs cut short). Same ring and DrawSelf
-// mechanism as the Perch slices; the vertex colours are the block's four vec4 at +0x1d0 (top-left, top-right, bottom-left, bottom-right).
+// mechanism as the Perch slices; the vertex colours are the block's four vec4 at +0x1d0 (top-left, top-right, bottom-left, bottom-right; 0..255 floats, logged).
 // This port's own.
 constexpr float kFadeWidth = 120.0f;              // layout units, inside the 16:9 edge
 struct Fade {
@@ -1382,12 +1382,14 @@ void fade_calc_end(uint64_t pane, uint64_t info) {
                       "%.3f,%.3f,%.3f,%.3f | %.3f,%.3f,%.3f,%.3f", xl, xr, m00, col[0], col[1], col[2], col[3], col[4], col[5], col[6], col[7],
                 col[8], col[9], col[10], col[11], col[12], col[13], col[14], col[15]);
     }
-    // only at rest against an edge, and only with the colours as expected: four equal colours in 0..1 with a visible alpha
+    // only at rest against an edge, and only with the colours as expected: four equal colours (0..255, as the block holds them; 0..1 also
+    // taken) with a visible alpha
     const bool right = std::fabs(xr - 960.0f) <= 4.0f, left = std::fabs(xl + 960.0f) <= 4.0f;
     if (!(m00 > 0.0f) || m01 != 0.0f || !(pw > 0.0f) || right == left || m00 * pw <= 2.0f * kFadeWidth) return;
     for (int i = 0; i < 16; ++i)
-        if (!(col[i] >= 0.0f && col[i] <= 1.0f) || col[i] != col[i % 4]) return;
-    if (col[3] < 0.5f) return;
+        if (!(col[i] >= 0.0f && col[i] <= 255.0f) || col[i] != col[i % 4]) return;
+    const float scale = col[0] > 1.0f || col[1] > 1.0f || col[2] > 1.0f || col[3] > 1.0f ? 255.0f : 1.0f;
+    if (col[3] < 0.5f * scale) return;
     uint32_t off;
     if (!slice_take(res, size, &off)) return;
     const float f = kFadeWidth / (m00 * pw);      // of the texture's width
