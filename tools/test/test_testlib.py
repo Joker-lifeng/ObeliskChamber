@@ -464,6 +464,20 @@ class Combine(unittest.TestCase):
         self.assertEqual(testrun.combine_batches([self.b('too few runs'), self.b('gain')])[0], 'too few runs')
         self.assertEqual(testrun.combine_batches([self.b('no runs'), self.b('gain')])[0], 'invalid batch')
 
+    def test_unchecked_pictures_and_identity(self):
+        import testrun
+        a = self.b('gain')
+        a[0]['head']['pictures'] = 'NOT CHECKED: no screenshots from either side'
+        self.assertEqual(testrun.combine_batches([a, self.b('gain', 'desktop')])[0], 'pictures not checked')
+        c, d = self.b('gain'), self.b('gain')
+        c[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '2'}
+        d[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '3'}
+        self.assertEqual(testrun.combine_batches([c, d])[0], 'unlike batches')
+
+    def test_verdict_names_unchecked_pictures(self):
+        word, reasons = abstats.verdict([], None, 'neither side has screenshots')
+        self.assertTrue(any('PICTURES NOT CHECKED' in r for r in reasons))
+
     def test_sandbox_controls_copy(self):
         import tempfile
         from testlib import sandbox
