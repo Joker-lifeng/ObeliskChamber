@@ -344,7 +344,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
                         IrOperand r = ctx.FPAdd(a, b);
-                        if (Directed(i)) r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, AddError(ctx, a, b, r)), a, b);
+                        if (Directed(i))
+                        {
+                            IrOperand err = AddError(ctx, a, b, r);
+                            r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, err), err, a, b);
+                        }
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
                     }
@@ -376,7 +380,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]), c = FSrc(ctx, o[3]);
                         IrOperand r = ctx.FPFusedMultiplyAdd(a, b, c);
-                        if (Directed(i)) r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, FmaError(ctx, a, b, c, r)), ctx.FPMultiply(a, b), c);
+                        if (Directed(i))
+                        {
+                            IrOperand err = FmaError(ctx, a, b, c, r);
+                            r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, err), err, ctx.FPMultiply(a, b), c);
+                        }
                         if (Fmz(ctx, i)) r = ctx.ConditionalSelect(FmzZero(ctx, a, b), ctx.FPAdd(c, ConstF(0f)), r); // +0 product + c: -0 + +0 = +0
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
@@ -1045,11 +1053,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // IEEE 754 6.3: an exact zero sum of addends of opposite sign (or of -0 and +0) is -0 under round toward -inf, +0 otherwise; the
-        // nearest sum r is +0 there. x and y are the addends (FFMA: the product a * b and c); r = 0 with both +0 stays +0.
-        static IrOperand ZeroSignRm(EmitterContext ctx, SassInst i, IrOperand r, IrOperand x, IrOperand y)
+        // nearest sum r is +0 there. x and y are the addends (FFMA: the product a * b and c); r = 0 with both +0 stays +0. Only an
+        // exact zero (err = 0): a tiny result that rounded to zero keeps the sign of its exact value. With .SAT the console's result is
+        // +0 anyway (and SPIR-V's clamp of -0 may give either zero), so nothing changes there.
+        static IrOperand ZeroSignRm(EmitterContext ctx, SassInst i, IrOperand r, IrOperand err, IrOperand x, IrOperand y)
         {
-            if (!Has(i, "RM")) return r;
-            IrOperand zero = ctx.FPCompareEqual(r, ConstF(0));
+            if (!Has(i, "RM") || Has(i, "SAT")) return r;
+            IrOperand zero = ctx.BitwiseAnd(ctx.FPCompareEqual(r, ConstF(0)), ctx.FPCompareEqual(err, ConstF(0)));
             IrOperand bothPlus = ctx.BitwiseAnd(ctx.ICompareEqual(x, Const(0)), ctx.ICompareEqual(y, Const(0)));   // bits: +0
             return ctx.ConditionalSelect(ctx.BitwiseAnd(zero, ctx.Add(Instruction.LogicalNot, Local(), bothPlus)), Const(unchecked((int)0x80000000)), r);
         }

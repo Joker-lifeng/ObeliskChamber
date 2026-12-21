@@ -712,9 +712,10 @@ fn edited_modules(p: &Paths) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Removes the modules the lighting tool wrote last time (edit.json's "shaders"), and edit.json. Other modules in the folder (a
-/// developer's own edited shaders) stay. Returns how many modules were removed.
-fn remove_tool_edits(p: &Paths) -> usize {
+/// Removes the modules the lighting tool wrote last time (edit.json's "shaders"), and edit.json unless keep_report (the tool may have
+/// just written why it left the shader alone). Other modules in the folder (a developer's own edited shaders) stay. Returns how many
+/// modules were removed.
+fn remove_tool_edits(p: &Paths, keep_report: bool) -> usize {
     let report: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(p.edited().join("edit.json")).unwrap_or_default()).unwrap_or_default();
     let mut n = 0;
@@ -725,7 +726,9 @@ fn remove_tool_edits(p: &Paths) -> usize {
             }
         }
     }
-    let _ = fs::remove_file(p.edited().join("edit.json"));
+    if !keep_report {
+        let _ = fs::remove_file(p.edited().join("edit.json"));
+    }
     n
 }
 
@@ -748,7 +751,7 @@ fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
     if !p.lighting_tool().is_file() {
         // The tool removes its own earlier edits when it runs; without it, remove them here, or the runtime keeps taking an edit
         // made from an older translation (it matches edited modules by file name only).
-        let removed = remove_tool_edits(p);
+        let removed = remove_tool_edits(p, false);
         r.log(vec![format!(
             "Lighting shader edit: {} is missing, so no edit was made{}. The game uses the translated shader.",
             crate::dump::fwd(&p.lighting_tool()),
@@ -762,7 +765,7 @@ fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
             Ok(false) => return Ok(false),
             Err(e) => {
                 // Python missing or the tool stopped before it removed its earlier edit: remove it here (edit.json lists it)
-                remove_tool_edits(p);
+                remove_tool_edits(p, true);
                 r.log(vec![format!("Lighting shader edit: the tool did not finish ({}). The game uses the translated shader.", e.lines().next().unwrap_or(""))])
             }
         }
@@ -1495,11 +1498,14 @@ mod tests {
         fs::write(p.edited().join("0123456789abcdef.spv"), b"old").unwrap();
         fs::write(p.edited().join("fedcba9876543210.spv"), b"own").unwrap();
         fs::write(p.edited().join("edit.json"), r#"{"tool_version": 4, "shaders": {"0123456789abcdef": {}, "../x": {}}, "left_alone": {}}"#).unwrap();
-        assert_eq!(remove_tool_edits(&p), 1);
+        assert_eq!(remove_tool_edits(&p, true), 1);
+        assert!(p.edited().join("edit.json").exists()); // kept: it may say why the tool stopped
+        fs::write(p.edited().join("0123456789abcdef.spv"), b"old").unwrap();
+        assert_eq!(remove_tool_edits(&p, false), 1);
         assert!(!p.edited().join("0123456789abcdef.spv").exists());
         assert!(p.edited().join("fedcba9876543210.spv").exists());
         assert!(!p.edited().join("edit.json").exists());
-        assert_eq!(remove_tool_edits(&p), 0); // no report: nothing to remove
+        assert_eq!(remove_tool_edits(&p, false), 0); // no report: nothing to remove
         let _ = fs::remove_dir_all(&root);
     }
 
