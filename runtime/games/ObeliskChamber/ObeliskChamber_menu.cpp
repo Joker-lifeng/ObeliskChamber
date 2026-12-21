@@ -977,6 +977,8 @@ void hdr_group(UiHost& host, Menu& m) {
             if (h.ui_nits > 0 && h.ui_nits < 40) h.ui_nits = 40;
             apply(host, m);
         }
+        row(m, "Wider colour", When::Live, "0 keeps the game's colours; up to 1 lets strongly saturated colours reach past them on a wide-colour HDR display. Greys and skin stay. HDR from the SDR picture only (not Native).");
+        if (slider(m, "##ge", &h.gamut_expand, 0.0, 1.0, 0.05, "%.2f")) apply(host, m);
         end_rows();
     }
     const extras::HdrState hs = extras::hdr_state();
@@ -1006,7 +1008,7 @@ void picture_group(UiHost& host, Menu& m) {
         int preset = c.controls_neutral() ? 0 : -1;
         extras::PictureSettings vivid;
         extras::picture_preset("vivid", &vivid);
-        if (c.contrast == vivid.contrast && c.saturation == vivid.saturation && c.black == vivid.black && c.gamma == vivid.gamma) preset = 1;
+        if (c.contrast == vivid.contrast && c.saturation == vivid.saturation && c.black == vivid.black && c.gamma == vivid.gamma && c.tone_neutral()) preset = 1;
         constexpr const char* kPresets[] = {"Neutral", "Vivid"};
         if (combo(m, "##pp", &preset, kPresets, 2, "Custom")) {
             extras::picture_preset(preset == 0 ? "neutral" : "vivid", &c);
@@ -1017,13 +1019,22 @@ void picture_group(UiHost& host, Menu& m) {
         const S rows[] = {{"Contrast", "##ct", &c.contrast, 0.5, 1.5, 0.05, "%.2f", "Spreads the tones from mid grey; 1 is the game's own."},
                           {"Saturation", "##sa", &c.saturation, 0.0, 2.0, 0.05, "%.2f", "Colour intensity; 0 is grey, 1 the game's own."},
                           {"Black level", "##bl", &c.black, -0.5, 0.25, 0.01, "%.2f", "Below 0 pulls dark tones to black, above 0 lifts them."},
-                          {"Gamma", "##gm", &c.gamma, 0.5, 2.0, 0.05, "%.2f", "Mid-tone brightness: above 1 brightens."}};
+                          {"Gamma", "##gm", &c.gamma, 0.5, 2.0, 0.05, "%.2f", "Mid-tone brightness: above 1 brightens."},
+                          {"Exposure", "##ex", &c.exposure, -2.0, 2.0, 0.1, "%.1f stops", "Brightness of the whole picture in camera stops; bright parts roll off instead of clipping. 0 is the game's own."},
+                          {"Shadows", "##sh", &c.shadows, -1.0, 1.0, 0.05, "%.2f", "Above 0 brightens dark tones, below 0 deepens them; black, mid-tones and highlights stay."},
+                          {"Highlights", "##hi", &c.highlights, -1.0, 1.0, 0.05, "%.2f", "Above 0 brightens bright tones, below 0 tames them; shadows and mid-tones stay."},
+                          {"Highlight colour", "##hs", &c.highlight_saturation, 0.0, 2.0, 0.05, "%.2f", "Below 1 bright tones fade toward white, above 1 they keep more colour."}};
         for (const S& s : rows) {
             row(m, s.label, When::Live, s.help);
             bool d = false;
             const bool commit = slider(m, s.id, s.v, s.lo, s.hi, s.step, s.fmt, &d);
             if (d || commit) extras::set_picture_live(c);   // shows while dragged
             if (commit) apply(host, m);
+        }
+        row(m, "Dither", When::Live, "Fine grain of one code value against banding in smooth gradients such as skies and fog. Only where the colours were worked on (HDR, or any setting above).");
+        if (check(m, "##di", &c.dither)) {
+            extras::set_picture_live(c);
+            apply(host, m);
         }
         end_rows();
     }

@@ -1309,6 +1309,7 @@ extras::Settings merge_env(const extras::Settings& from_file) {
     if (config_has("hdr", "gt_tonemap")) r.hdr.gt_tonemap = env.hdr.gt_tonemap;
     if (config_has("hdr", "sdr_gamma")) r.hdr.sdr_gamma = env.hdr.sdr_gamma;
     if (config_has("hdr", "ui_nits")) r.hdr.ui_nits = env.hdr.ui_nits;
+    if (config_has("hdr", "gamut_expand")) r.hdr.gamut_expand = env.hdr.gamut_expand;
     if (config_has("upscale", "mode")) r.upscale.mode = env.upscale.mode;
     if (config_has("upscale", "sharpness")) r.upscale.sharpness = env.upscale.sharpness;
     if (config_has("upscale", "dlss_preset")) r.upscale.dlss_preset = env.upscale.dlss_preset;
@@ -1320,14 +1321,17 @@ extras::Settings merge_env(const extras::Settings& from_file) {
     if (config_has("upscale", "frame_generation")) r.upscale.frame_generation = env.upscale.frame_generation;
     if (config_has("latency", "mode")) r.latency.mode = env.latency.mode;
     if (config_has("latency", "log_timings")) r.latency.log_timings = env.latency.log_timings;
-    // [picture]: a preset or any of the four keys in mpr.ini / the environment replaces the file's picture controls as a whole
+    // [picture]: a preset or any of the colour and tone keys in mpr.ini / the environment replaces the file's picture controls as a whole
     if (config_has("picture", "preset") || config_has("picture", "contrast") || config_has("picture", "saturation") || config_has("picture", "black") ||
-        config_has("picture", "gamma")) {
-        const int cb = r.picture.colour_blind;   // the colour-blind filter is its own choice, kept unless its own keys are set
+        config_has("picture", "gamma") || config_has("picture", "exposure") || config_has("picture", "shadows") || config_has("picture", "highlights") ||
+        config_has("picture", "highlight_saturation")) {
+        const int cb = r.picture.colour_blind;   // the colour-blind filter and dither are their own choices, kept unless their own keys are set
         const double cbs = r.picture.colour_blind_strength;
+        const bool dither = r.picture.dither;
         r.picture = env.picture;
-        r.picture.colour_blind = cb, r.picture.colour_blind_strength = cbs;
+        r.picture.colour_blind = cb, r.picture.colour_blind_strength = cbs, r.picture.dither = dither;
     }
+    if (config_has("picture", "dither")) r.picture.dither = env.picture.dither;
     if (config_has("picture", "colour_blind")) r.picture.colour_blind = env.picture.colour_blind;
     if (config_has("picture", "colour_blind_strength")) r.picture.colour_blind_strength = env.picture.colour_blind_strength;
     return r;
