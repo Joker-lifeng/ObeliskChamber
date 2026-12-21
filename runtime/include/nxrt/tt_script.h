@@ -48,6 +48,8 @@
 //                                     deterministic mode); frames keep being delivered meanwhile
 //   @warp <world> <area>              warp to the area (practice-mod sequence, done by the runner); then waits until that area is current
 //   @shot <name>                      save a screenshot <shot_dir>/<name>.png at this frame (does not block)
+//   @capture <name> [timeout=<n>]    a RenderDoc capture of the next frame(s) to <[gfx] renderdoc_dir>/<name>_frame<N>.rdc ([gfx] renderdoc
+//                                     must be on); blocks until RenderDoc has written it (the script's timeout), and fails the run when it can't
 //   @hash [<label>]                   write a labelled hash line into the trace and the result file (does not block)
 //   @log <text...>                    write the rest of the line to the log
 //   @assert <field> <op> <value>      fail the run now if false. fields: area world frame igt health px py pz vx vy vz speed state tod prog (tod: the in-game time of day, hours; prog: the game's progress counter).
@@ -58,6 +60,10 @@
 //                                     logs and the script goes on
 //   @mashuntil <keys> every <n> until <field> <op> <value> [timeout=<n>]   press the buttons for 4 frames every n frames until the condition
 //                                     (same fields and operators as @assert) holds, e.g. `@mashuntil A every 120 until state >= 0` drives menus
+//   @until <field> <op> <value> [timeout=<n>]   wait (no buttons) until the condition holds; fails at the timeout (frames)
+//                                     Two more fields, for any game, read from the run record (runlog.h, needs [diag] run_events or event_ring):
+//                                     `watch:<name>` (a [diag] watch value) and `events:<kind>` (the events of that kind so far, e.g.
+//                                     `@until events:load >= 2`, `@assert events:log_error == 0`). Neither needs the game state probes.
 //   @watch on [vely|posy|both] | off    hardware write watch (debug registers) on the player's physics velocity.y and/or transform position.y; every write is logged with
 //                                     the writing instruction, the frame and the value (lines `watch:` in the log); off stops it and logs how many hits were seen
 //   @objs <class>...                  list every live object of the named classes with its position (door dock pickup special actor platform trigger player, or a main-module
@@ -123,9 +129,10 @@ enum class StepKind : uint8_t {
     WaitAt,      // x = milliseconds of host time since the script's first frame (or the last @origin)
     WaitLoaded,  // x = quiet ms after the load (default 2000), timeout = host ms (-1 = 180000)
     Origin,      // @at counts from here
+    Capture,     // text = name: a RenderDoc capture ([gfx] renderdoc), blocks until written; timeout
 };
 
-enum class AssertField : uint8_t { Area, World, Frame, Igt, Health, PosX, PosY, PosZ, VelX, VelY, VelZ, Speed, State, Tod, Prog };
+enum class AssertField : uint8_t { Area, World, Frame, Igt, Health, PosX, PosY, PosZ, VelX, VelY, VelZ, Speed, State, Tod, Prog, Watch, Events };
 enum class AssertOp : uint8_t { Eq, Ne, Lt, Le, Gt, Ge };
 
 struct Step {

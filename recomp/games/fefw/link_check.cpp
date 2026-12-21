@@ -30,10 +30,27 @@ void nx_catch_call(Ctx *, void (*)(Ctx *, uint64_t)) { std::abort(); }
 void nx_hle_zstd_multiframe(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_cull_view_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_cull_cylinder_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_screen_area(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_occlusion_box(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_depth_tiles(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_visibility_job(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_cull_range(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_object_pass_a(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_object_pass_b(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_object_pass_c(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_physx_raycast(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_physx_raycast_inflated(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_g3d_bone_axes(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_lod_pick(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_g3d_euler_rows(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_allocate_aligned(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_free(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_reallocate(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 void nx_hle_sa_get_size_of(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_job_group_invoke(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_job_drain(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_job_wait(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
+void nx_hle_atk_sound_update(Ctx *c, void (*orig)(Ctx *)) { orig(c); }
 
 extern const NxModule nxmod_main, nxmod_sdk, nxmod_subsdk0, nxmod_subsdk1, nxmod_subsdk2, nxmod_rtld;
 extern const uint32_t nxmod_main_abi, nxmod_sdk_abi, nxmod_subsdk0_abi, nxmod_subsdk1_abi, nxmod_subsdk2_abi, nxmod_rtld_abi;

@@ -8,7 +8,7 @@
 #   fefw_rt.dll + fefw_rt.lib   pwsh game-build\scripts\build_fefw.ps1 -Target fefw_rt -BuildDir build\rtdll -CMakeArgs "-DFEFW_RT_DLL=ON -DNXRT_DAV1D_ASM=ON"
 #                               (NASM 2.14+ on PATH: the movie decoder's assembly; docs/BUILDING.md)
 #   ObeliskChamber-launcher.exe           built here (npm, Rust) with the build machine's paths remapped, unless -Launcher names one
-#   the shader translator       staged Ryujinx sources (tools\shaders\scripts\setup_ryujinx.ps1); this script runs dotnet publish
+#   the shader translator       tools\shaders\translate (the harness project references it); this script runs dotnet publish
 # Third-party payload, downloaded into the cache folder from the official sites: Zig (checked against ziglang.org's sha256), the Python
 # embeddable package, and the wheels of capstone, lz4, zbic and zstandard (pip, for CPython 3.13 win_amd64).
 param(
@@ -126,7 +126,7 @@ Put (Join-Path $RtDir 'fonts\DejaVuSans.ttf') 'fonts\DejaVuSans.ttf'
 Get-ChildItem $RtDir -Filter 'astcdec-*-shared.dll' -ErrorAction SilentlyContinue | ForEach-Object { Put $_.FullName $_.Name }
 Put $Launcher 'ObeliskChamber-launcher.exe'
 Put (Join-Path $RtDir 'fefw_rt.lib') 'tools\build\sdk\fefw_rt.lib'
-foreach ($f in 'fefw_rt_api.h', 'fefw_stub.cpp', 'fefw_fma.c', 'fefw_hle.cpp') { Put "$root\game-build\fefw\src\$f" "tools\build\sdk\$f" }
+foreach ($f in 'fefw_rt_api.h', 'fefw_stub.cpp', 'fefw_fma.c', 'fefw_hle.cpp', 'fefw_hle_build.h') { Put "$root\game-build\fefw\src\$f" "tools\build\sdk\$f" }
 foreach ($f in 'fefw.rc', 'fefw.manifest', 'fefw.ico') { Put "$root\game-build\fefw\res\$f" "tools\build\sdk\$f" }
 Mirror "$root\game-build\fefw\third_party\zstd" 'tools\build\sdk\zstd'
 foreach ($f in 'fefw_build.py', 'dump_hashes.json') { Put "$root\game-build\release\$f" "tools\build\$f" }
@@ -134,7 +134,8 @@ Put "$root\tools\nso\nso_unpack.py" 'tools\build\nso_unpack.py'
 Put "$root\recomp\LICENSE" 'tools\build\recomp\LICENSE'
 Mirror "$root\recomp\nxrecomp" 'tools\build\recomp\nxrecomp' @('*__pycache__*', '*.pyc')
 Mirror "$root\recomp\include\nxrecomp" 'tools\build\recomp\include\nxrecomp'
-foreach ($f in 'CMakeLists.txt', 'config.py', 'main.sites', 'hot.txt', 'inline.txt') { Put "$root\recomp\games\fefw\$f" "tools\build\recomp\games\fefw\$f" }
+foreach ($f in 'CMakeLists.txt', 'config.py') { Put "$root\recomp\games\fefw\$f" "tools\build\recomp\games\fefw\$f" }
+Mirror "$root\recomp\games\fefw\builds" 'tools\build\recomp\games\fefw\builds'   # each build's main.sites, hot.txt, inline.txt
 Put "$root\tools\shaders\ampere\extract_corpus.py" 'tools\shaders\extract_corpus.py'
 # Set up's lighting shader step (made for every player): the tool, and spirv-cross and glslang from the Vulkan SDK on this PC.
 # The step can't run without the two programs, so a package is not made without them.
@@ -148,6 +149,19 @@ if ($sdkBin -and (Test-Path (Join-Path $sdkBin 'spirv-cross.exe')) -and $glslang
     Put "$root\tools\shaders\licenses\LICENSE.glslang.txt" 'licenses\LICENSE.glslang.txt'
 } else {
     throw "VULKAN_SDK has no Bin\spirv-cross.exe and Bin\glslang.exe: Set up's lighting shader step needs them in the package. Install the Vulkan SDK (or set VULKAN_SDK) and make the package again."
+}
+# The shader checker (target nxrt_shader_verify, built in the runtime DLL's build folder): when a translator update changes the lighting
+# shader, lighting_edit.py redoes only the exact edits and keeps them only if the checker finds every output word the same; without the
+# checker that shader stays plain. Optional: a package without it still works, it just can't keep the edit across translator updates.
+$verifyExe = Get-ChildItem $RtDir -Recurse -Filter 'nxrt_shader_verify.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($verifyExe -and $verifyExe.LastWriteTime -lt (Get-Item (Join-Path $RtDir 'fefw_rt.dll')).LastWriteTime) {
+    Write-Warning "$($verifyExe.FullName) is older than fefw_rt.dll: build target nxrt_shader_verify again so the package's checker matches this runtime."
+}
+if ($verifyExe) {
+    Put $verifyExe.FullName 'tools\shaders\bin\nxrt_shader_verify.exe'
+    Get-ChildItem $verifyExe.DirectoryName -Filter 'astcdec-*-shared.dll' -ErrorAction SilentlyContinue | ForEach-Object { Put $_.FullName "tools\shaders\bin\$($_.Name)" }
+} else {
+    Write-Warning "no nxrt_shader_verify.exe under $RtDir (build target nxrt_shader_verify there): the package's lighting step can't redo the edit after a translator update and will leave that shader plain."
 }
 (Get-Content -Raw "$root\game-build\release\README.txt").Replace('@VERSION@', $Version) | Set-Content -NoNewline (Join-Path $pkg 'README.txt')
 # RecompLauncher reads it from the top of the zip, next to the programs (recomplauncher.json in the checkout; its docs/DEVELOPERS.md)
@@ -186,9 +200,10 @@ Put (Join-Path $tcore 'LICENSE') 'licenses\LICENSE.Trinity.txt'
 $harness = Join-Path $Out 'harness'
 # Always rebuild: reusing Out/harness can silently ship an older translator after
 # the launcher invalidates the player's shader cache for a new translator version.
-Need "$root\tools\shaders\third_party\ryubing" 'staged Ryujinx sources (tools\shaders\scripts\setup_ryujinx.ps1)'
 # MSBuild reads environment variables as properties: a VERSION variable from the calling window (a release bat's "set VERSION=0.3.1t")
 # becomes the projects' $(Version), and a version NuGet cannot parse makes the restore fail with no message (MSB4181, 2026-11-19).
+# Start from an empty folder so files of an older translator (e.g. the former Ryujinx.*.dll) are not mirrored into the package.
+if (Test-Path $harness) { Remove-Item -Recurse -Force $harness }
 foreach ($v in 'VERSION', 'VersionPrefix', 'VersionSuffix', 'PackageVersion') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 dotnet publish "$root\tools\shaders\harness\SpirvHarness.csproj" -c Release -r win-x64 --self-contained true -o $harness `
     -p:DebugType=none -p:DebugSymbols=false -p:Deterministic=true "-p:PathMap=$root=."

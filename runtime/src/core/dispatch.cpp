@@ -327,6 +327,18 @@ void host_callback_restore(uint32_t flags) { t_host_cb_flags = flags; }
 
 // ---- dispatch ---------------------------------------------------------------------------------------------------------
 
+namespace {
+// Per thread: two threads can trap on the same freed object at once, and each report must name its own target.
+thread_local uint64_t t_bad_call_addr = 0;
+thread_local bool t_bad_call = false;
+}
+
+bool last_bad_call(uint64_t* addr) {
+    if (!t_bad_call) return false;
+    *addr = t_bad_call_addr;
+    return true;
+}
+
 void trap(const char* what, uint64_t addr) {
     NXLOG_E("guest", "GUEST TRAP: %s (0x%llx)", what, static_cast<unsigned long long>(addr));
     log_flush();
@@ -410,6 +422,18 @@ void dispatch_call(::Ctx* c, uint64_t addr) {
                     static_cast<unsigned long long>(targs[0]), static_cast<unsigned long long>(targs[1]), static_cast<unsigned long long>(targs[2]),
                     static_cast<unsigned long long>(targs[3]), static_cast<unsigned long long>(lr(c)), static_cast<unsigned long long>(reg(c, 0)));
         t_hle_name = saved;
+        return;
+    }
+    // [mods] interp_fallback: guest code inside a module that Set up did not lift (mod code reached in a way it could not predict)
+    // runs in the guest interpreter instead of stopping the game (core/interp_glue.cpp)
+    // The bad call is recorded first: if the interpreted code fails, the crash report still describes the call that led there.
+    const uint64_t outer_addr = t_bad_call_addr;
+    const bool outer = t_bad_call;            // an interpreter further out on this thread may still fail: keep its record
+    t_bad_call_addr = addr;
+    t_bad_call = true;
+    if (interp_fallback(c, addr)) {
+        t_bad_call_addr = outer_addr;
+        t_bad_call = outer;
         return;
     }
     trap("indirect call to an address that is not a known function", addr);

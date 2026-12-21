@@ -1,0 +1,41 @@
+# Feature (#277): Save to New Slot from the + menu. Expect a new numbered folder in the save folder and the log line
+# "Save: saved to slot ...". The Base Menu's order was checked on the desktop (Dec 9); the list's presses are unconfirmed.
+@timeout 0
+@at 10200
+press A
+@at 19900
+press A
+@at 24400
+press A
+@loaded 2000 draws=100 timeout=240000
+@sleep 5000
+
+press PLUS
+@sleep 2500
+# the Base Menu opens on Inventory; Save is its 5th entry (Inventory, Information, Map, Navigate, Save: desktop shots, Dec 9)
+press DOWN
+@sleep 400
+press DOWN
+@sleep 400
+press DOWN
+@sleep 400
+press DOWN
+@sleep 800
+@shot 01b_on_save
+press A
+@sleep 2500
+@shot 01_save_list
+# New Slot is the first row of the Save tab
+press A
+@sleep 2500
+@shot 02_prompt
+# the game's own save prompt: Yes
+press A
+@sleep 6000
+@shot 03_saved
+press B
+@sleep 1500
+press B
+@sleep 2500
+@shot 04_back
+@pass

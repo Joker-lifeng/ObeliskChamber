@@ -16,7 +16,6 @@
 #   sudo apt install build-essential file curl git rsync unzip python3 nodejs npm dotnet-sdk-10.0 \
 #       libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 #   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-# The Ryujinx sources for the translator are cloned into work/refs/ryubing on first use (or RYUBING_DIR).
 # Output: <out>/ObeliskChamber-<version>-linux-x64.tar.gz (a tarball, so the executable bits survive).
 set -euo pipefail
 
@@ -42,15 +41,13 @@ if grep -qi microsoft /proc/version 2>/dev/null; then
     export PATH
 fi
 
-# keep these with make-release.ps1 (Zig) and launcher/src-tauri/src/setup.rs (Ryujinx revision)
+# keep these with make-release.ps1 (Zig)
 ZIG_VERSION=0.17.0
 ZIG_SHA256=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
 PYTHON_MINOR=3.13
 PYTHON_TAG=20261026   # python-build-standalone release
 PYTHON_BUILD=cpython-3.13.18+$PYTHON_TAG-x86_64-unknown-linux-gnu-install_only.tar.gz
 PYTHON_SHA256=126343c54daff4068efc1ac269518d0cc202d57857794948103dd1454e8881be
-RYUBING_GIT=https://git.ryujinx.app/ryubing/ryujinx.git
-RYUBING_COMMIT=a82350bb774f70fcbd41c9987bf67a3775409963
 
 NAME="ObeliskChamber-$VERSION"
 CACHE="$OUT/cache"
@@ -66,9 +63,12 @@ top=$(find "$STAGE/win" -mindepth 1 -maxdepth 1 -type d | head -1)
 [ -f "$top/fefw_rt.dll" ] && [ -f "$top/tools/build/sdk/fefw_rt.lib" ] || { echo "$WIN_ZIP is not a make-release.ps1 package" >&2; exit 1; }
 mv "$top" "$PKG"
 rm -rf "$STAGE/win" "$PKG/ObeliskChamber-launcher.exe" "$PKG/tools/python" "$PKG/tools/build/zig" "$PKG/tools/spirv_harness"
-# recomplauncher.json describes the Windows package (ObeliskChamber-launcher.exe --prepare); the Linux one is not tried with
-# RecompLauncher yet, so this package goes without it until it is
-rm -f "$PKG/recomplauncher.json"
+# recomplauncher.json from this checkout, at the top (a Windows zip made before may carry an older one): its prepare program lists the
+# AppImage after the .exe, and RecompLauncher runs the first one that exists, unpacking the AppImage into the game's folder and
+# starting its AppRun with APPDIR set and APPIMAGE unset (main.rs exe_dir, setup.rs appimage_fixes). Play is the same program with
+# --play (prepare.rs play), which starts ObeliskChamber.exe through the launcher's runner.
+cp "$ROOT/recomplauncher.json" "$PKG/recomplauncher.json"
+[ "$(grep -o '"ObeliskChamber-launcher.AppImage"' "$PKG/recomplauncher.json" | wc -l)" -ge 2 ] || { echo "recomplauncher.json has no Linux setup and start program" >&2; exit 1; }
 
 echo "--- launcher (AppImage)"
 (
@@ -83,16 +83,6 @@ cp "$(ls -t "$ROOT"/launcher/src-tauri/target/release/bundle/appimage/*.AppImage
 chmod +x "$PKG/ObeliskChamber-launcher.AppImage"
 
 echo "--- shader translator (linux-x64)"
-RYU="${RYUBING_DIR:-$ROOT/work/refs/ryubing}"
-if [ ! -d "$RYU/src" ]; then
-    mkdir -p "$(dirname "$RYU")"
-    git clone -q --filter=blob:none --no-checkout "$RYUBING_GIT" "$RYU"
-    git -C "$RYU" checkout -q "$RYUBING_COMMIT"
-fi
-dst="$ROOT/tools/shaders/third_party/ryubing"   # what tools/shaders/scripts/setup_ryujinx.ps1 stages
-mkdir -p "$dst/src"
-for p in Ryujinx.Common Spv.Generator Ryujinx.Graphics.Shader; do rsync -a --delete --exclude obj --exclude bin "$RYU/src/$p/" "$dst/src/$p/"; done
-for f in Directory.Build.props Directory.Packages.props global.json nuget.config LICENSE.txt; do cp "$RYU/$f" "$dst/$f"; done
 rm -rf "$OUT/harness-linux"   # always rebuilt, as make-release.ps1 does
 dotnet publish "$ROOT/tools/shaders/harness/SpirvHarness.csproj" -c Release -r linux-x64 --self-contained true -o "$OUT/harness-linux" \
     -p:DebugType=none -p:DebugSymbols=false -p:Deterministic=true "-p:PathMap=$ROOT=."

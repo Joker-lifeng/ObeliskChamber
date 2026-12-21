@@ -31,6 +31,7 @@
 #include "nxrt/runtime.h"
 #include "extras/framegen.h"
 #include "present_log.h"
+#include "submit_timeline.h"
 #include "extras/framegen_ffx.h"
 #include "extras/hdr_capture.h"
 #include "extras/hdr_math.h"
@@ -218,6 +219,10 @@ void barrier(VkCommandBuffer cmd, VkImage img, const ImageState& from, const Ima
 }
 
 const ImageState kUndefined = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0};
+// [gfx] validation_fixes: a swapchain image just acquired. Its layout change must wait at the stage the acquire semaphore is waited on
+// (COLOR_ATTACHMENT_OUTPUT, end_frame's submit), or it can run before the presentation engine has finished reading the image
+// (SyncVal SYNC-HAZARD-WRITE-AFTER-READ; the fix the Vulkan synchronization examples give for swapchain acquire).
+const ImageState kAcquired = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0};
 const ImageState kColorAtt = {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT};
 const ImageState kTransferSrc = {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
@@ -346,6 +351,7 @@ struct Renderer::Impl {
     Device* dev = nullptr;
     RendererDesc desc;
     bool headless = false;
+    bool validation_fixes = false;   // [gfx] validation_fixes (read at create)
 
     PresentMode requested = PresentMode::Fifo, active = PresentMode::Fifo;
     std::vector<VkPresentModeKHR> supported_modes;
@@ -380,6 +386,7 @@ struct Renderer::Impl {
         VkSemaphore acquire = VK_NULL_HANDLE;
         VkQueryPool queries = VK_NULL_HANDLE;
         bool ts_pending = false;
+        uint64_t tl_frame = 0;   // [prof] submit_timeline: frame_number + 1 of the stamps it holds (0: not in the window)
     };
     std::vector<Slot> slots;
     uint32_t cur_slot = 0, cur_image = 0;
@@ -581,7 +588,10 @@ struct Renderer::Impl {
     }
 
     bool recreate(uint32_t want_w, uint32_t want_h) {
-        dev->wait_idle();
+        // A device lost here must be reported: a failed rebuild leaves `dirty` set and begin_frame returns before the fence wait, acquire and
+        // submit that report it, so the window stayed black for good with no report (a GPU reset during alt-tab, a resize, or after three
+        // 1 s fence timeouts).
+        if (const VkResult wr = dev->wait_idle(); wr == VK_ERROR_DEVICE_LOST) device_lost("vkDeviceWaitIdle (swapchain rebuild)", wr, st.frames);
         if (headless) {
             destroy_targets();
             extent = {want_w, want_h};
@@ -622,7 +632,10 @@ struct Renderer::Impl {
         VkPhysicalDevice pd = dev->physical();
         VkSurfaceKHR surf = dev->surface();
         VkSurfaceCapabilitiesKHR caps;
-        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, &caps) != VK_SUCCESS) return false;
+        if (const VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, &caps); cr != VK_SUCCESS) {
+            if (cr == VK_ERROR_DEVICE_LOST) device_lost("vkGetPhysicalDeviceSurfaceCapabilitiesKHR (swapchain rebuild)", cr, st.frames);
+            return false;
+        }
         uint32_t n = 0;
         vkGetPhysicalDeviceSurfacePresentModesKHR(pd, surf, &n, nullptr);
         supported_modes.assign(n, VK_PRESENT_MODE_FIFO_KHR);
@@ -720,6 +733,7 @@ struct Renderer::Impl {
         swapchain = VK_NULL_HANDLE;
         if (r != VK_SUCCESS) {
             NXLOG_E(kTag, "vkCreateSwapchainKHR failed (%d)", static_cast<int>(r));
+            if (r == VK_ERROR_DEVICE_LOST) device_lost("vkCreateSwapchainKHR (swapchain rebuild)", r, st.frames);
             return false;
         }
         swapchain = fresh;
@@ -771,6 +785,8 @@ struct Renderer::Impl {
         s.ts_pending = false;
         uint64_t ts[2] = {};
         if (vkGetQueryPoolResults(vk(), s.queries, 0, 2, sizeof ts, ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+        if (s.tl_frame) timeline::present_gpu(s.tl_frame - 1, ts[0], ts[1]);   // [prof] submit_timeline
+        s.tl_frame = 0;
         const uint32_t bits = 64;   // timestampValidBits is queried by the device; assume a full counter and mask below
         (void)bits;
         const double ms = static_cast<double>(ts[1] - ts[0]) * static_cast<double>(dev->timestamp_period_ns()) * 1e-6;
@@ -872,6 +888,8 @@ std::unique_ptr<Renderer> Renderer::create(Device& dev, const RendererDesc& desc
     if (!cfg_pm.empty() && !parse_present_mode(cfg_pm.c_str(), &pm)) NXLOG_W(kTag, "unknown [gfx] present_mode '%s'", cfg_pm.c_str());
     s.requested = pm;
     s.headless = dev.headless();
+    s.validation_fixes = config_get_bool("gfx", "validation_fixes", false);
+    if (s.validation_fixes) NXLOG_I(kTag, "[gfx] validation_fixes on: acquired swapchain images wait at colour output; copies to unresolved addresses are skipped");
     s.headless_w = desc_in.headless_width;
     s.headless_h = desc_in.headless_height;
     s.decide_output();
@@ -987,7 +1005,7 @@ bool Renderer::begin_frame(FrameInfo* out) {
         vkCmdWriteTimestamp2(slot.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, slot.queries, 0);
     }
     Impl::Target& t = s.targets[idx];
-    barrier(slot.cmd, t.image, kUndefined, kColorAtt);
+    barrier(slot.cmd, t.image, s.validation_fixes && !s.headless ? kAcquired : kUndefined, kColorAtt);
 
     s.cur_image = idx;
     s.info = FrameInfo{slot.cmd, t.image, t.view, s.format, s.extent, s.cur_slot, idx, s.frame_number, s.kind != extras::OutputKind::Sdr8};
@@ -1042,6 +1060,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
     if (slot.queries) {
         vkCmdWriteTimestamp2(slot.cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, slot.queries, 1);
         slot.ts_pending = true;
+        slot.tl_frame = timeline::recording() ? s.frame_number + 1 : 0;
     }
     vkEndCommandBuffer(slot.cmd);
 
@@ -1097,8 +1116,10 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         }
     }
     bool present_ok = true;
+    uint64_t tl_qsubmit = 0;   // [prof] submit_timeline
     {
         std::lock_guard<std::mutex> lk(s.dev->queue_mutex());
+        if (timeline::recording()) tl_qsubmit = timeline::cpu_now();
         VkResult r = vkQueueSubmit2(s.dev->queue(), 1, &si, slot.fence);
         if (r != VK_SUCCESS) {
             NXLOG_E(kTag, "vkQueueSubmit2 failed (%d)", static_cast<int>(r));
@@ -1156,6 +1177,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
             }
         }
     }
+    if (tl_qsubmit) timeline::present_end(s.frame_number, tl_qsubmit, timeline::cpu_now());
     if (!present_ok) s.reset_slot_sync(slot);   // outside the queue lock: it waits for the queue to go idle
     if (!s.headless && s.latency) s.latency->present_end();
     s.st.frames++;

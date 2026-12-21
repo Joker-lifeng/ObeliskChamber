@@ -331,6 +331,7 @@ const char* window_mode_name(platform::FullscreenMode m) {
 // follow_device); a device set by the environment (NXRT_AUDIO_DEVICE) stays.
 void apply_audio(const AudioSettings& a) {
     audio::set_master_volume(static_cast<float>(a.volume));
+    audio::set_mono(a.mono);
     const std::string want = a.device.empty() ? std::string("default") : a.device;
     if (std::strcmp(config_source("audio", "device"), "env") != 0 && config_get_str("audio", "device", "default") != want) {
         config_set("audio", "device", want.c_str());
@@ -676,6 +677,7 @@ void handle_event(const input::Event& e, uint64_t now) {
             }
             break;
         case EventType::WindowFocusLost:
+            NXLOG_I(kTag, "window lost the input focus (display %d)", platform::window_display());
             audio::set_muted(st.window && st.settings.audio.mute_unfocused);
             st.engine->release_all(now);
             st.mouse1 = false;
@@ -683,6 +685,7 @@ void handle_event(const input::Event& e, uint64_t now) {
             mm::pointer().on_focus_lost();
             break;
         case EventType::WindowFocusGained:
+            NXLOG_I(kTag, "window has the input focus (display %d)", platform::window_display());
             audio::set_muted(false);
             st.limiter.reset_schedule();
             break;
@@ -1093,6 +1096,20 @@ void keyboard_service() {
     if (t - last_ms < 8 || t_in_update) return;
     last_ms = t;
     G& st = g();
+    // [play] blocked_pump_sent (A/B, off): the messages other threads send to the window (a driver from inside a present on the render
+    // thread: exclusive fullscreen, alt-tab) are handled here while the window's thread is blocked; otherwise that sender waits until this
+    // thread's next update_hook, and if this thread waits on it in turn, both wait for good (a suspected cause of freezes with the render
+    // thread inside the NVIDIA driver). PM_QS_SENDMESSAGE: only sent messages; posted input stays queued for update_hook.
+    static const bool pump_sent = config_get_bool("play", "blocked_pump_sent", false);
+    if (pump_sent && st.window && (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE)) {
+        MSG m;
+        PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);   // delivers the sent messages
+        static std::atomic<uint64_t> handled{0};
+        const uint64_t n = handled.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 3 || (n & (n - 1)) == 0)
+            NXLOG_W(kTag, "a message sent to the window was handled while its thread was blocked (%llu so far; [play] blocked_pump_sent)",
+                    static_cast<unsigned long long>(n));
+    }
     if (!st.started || !st.overlay || !st.overlay->keyboard_open()) return;
     const uint64_t now = now_ns();
     platform::pump_events();          // also headless (scripted runs): SDL's virtual pads update here
@@ -1305,8 +1322,14 @@ extras::Settings merge_env(const extras::Settings& from_file) {
     if (config_has("latency", "log_timings")) r.latency.log_timings = env.latency.log_timings;
     // [picture]: a preset or any of the four keys in mpr.ini / the environment replaces the file's picture controls as a whole
     if (config_has("picture", "preset") || config_has("picture", "contrast") || config_has("picture", "saturation") || config_has("picture", "black") ||
-        config_has("picture", "gamma"))
+        config_has("picture", "gamma")) {
+        const int cb = r.picture.colour_blind;   // the colour-blind filter is its own choice, kept unless its own keys are set
+        const double cbs = r.picture.colour_blind_strength;
         r.picture = env.picture;
+        r.picture.colour_blind = cb, r.picture.colour_blind_strength = cbs;
+    }
+    if (config_has("picture", "colour_blind")) r.picture.colour_blind = env.picture.colour_blind;
+    if (config_has("picture", "colour_blind_strength")) r.picture.colour_blind_strength = env.picture.colour_blind_strength;
     return r;
 }
 
@@ -1357,6 +1380,7 @@ bool load() {
     // Audio: a volume or device set in the ini or the environment wins over the file; the page then shows what is in force.
     if (config_has("audio", "volume")) st.settings.audio.volume = audio::master_volume();
     else audio::set_master_volume(static_cast<float>(st.settings.audio.volume));
+    audio::set_mono(st.settings.audio.mono);
     if (config_has("audio", "device")) st.settings.audio.device = config_get_str("audio", "device", "default");
     else config_set("audio", "device", st.settings.audio.device.c_str());
     // Speakers: the file's choice becomes [audio] channels unless the ini or the environment set it. The audio services read it when the
@@ -1381,6 +1405,7 @@ DisplayConfig display() {
     d.width = st.settings.display.width;
     d.height = st.settings.display.height;
     d.window_mode = st.settings.display.window_mode;
+    d.monitor = st.settings.display.monitor;
     d.vsync = st.settings.display.vsync;
     d.fps_cap = st.settings.display.fps_cap;
     d.keep_aspect = st.settings.display.keep_aspect;

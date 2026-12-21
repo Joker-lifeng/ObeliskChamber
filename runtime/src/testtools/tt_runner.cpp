@@ -16,9 +16,11 @@
 
 #include "nxrt/config.h"
 #include "nxrt/gauge.h"
+#include "nxrt/gpu_capture.h"
 #include "nxrt/diag.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/log.h"
+#include "nxrt/runlog.h"
 #include "tt_internal.h"
 
 namespace nxrt::tt::detail {
@@ -94,6 +96,8 @@ bool Runner::eval_assert(const Step& st, const GameState& s, bool valid, std::st
             case AssertField::State: *v = s.move_state; return valid && s.have_player;
             case AssertField::Tod: *v = s.tod; return valid && s.have_tod;
             case AssertField::Prog: *v = s.prog; return valid && s.have_prog;
+            case AssertField::Watch: return runlog_watch_value(st.name2, v);   // run record values: no game state needed
+            case AssertField::Events: *v = static_cast<double>(runlog_event_count(st.name2)); return runlog_on();
             default: return false;
         }
     };
@@ -504,11 +508,12 @@ void Runner::frame(uint64_t k, const GameState& s, bool valid, ::Ctx* c) {
             }
             case StepKind::PressUntil: {
                 std::string d;
-                if (valid && eval_assert(st, s, valid, &d)) { pressing_ = 0; advance(); continue; }
+                const bool any_game = st.field == AssertField::Frame || st.field == AssertField::Watch || st.field == AssertField::Events;
+                if ((valid || any_game) && eval_assert(st, s, valid, &d)) { pressing_ = 0; advance(); continue; }
                 const int64_t to = timeout_of();
                 if (to > 0 && static_cast<int64_t>(k - start_frame_) >= to) {
                     pressing_ = 0;
-                    fail(st, "timeout after " + std::to_string(to) + " frames waiting for the @mashuntil condition (" + d + ")");
+                    fail(st, "timeout after " + std::to_string(to) + " frames waiting for the condition (" + d + ")");
                     return;
                 }
                 pressing_ = ((k - start_frame_) % static_cast<uint64_t>(st.count)) < 4 ? st.buttons : 0;
@@ -520,6 +525,26 @@ void Runner::frame(uint64_t k, const GameState& s, bool valid, ::Ctx* c) {
                 shot_frame_ = k;
                 advance();
                 continue;
+            }
+            case StepKind::Capture: {   // [gfx] renderdoc: the capture is written at the end of a later present, on the presenting thread
+                if (first) {
+                    capture_before_ = gpu_capture::captures_written();
+                    std::string why;
+                    if (!gpu_capture::trigger(st.text, &why)) { fail(st, "@capture " + st.text + ": " + why); return; }
+                }
+                if (gpu_capture::captures_written() >= capture_before_ + gpu_capture::frames()) {   // every frame of it written
+                    const std::string path = gpu_capture::last_capture_path();
+                    NXLOG_I("tt", "@capture %s written: %s", st.text.c_str(), path.c_str());
+                    if (runlog_on()) runlog_event("capture", "\"name\":" + runlog_str(st.text) + ",\"path\":" + runlog_str(path));
+                    advance();
+                    continue;
+                }
+                const int64_t to = timeout_of();
+                if (to > 0 && static_cast<int64_t>(k - start_frame_) >= to) {
+                    fail(st, "@capture " + st.text + ": RenderDoc wrote no capture within " + std::to_string(to) + " frames");
+                    return;
+                }
+                return;
             }
             case StepKind::Hash: add_checkpoint(st.text.empty() ? "hash" + std::to_string(idx_) : st.text); advance(); continue;
             case StepKind::Log:

@@ -106,6 +106,10 @@ struct Frame {
 // False (nothing done) when the submission cannot be split (batched submits, a pending pool copy, a frame that is not a slot's).
 bool split_submission(Frame& f);
 uint64_t split_count();   // command buffers handed over early so far
+// [nvn] split_submit_ms = auto: split_auto_on() says the mode is chosen (and splits are possible: not under batched submits); split_auto_now()
+// (render thread, at a pass boundary at least 1 ms into a part) is true while recent presents waited on the GPU.
+bool split_auto_on();
+bool split_auto_now();
 
 // [gfx] async_compute: the submission f belongs to reads what the async queue wrote up to timeline value `value` of `sem` (one semaphore);
 // its vkQueueSubmit2 waits for it. The highest value asked for wins.
@@ -282,7 +286,23 @@ VkExtent3D tex_image_extent(Texture* t, uint32_t level = 0);   // the image's ow
 float tex_scale_wanted(Texture* t);
 // Remakes the image at scale `to`, content blitted over (a render target made unscaled, storage use, a pass mixing scales). Going to 1 is
 // for good. No render pass open.
-bool tex_rescale(Texture* t, Frame& f, float to, const char* why);
+bool tex_rescale(Texture* t, Frame& f, float to, const char* why, bool for_good = true);
+// Some texture may have a resolution scale other than 1 ([gfx] render_scale, or [nvn] dynres_host once it scaled): draws fill the
+// support buffer's scales (support_for_draw).
+bool scale_in_use();
+// [nvn] dynres_host (nvn_gpu_texture.cpp): dynamic resolution on the host's images instead of the game's rebuild. The scene's render
+// targets (bound in a frame before its upscaler evaluation, never after it) take the controller's scale; all of them are remade at one
+// frame start. dynres_host_targets: the render targets of a pass about to open (no pass open), before attach_targets scales them;
+// dynres_host_upscale: an upscaler evaluation into `out`; dynres_host_present: a present (the frame window ends there);
+// dynres_host_frame: where a new scale is taken, before the first render pass or submission after a present (no pass open); compute
+// and copies before it see the old size, which their binds read.
+bool dynres_host_on();
+void dynres_host_prepare();
+void dynres_host_targets(Texture* const* ts, uint32_t n);
+void dynres_host_upscale(Texture* out);
+void dynres_host_present();
+void dynres_host_frame(Frame& f);
+bool tex_dyn_scene(Texture* t);   // a [nvn] dynres_host scene target: brought to 1 by a pass, it is not blocked for good
 // [nvn] dynres (nvn_gpu_texture.cpp): a frame-rate controller for a render scale the game module applies.
 void dynres_enable(void (*apply)(float scale));                           // turns it on; apply runs on the render thread
 void dynres_on(bool on);                                                 // from a menu, after dynres_enable: off puts the scale back to 1
@@ -308,8 +328,11 @@ void pool_note_cpu_write(Texture* t);
 void pool_scan_counts(uint64_t* full_scans, uint64_t* looks);
 // nvn_pipeline.cpp: t's image and views were remade (tex_rescale) or released: the pool arrays write the ids it sits at again.
 void pool_texture_remade(Texture* t);
-// Every texture registered at some id of a texture pool the replay uses (render thread).
-void pool_registered_textures(std::unordered_set<const Texture*>& out);
+// Every texture registered at some id of a texture pool the replay uses (render thread). The set holds plain pointers: a game thread re-registering a pool slot can drop the last
+// reference to one of them at any moment (#149: a use-after-free on the render thread at a loading screen). A caller that touches the
+// textures, not only compares pointers, passes keep, which takes a reference to each while the pool lock is held; keep it alive until
+// the textures are no longer used.
+void pool_registered_textures(std::unordered_set<const Texture*>& out, std::vector<Ref<Texture>>* keep = nullptr);
 VkImageLayout tex_layout(Texture* t);
 // The texture has been (or is about to be) written by the GPU: no more uploads from memory until the CPU writes it.
 void tex_mark_gpu_written(Texture* t);
@@ -323,6 +346,7 @@ bool tex_hdr_promoted(Texture* t);   // an 8-bit sRGB render target kept as RGBA
 VkImageAspectFlags tex_aspect(Texture* t);
 VkExtent3D tex_extent(Texture* t, uint32_t level = 0);
 uint32_t tex_levels(Texture* t);
+uint32_t tex_image_levels(Texture* t);   // the Vulkan image's levels (tex_levels less tex_level_drop once made; 0: no image; fefw-recomp #330)
 uint32_t tex_level_drop(Texture* t);   // NVN levels the image leaves out at the top ([gfx] texture_detail; 0 for nearly every texture)
 uint32_t tex_layers(Texture* t);
 bool tex_is_depth(Texture* t);
@@ -336,6 +360,7 @@ bool tex_first_upload_deferrable(Texture* t);
 // memory (written by the CPU, never by the GPU) whose image no command has used yet: no image, or one still in the undefined layout
 // (every use transitions it first). Not a sparse texture of a virtual pool.
 bool tex_early_upload_ok(Texture* t);
+bool tex_demote_for_test(Texture* t, Frame& f);    // shrinks t in place (tex_demote), bypassing residency's choice (tests)
 bool tex_promote_for_test(Texture* t, Frame& f);   // the residency restore's new image (tex_promote), without a demotion before it
 // The image holds a stand-in of the texture's current content and the texture is waiting for its upload (its job's result is there, or the
 // render thread will keep the stand-in): the swap may wait a frame (the pool upload budget). Render thread.
@@ -345,6 +370,11 @@ bool tex_standin_swap_pending(Texture* t);
 bool tex_first_upload_uncompressed_deferrable(Texture* t);
 // Sampled image view for a binding (cached). Null when impossible (the caller binds the dummy view).
 VkImageView tex_sampled_view(Texture* t, const ViewRequest& req);
+// [nvn] tex_set_memo: the texture's image record's view generation (new when the record is made and whenever its views are dropped,
+// never repeated; 0: no usable image): a kept view is still valid while it holds. And the residency marks tex_sampled_view leaves for a
+// use. Render thread.
+uint64_t tex_view_gen(Texture* t);
+void tex_note_sampled(Texture* t);
 // A float-declared sampler over this texture (the view format `requested`, UNDEFINED: the image's own): 0 when a float view gives the
 // shader the texel bits (float formats; 32-bit integer ones through their float alias), else 2 / 3: signed / unsigned integers that only
 // an integer view can read, so the shader needs its sampler retyped (spirv_int_samplers) and the binding an integer view.

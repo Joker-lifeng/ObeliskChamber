@@ -137,10 +137,15 @@ struct DeviceFeatures {
     bool dynamic_rendering_unused_attachments = false;
     bool transform_feedback = false, transform_feedback_queries = false;   // VK_EXT_transform_feedback (the feedback queries: transformFeedbackQueries)
     bool index_type_uint8 = false;        // VK_EXT/KHR_index_type_uint8 (8-bit index buffers, indexTypeUint8)
+    bool pipeline_executable_info = false;    // VK_KHR_pipeline_executable_properties, enabled only for [nvn] pipeline_stats (nvn_pipeline_stats.cpp)
     bool device_fault = false;                // VK_EXT_device_fault: after a device loss the driver can say what faulted (vk_renderer.cpp)
     bool gpu_checkpoints = false;             // VK_NV_device_diagnostic_checkpoints, enabled by [gfx] gpu_checkpoints (nvn_checkpoints.cpp)
     bool buffer_marker_amd = false;           // VK_AMD_buffer_marker, enabled by [gfx] gpu_checkpoints where the NVIDIA extension is missing (#157)
     bool buffer_float32_atomic_add = false;   // VK_EXT_shader_atomic_float: shaderBufferFloat32AtomicAdd (OpAtomicFAddEXT on storage buffers)
+    // AMD only (vk_device.cpp): the features FSR 4's shaders declare are enabled: cooperativeMatrix, shaderFloat8 and
+    // shaderFloat8CooperativeMatrix, and cooperativeMatrixConversions where the driver lists VK_NV_cooperative_matrix2. [upscale]
+    // fsr_version = auto asks for FSR 4 only with this (temporal_ffx.cpp).
+    bool fsr4_shader_features = false;
     bool debug_labels = false;            // VK_EXT_debug_utils is enabled on the instance (command buffer labels)
     bool occlusion_query = false, occlusion_query_precise = false, pipeline_statistics_query = false;
     bool sparse_binding = false, sparse_residency_image2d = false, sparse_residency_image3d = false, sparse_residency_aliased = false;
@@ -184,6 +189,10 @@ void set_device_lost_extra(std::string (*fn)());
 bool video_memory_pressure();       // [gfx] pressure_detail is on and the usage is over 90% of that budget (sampled at most every 250 ms)
 int video_usage_percent();          // this process' use of that budget in percent, on every GPU (sampled at most every 250 ms; -1: not known)
 int video_live_percent();           // the same less the room free inside VMA's blocks (reused by the next allocations): [gfx] residency
+// Unified memory only (an integrated GPU, or one with no device-local heap of its own; [gfx] residency_sysram, auto on there): the host's
+// physical RAM in use in percent, as its textures live there (sampled at most every 250 ms); -1 on other GPUs or when not known
+// (fefw-recomp #128, metrist38).
+int video_sysram_usage_percent();
 
 struct DeviceLimitsExt {
     uint64_t min_imported_host_alignment = 0;   // VK_EXT_external_memory_host (0: not available)
@@ -283,7 +292,7 @@ public:
 
     // Runs fn on a command buffer of a transient pool, submits it and waits for it (uploads, tests).
     bool submit_once(const std::function<void(VkCommandBuffer)>& fn);
-    void wait_idle();
+    VkResult wait_idle();   // vkDeviceWaitIdle's result (VK_ERROR_DEVICE_LOST after a driver reset)
 
     void set_name(VkObjectType type, uint64_t handle, const char* name);     // VK_EXT_debug_utils, no-op without it
 
@@ -432,6 +441,8 @@ private:
 
 // ---- image helpers (PNG through SDL3, no extra dependency) --------------------------------------------------------------
 bool save_png_rgba(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h);
+// Waits (at most 15 s) until every screenshot requested with Renderer::request_screenshot is on disk (they are written on a worker).
+void wait_screenshot_writes();
 bool load_png_rgba(const std::string& path, std::vector<uint8_t>* rgba, uint32_t* w, uint32_t* h);
 struct ImageDiff {
     uint32_t width = 0, height = 0;

@@ -32,6 +32,9 @@ std::vector<ThreadRecord> diag_threads();      // snapshot of the registry (name
 // Like diag_threads, but every host_handle is a private duplicate made under the registry lock, so a thread that unregisters meanwhile cannot
 // close it under the caller. The caller must pass the vector to diag_threads_release when done.
 std::vector<ThreadRecord> diag_threads_dup();
+// True on a thread that is walking another (suspended) thread's stack (diag/stackwalk.cpp): a fault there is the walk's own, caught by
+// it. The runtime's vectored fault handlers pass it on untouched, since the suspended thread may hold the locks they take.
+bool stack_walk_faulting();
 void diag_threads_release(std::vector<ThreadRecord>& recs);   // closes the duplicates and clears the vector
 
 // ---- recent files ------------------------------------------------------------------------------------------------------
@@ -87,6 +90,7 @@ void crash_uninstall();
 //     reading|writing|executing address 0x...        (access violations only)
 //   last guest function entered: f_<hex>             (guest_function_of(rip), else Ctx-based when the ABI has one)
 //   guest registers: x0..x30, sp, pc-ish, tpidr, tpidrro   (from the thread's registered Ctx)
+//   bad call target 0x.., returning to 0x..; x0 and vtable words   (guest traps on an indirect call to no function only)
 //   guest frame chain (x29): lr=<hex> <- <hex> ...
 //   host call stack (innermost first): module+0xOFFSET (symbol+0x..)   up to 32 frames, via RtlVirtualUnwind
 //   guest call stack (innermost first): f_<hex> ...        (lifted functions found on the host stack)
@@ -104,6 +108,18 @@ void crash_set_hint(const char* text);
 void crash_set_memory_hint(const char* text);
 // Number of exceptions the installed handler has turned into reports (tests).
 uint32_t crash_exceptions_reported();
+
+// ---- minidumps ([diag] minidump, src/diag/minidump.cpp) ----------------------------------------------------------------
+// [diag] minidump = small (default off): the crash handler and the freeze watchdog also write a Windows minidump beside their report.
+// Read once; the first call logs the "on" line (crash_install calls it at start).
+bool minidump_enabled();
+// The dump path without ".dmp": report_path without its extension, or, when report_path is empty, the exe path without its extension
+// followed by exe_suffix ("_crash", "_freeze").
+std::string minidump_base(const std::string& report_path, const char* exe_suffix);
+// Writes <base>.dmp (earlier ones move to <base>.1.dmp and <base>.2.dmp) from a helper thread, waiting up to 15 s. exception_pointers
+// (EXCEPTION_POINTERS*) and tid name the faulting thread; null and 0 for a freeze. Logs the outcome under log_tag. Does nothing when the
+// switch is off or another dump is being written. True when a dump was written.
+bool minidump_write(const char* base, void* exception_pointers, unsigned long tid, const char* log_tag);
 
 // ---- sampling profiler (S34) -----------------------------------------------------------------------------------------
 // `[prof] sample_hz` > 0 starts a thread that samples every registered thread's host stack, weighted by the CPU cycles the thread used; the

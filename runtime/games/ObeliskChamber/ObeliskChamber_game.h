@@ -96,6 +96,13 @@ uint64_t filecache_used_bytes();     // 0 before the game's set-up or when the b
 uint64_t filecache_budget_bytes();
 void crowd_remove();
 
+// ObeliskChamber_camera.cpp: [fefw] camera_speed_pad / camera_speed_mouse, the camera's turn speed on top of the game's own (1 = the game's
+// own: nothing hooked). Installed from play_install, removed from play_remove; camera_live reads both keys again and applies them at once.
+void camera_install(uint64_t base);
+void camera_set_speed(double pad, double mouse);
+void camera_live();
+void camera_remove();
+
 // ObeliskChamber_wide.cpp: outputs wider than 16:9 ([fefw] ultrawide; hooks after Kompas9's ultrawide patch). res_install calls wide_install with
 // the output it gives the game; nothing is installed unless that output is wider than 16:9.
 std::string wide_mode();                             // [fefw] ultrawide: "auto" or "off"
@@ -167,11 +174,24 @@ struct OptList {
 };
 bool optmenu_open_list(::Ctx* c, uint64_t item, const OptList& list);
 void optmenu_close_list(::Ctx* c);      // closes the open list as B on a row does
+bool optmenu_prompt_up();               // a prompt a pick opened, or a step after it, is still over the list (any thread)
 void optmenu_release_help();            // a Load from the list goes ahead: give back the details box block our menus hold ([fefw] help_unblock)
 // ObeliskChamber_saveslot.cpp: several copies of the game's save folder ("000", "001", ...) chosen from the game's own Continue, New Game, Delete Save
 // and Save entries ([fefw] save_slots, [fefw] save_slot)
 void saveslot_install(uint64_t base);
 void saveslot_frame();                 // main thread, once per frame
+bool saveslot_dir(std::string* out);   // the host folder (UTF-8) of the slot in use (empty before the game's first save access or without slots); false: busy, try later
+std::string saveslot_route_name(const std::string& code);   // a route code's name in the game's language, read from its RomFS; the code when none
+uint64_t saveslot_writes();            // how many writes the game made to its save so far (any thread)
+bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
+struct SaveHeader {
+    int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;
+};
+bool saveslot_header(const std::string& file, SaveHeader* out);   // a save file's header (path UTF-8), opened so the game's commit can rename
+// ObeliskChamber_achieve.cpp: achievements in RecompLauncher ([fefw] achievements): story events from the save files and the game's variables, the now-playing line
+void achieve_install(uint64_t base);
+void achieve_frame();                  // main thread, once per frame
+void achieve_remove();
 // ObeliskChamber_modmenu.cpp: the title's DLC entry reads "DLC / Mods" and opens a list of the mods folder with an on / off switch per mod
 // ([fefw] mod_menu)
 void modmenu_install(uint64_t base);

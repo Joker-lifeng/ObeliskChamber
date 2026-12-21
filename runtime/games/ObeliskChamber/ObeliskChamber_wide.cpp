@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: outputs wider than 16:9 ([fefw] ultrawide = auto | off). Offsets are in main of update 131072 (build
-// DB93B012...); the sites are in recomp/games/fefw/main.sites.
+// DB93B012...; 1.2.0's in ObeliskChamber_build.h); the sites are in recomp/games/fefw/builds/<build ID>/main.sites.
 //
 // Credit: the camera, UI, scissor, world-marker, 2D-effect and movie sites and what to change there were found by Kompas9, whose
 // MIT-licensed "Ultrawide 3440x1440 v1.1" IPS for this build (github.com/Kompas9/Switch-Game-Patches, games/Fire-Emblem-Fortunes-Weave;
@@ -39,6 +39,7 @@
 // Outputs narrower than 16:9 are not widened: ObeliskChamber_res.cpp fits the output to 16:9 inside them and the window letterboxes it. Wider than
 // 3840 (the game's window textures; 5120x1440) ObeliskChamber_res.cpp keeps the shape at 3840 wide and the window scales it up.
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 
 #include <algorithm>
 #include <atomic>
@@ -66,23 +67,22 @@ namespace {
 constexpr const char* kTag = "fefw";
 
 // ---- sites (module offsets) ---------------------------------------------------------------------------------------------------------
-constexpr uint64_t kCameraUpdate = 0xb51440;      // after the prologue of 0xb51420: x0 = the camera
+const auto& kCameraUpdate = g_build.wide.kCameraUpdate;   // after the prologue of 0xb51420: x0 = the camera
 constexpr uint64_t kCamType = 0xc;                // u32: 0 = the perspective cameras the patch widens
 constexpr uint64_t kCamAspect = 0x70;             // f32 x2: aspect numerator, denominator (16, 9)
-constexpr uint64_t kProjSet = 0x576a10;           // `ret` of 0x5769d0: x0 + 0x10 = the 4x4 just copied (row major)
-constexpr uint64_t kPictureCalc = 0x595784;       // nn::ui2d Picture::Calculate (0x595740) after its LoadMtx: x19 = the pane, x20 = the draw info
-[[maybe_unused]] constexpr uint64_t kWindowCalc = 0x5af0b8;        // nn::ui2d Window::Calculate (0x5af080) after its LoadMtx: x20 = the pane, x19 = the draw info
+const auto& kProjSet = g_build.wide.kProjSet;   // `ret` of 0x5769d0: x0 + 0x10 = the 4x4 just copied (row major)
+const auto& kPictureCalc = g_build.wide.kPictureCalc;   // nn::ui2d Picture::Calculate (0x595740) after its LoadMtx: x19 = the pane, x20 = the draw info
+[[maybe_unused]] const auto& kWindowCalc = g_build.wide.kWindowCalc;   // nn::ui2d Window::Calculate (0x5af080) after its LoadMtx: x20 = the pane, x19 = the draw info
 constexpr uint64_t kDrawModelView = 0x80;         // in the draw info: 3x4, the model-view of the pane being calculated
 constexpr uint64_t kPaneSize = 0x50;              // f32 w, h
 constexpr uint64_t kPaneBase = 0x5b;              // u8: base position, bits 0-1 horizontal (0 centre, 1 left, 2 right)
 constexpr uint64_t kPaneGlbMtx = 0x70;            // 3x4 row major
 constexpr uint64_t kPaneParent = 0x18;            // nn::ui2d::Pane*: the parent (null at the root)
 constexpr uint64_t kPaneName = 0xb0;              // char[24 + 1] (0x56fd88 compares it with "RootPane" while walking up through +0x18)
-constexpr uint64_t kScissor = 0x5976d4;           // in 0x5975a0: s3 viewport x, s2 viewport w, s5 left edge, s7 width; x1 = draw info
-constexpr uint64_t kMarkersS1[] = {0xb81bfc, 0xd939cc, 0xd943c4, 0xd94528, 0xd94670, 0xd947b8, 0xd94900, 0xd94a44,
-                                   0xd94b88, 0xd94ccc, 0x1912700, 0x19131ec};   // `fmadd s1, s1, s2, s2` (s2 = 960)
-constexpr uint64_t kMarkerS2 = 0xa7f148;          // `fmadd s2, s2, s3, s3` (s3 = 960)
-constexpr uint64_t kEdgeMarker = 0x18f38c0;       // `fmul s3, s2, s1` (s2 = 960) in the off-screen indicator 0x18f3760
+const auto& kScissor = g_build.wide.kScissor;   // in 0x5975a0: s3 viewport x, s2 viewport w, s5 left edge, s7 width; x1 = draw info
+const auto& kMarkersS1 = g_build.wide.kMarkersS1;   // `fmadd s1, s1, s2, s2` (s2 = 960)
+const auto& kMarkerS2 = g_build.wide.kMarkerS2;   // `fmadd s2, s2, s3, s3` (s3 = 960)
+const auto& kEdgeMarker = g_build.wide.kEdgeMarker;   // `fmul s3, s2, s1` (s2 = 960) in the off-screen indicator 0x18f3760
 // The world map (#156). The spot drawer 0x156b8c0 draws the place icons and calls the route drawer 0x156d680 (at 0x156cb50). Every
 // position below comes from the world-to-screen helper 0xa7f080, whose x the marker hook (kMarkerS2) has already widened, so each test
 // compares a widened x with bounds made for 16:9; the hooks give the tests the output's width.
@@ -94,33 +94,30 @@ constexpr uint64_t kEdgeMarker = 0x18f38c0;       // `fmul s3, s2, s1` (s2 = 960
 //             0x156f37c ... 0x156f504, 0x156ffbc, 0x1570a98   one per route point (10): the first on screen draws the route
 //                                              (0x1570acc, the line strip); all off: the 12-point fallback below;
 //             0x1383588   in 0x13834b0, called only there (0x156f2c0 ... 0x156f370, 12 points, margin 0): x within -m..1920+m.
-constexpr uint64_t kSpotCull = 0x156bf44;         // `fcmp s1, s0`: s1 / s2 = left / right bound
-constexpr uint64_t kSpotCull2 = 0x156c0fc;        // `fcmp s0, s1`: s0 = x, against -100 then 2020
-constexpr uint64_t kRouteXTests[] = {0x156df34, 0x156e674, 0x156f89c,
-                                     0x156f37c, 0x156f3b4, 0x156f3ec, 0x156f424, 0x156f45c, 0x156f494, 0x156f4cc, 0x156f504,
-                                     0x156ffbc, 0x1570a98,
-                                     0x1383588};   // `fcmp s2, s0`, s0 = x
+const auto& kSpotCull = g_build.wide.kSpotCull;   // `fcmp s1, s0`: s1 / s2 = left / right bound
+const auto& kSpotCull2 = g_build.wide.kSpotCull2;   // `fcmp s0, s1`: s0 = x, against -100 then 2020
+const auto& kRouteXTests = g_build.wide.kRouteXTests;   // `fcmp s2, s0`, s0 = x
 // bounds at sp + 0x12c (x and y low, one slot) and sp + 0x128 (x high), both stored by `str w12, [sp, #0x124]` (y high)
-constexpr uint64_t kRouteBounds = 0x156d7fc;
-constexpr uint64_t kFxOrtho = 0xb768d4;           // in 0xb76680: x22 = the effect's screen size (s32 w, h), the ortho at sp + 0x80
-constexpr uint64_t kFxScissor1 = 0xb76bb0;        // `blr x8`: SetScissor(x0 = command wrapper, 0, 0, w, h) (vtable + 0x58)
-constexpr uint64_t kFxScissor2 = 0xb76cfc;
-constexpr uint64_t kFxEnd = 0xb76d9c;             // the epilogue
-constexpr uint64_t kStatGraph = 0x17d90b0;        // in 0x17d8e80 (the stat radar chart): after the 8 ring vertices are computed; sp + 0x20 = 8 x (x, y), sp + 0x10 = centre x
+const auto& kRouteBounds = g_build.wide.kRouteBounds;
+const auto& kFxOrtho = g_build.wide.kFxOrtho;   // in 0xb76680: x22 = the effect's screen size (s32 w, h), the ortho at sp + 0x80
+const auto& kFxScissor1 = g_build.wide.kFxScissor1;   // `blr x8`: SetScissor(x0 = command wrapper, 0, 0, w, h) (vtable + 0x58)
+const auto& kFxScissor2 = g_build.wide.kFxScissor2;
+const auto& kFxEnd = g_build.wide.kFxEnd;   // the epilogue
+const auto& kStatGraph = g_build.wide.kStatGraph;   // in 0x17d8e80 (the stat radar chart): after the 8 ring vertices are computed; sp + 0x20 = 8 x (x, y), sp + 0x10 = centre x
 // world / quest map: the dots batch (0x16bb860) and the route lines batch (0x16bd660), each between the renderer's batch start (0x19ca6c0)
 // and batch end (0x19ca3e0); the vertex pushes are inlined in between and the only calls are renderer state setters and vector growth
-constexpr uint64_t kDotsStart = 0x16bbe98;        // `ldr x0, [x0]`: [x0] = the 2D renderer, before its batch start
-constexpr uint64_t kDotsEnd = 0x16bcef8;          // the epilogue, after every batch of the function has ended
-constexpr uint64_t kLinesStart = 0x16bd704;       // `str wzr, [x8, x9]`: x0 = the 2D renderer, before its batch start
-constexpr uint64_t kLinesEnd = 0x16bdfbc;         // where every path out of the vertex loop meets, before the tail-called batch end
+const auto& kDotsStart = g_build.wide.kDotsStart;   // `ldr x0, [x0]`: [x0] = the 2D renderer, before its batch start
+const auto& kDotsEnd = g_build.wide.kDotsEnd;   // the epilogue, after every batch of the function has ended
+const auto& kLinesStart = g_build.wide.kLinesStart;   // `str wzr, [x8, x9]`: x0 = the 2D renderer, before its batch start
+const auto& kLinesEnd = g_build.wide.kLinesEnd;   // where every path out of the vertex loop meets, before the tail-called batch end
 // the 2D renderer's primitive buffer: vertices of 40 bytes (x, y f32 at +0, in 1920x1080 layout pixels), a push takes index count + 1
 // and writes the vertex only while count <= 0x3fffe
 constexpr uint64_t kPrimVerts = 0x4ac0;           // vertex array pointer
 constexpr uint64_t kPrimCount = 0x4b00;           // s32: the last index pushed, -1 while the frame's buffer is empty
 constexpr uint32_t kPrimMaxIndex = 0x3ffff;
 constexpr uint64_t kPrimStride = 40;
-constexpr uint64_t kMovieTarget = 0x1904b5c;      // in 0x1904aa0, after the target is set: [x19] = command wrapper, x20 + 0x10 = s32 w, h
-constexpr uint64_t kMovieDraw = 0x1904c20;        // midhook: the draw is tail-called next (vtable + 0x110 with 3, 0)
+const auto& kMovieTarget = g_build.wide.kMovieTarget;   // in 0x1904aa0, after the target is set: [x19] = command wrapper, x20 + 0x10 = s32 w, h
+const auto& kMovieDraw = g_build.wide.kMovieDraw;   // midhook: the draw is tail-called next (vtable + 0x110 with 3, 0)
 
 // the command wrapper's virtual functions (used by 0xb76680 and 0x1904aa0)
 constexpr uint64_t kVfViewport = 0x48;            // (x, y, w, h)
@@ -634,7 +631,8 @@ bool guest_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapp
 //            corners are set per call: widened for a talk wrapper (its build callback at [[wrapper + 8] + 0x78], the copy 0x1032980 makes
 //            of the talk parameters, has the vtable 0x214e580 that the talk code 0x1806bc0 gives it), as the game made them for any other
 //            wrapper (the save-slot captures, 0x113a900). Only the setup call of a talk wrapper makes a new edit.
-//   picture  the Face pane (under N_Face, 580x580) gets size N + 580 and its left edge N further left once its texture map 0 holds a capture
+//   picture  the Face pane (under N_Face, 580x580; and the text log's 340x340 faces: any square picture showing a capture wider than
+//            high, with a mask on map 1 and map 0 shown whole) gets size N + 580 and its left edge N further left once its texture map 0 holds a capture
 //            texture (TextureInfo vtable 0x203f6b0) that much wider than high, so it never stretches an unwidened capture. All its maps
 //            share one 0..1 texcoord quad, so the other maps (1: the face mask, 2: a pattern tiled 3x) get their texture SRT changed to
 //            keep their size and place on the old 580 square: scale.x * s and translate.x + scale.x * (1 - s) / 2 with s = (580 + N) / 580
@@ -642,13 +640,20 @@ bool guest_ptr(uint64_t v) { return v >= 0x10000 && (v & 7) == 0 && mem::is_mapp
 //            its left column. The SRTs are kept as the game's values plus ours: when the game writes its own (an animation) they are
 //            taken again, never compounded. The left edge is moved in the model-view the picture draws with, every frame.
 // N is capped at the margin [fefw] ultrawide leaves on the left (960 * (k - 1) layout pixels); at 16:9 or with ultrawide off nothing is
-// hooked.
-constexpr uint64_t kRegionGetRtti = 0x1b450;       // the region attachment's getRTTI (vtable 0x1f8e3b8 + 0x10)
-constexpr uint64_t kSetupRttiRet = 0x1945218;      // its return address in the setup 0x19434a0 (x0 = the attachment, x19 = the wrapper, x24 = the slot)
-constexpr uint64_t kFrameRttiRet = 0x194ad40;      // ... and in the per-frame corner read 0x194acc0 (x19 = the wrapper + 0x550)
-constexpr uint64_t kWrapperVt = 0x214de98;         // the capture wrapper's vtable (talk and save-slot alike)
-constexpr uint64_t kTalkCallbackVt = 0x214e580;    // the talk build callback's vtable as its objects hold it
-constexpr uint64_t kCaptureInfoVt = 0x203f6b0;     // the TextureInfo of a capture texture: u16 width, height at +0x10
+// hooked. Within that, each portrait is widened only as far as its own art reaches (issue #313; Kai: the same natural size on any wide
+// output, never to the screen's edge): the skeleton data's bounds (the box Spine exports around the setup pose, SkeletonData +0x130 x,
+// +0x138 width; the Render slot's bone is the root: Bone +0x10 Skeleton, Skeleton +0x08 SkeletonData, Bone +0x08 BoneData with x at +0x3c
+// and scaleX at +0x48; read from the constructors 0x16b40, 0x1cb60 and readSkeletonData 0x23dc0) are taken into the bone's own space, and
+// the region grows by the art left of its square plus 4 % of the square (setup-pose bounds miss up to about 2 % of it, plus sway). Measured
+// over the 346 portraits: most reach 0 to 90 layout pixels past the square, the most 707, so every one fits the 960 of 32:9 and its capture
+// stays under 29 MiB of the UI's shared 64 MiB capture pool (the whole 960 made 33 MiB captures that found no room there). The picture
+// grows by what its capture got (the texture's shape).
+const auto& kRegionGetRtti = g_build.wide.kRegionGetRtti;   // the region attachment's getRTTI (vtable 0x1f8e3b8 + 0x10)
+const auto& kSetupRttiRet = g_build.wide.kSetupRttiRet;   // its return address in the setup 0x19434a0 (x0 = the attachment, x19 = the wrapper, x24 = the slot)
+const auto& kFrameRttiRet = g_build.wide.kFrameRttiRet;   // ... and in the per-frame corner read 0x194acc0 (x19 = the wrapper + 0x550)
+const auto& kWrapperVt = g_build.wide.kWrapperVt;   // the capture wrapper's vtable (talk and save-slot alike)
+const auto& kTalkCallbackVt = g_build.wide.kTalkCallbackVt;   // the talk build callback's vtable as its objects hold it
+const auto& kCaptureInfoVt = g_build.wide.kCaptureInfoVt;   // the TextureInfo of a capture texture: u16 width, height at +0x10
 constexpr uint64_t kRegionOffsets = 0x60;          // the region's 4 corners (x, y), bone-local, as 0x1bc10 reads them (count at +0x50)
 constexpr uint64_t kBoneA = 0x78;                  // bone world transform a, b, worldX, c, d (0x17250 .. 0x17280)
 
@@ -665,6 +670,7 @@ struct Full {
         float to[4];           // and as we set them for a talk wrapper
     };
     std::vector<Region> regions;
+    std::vector<uint64_t> talk_wrappers;   // wrappers whose setup was a talk's: their frame reads no longer pass the callback test
     struct Value {             // a value the game owns that we change: the game's own and ours
         float game = 0, ours = 0;
         bool set = false;
@@ -679,6 +685,8 @@ struct Full {
     struct Pane {
         uint64_t pane;
         Value sx[3], ux[3];    // maps 1, 2: SRT scale.x, translate.x
+        float wide = 0.0f;     // the width we gave the pane (0: none yet)
+        float base = 580.0f;   // its square side (580 for the talk Face, 340 for the text log faces)
     };
     std::vector<Pane> panes;
     std::atomic<int> logged_capture{0}, logged_pane{0};
@@ -687,6 +695,14 @@ Full& fl() {
     static Full f;
     return f;
 }
+
+// [diag] portrait_log = N (0 = off): up to N lines on each talk capture's setup (widened or why not), each frame read whose corners were
+// neither ours nor the game's, and each change of the Face pane's width (issue #313 test builds).
+std::atomic<int>& plog_left() {
+    static std::atomic<int> n{static_cast<int>(config_get_int("diag", "portrait_log", 0))};
+    return n;
+}
+bool plog() { return plog_left().load(std::memory_order_relaxed) > 0 && plog_left().fetch_sub(1) > 0; }
 
 // Sets the region's corners for a read by wrapper w: widened (the left ones moved D units further left along the bone's x axis) for a talk
 // wrapper, as the game made them for any other. A new edit is made only with the slot (the setup's call).
@@ -700,6 +716,13 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     auto it = std::find_if(F.regions.begin(), F.regions.end(), [&](const Full::Region& e) { return e.att == att; });
     if (it != F.regions.end()) {
         const bool is_to = std::memcmp(x, it->to, sizeof x) == 0, is_from = std::memcmp(x, it->from, sizeof x) == 0;
+        if (!slot && !(talk ? is_to : is_from) && plog())
+            NXLOG_I(kTag, "portrait_log: frame read of region 0x%llx by %s wrapper 0x%llx found %s corners (x %.1f %.1f %.1f %.1f; ours %.1f..%.1f, game's "
+                          "%.1f..%.1f)", static_cast<unsigned long long>(att), talk ? "a talk" : "another", static_cast<unsigned long long>(w),
+                    is_to ? "our" : is_from ? "the game's" : "other", x[0], x[1], x[2], x[3], it->to[0], it->to[2], it->from[0], it->from[2]);
+        if (slot && plog())
+            NXLOG_I(kTag, "portrait_log: setup of %s wrapper 0x%llx: region 0x%llx already tracked (corners %s)", talk ? "a talk" : "another",
+                    static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), is_to ? "ours" : is_from ? "the game's" : "other");
         if (is_to || is_from) {
             const float* want = talk ? it->to : it->from;
             if (std::memcmp(x, want, sizeof x) != 0)
@@ -709,24 +732,48 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
         it->att = 0;   // another attachment at this address: forget the old one
     }
     if (!talk || !guest_ptr(slot)) return;
+    const auto skip = [&](const char* why) {
+        if (plog())
+            NXLOG_I(kTag, "portrait_log: talk capture 0x%llx, region 0x%llx (x %.1f %.1f %.1f %.1f): not widened: %s", static_cast<unsigned long long>(w),
+                    static_cast<unsigned long long>(att), x[0], x[1], x[2], x[3], why);
+    };
     const uint64_t bone = rdv<uint64_t>(slot + 0x10);
     if (!guest_ptr(bone)) return;
     const float a = rdv<float>(bone + kBoneA), b = rdv<float>(bone + kBoneA + 4), cc = rdv<float>(bone + kBoneA + 12);
-    if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return;   // rotated: left alone
+    if (!(std::fabs(a) > 1e-3f) || std::fabs(b) > 1e-3f * std::fabs(a) || std::fabs(cc) > 1e-3f * std::fabs(a)) return skip("rotated bone");
     float lo = x[0], hi = x[0];
     for (float v : x) lo = std::min(lo, v), hi = std::max(hi, v);
+    // the game's square can be tilted by an editor-rounding angle (0.1 degree or less: its left corners a unit or two apart): corners within
+    // 0.5 % of the width of an edge count as on it
+    const float eps = 0.005f * (hi - lo);
     int nlo = 0, nhi = 0;
-    for (float v : x) nlo += v == lo, nhi += v == hi;
-    if (nlo != 2 || nhi != 2) return;   // not an axis-aligned quad
+    for (float v : x) nlo += v - lo <= eps, nhi += hi - v <= eps;
+    if (nlo != 2 || nhi != 2) return skip("not an axis-aligned quad");
     const float width = (hi - lo) * std::fabs(a);   // world units
     if (!(width > 1.0f)) return;
-    const float dl = F.n * width / 580.0f / std::fabs(a);   // bone-local units
+    // the art's edge on the left of the screen, in the bone's own units, from the skeleton data's bounds (skeleton space, the root's pose)
+    const uint64_t skel = rdv<uint64_t>(bone + 0x10), bd = rdv<uint64_t>(bone + 0x08);
+    const uint64_t sd = guest_ptr(skel) ? rdv<uint64_t>(skel + 0x08) : 0;
+    if (!guest_ptr(sd) || !guest_ptr(bd) || !mem::is_mapped(sd + 0x130, 16) || !mem::is_mapped(bd + 0x3c, 0x1c)) return skip("no skeleton data");
+    // editor rounding leaves some roots at a millionth of a degree: only a real rotation or shear is left alone
+    if (std::fabs(rdv<float>(bd + 0x44)) > 0.01f || std::fabs(rdv<float>(bd + 0x50)) > 0.01f) return skip("rotated or sheared root");
+    const float bx = rdv<float>(sd + 0x130), bw = rdv<float>(sd + 0x138), rx = rdv<float>(bd + 0x3c), rsx = rdv<float>(bd + 0x48);
+    if (!(std::fabs(rsx) > 1e-3f) || !(bw > 0.0f) || !std::isfinite(bx) || !std::isfinite(bw) || !std::isfinite(rx)) return skip("no bounds");
+    const float e1 = (bx - rx) / rsx, e2 = (bx + bw - rx) / rsx;
+    float gap = a > 0 ? lo - std::min(e1, e2) : std::max(e1, e2) - hi;   // art past the square's left side (screen-left)
+    if (plog())
+        NXLOG_I(kTag, "portrait_log: talk capture 0x%llx, region 0x%llx: bone a %.4f d %.4f, local x %.1f..%.1f, bounds x %.1f w %.1f, root x %.1f "
+                      "scaleX %.4f: art edges %.1f %.1f, gap %.1f", static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), a,
+                rdv<float>(bone + kBoneA + 16), lo, hi, bx, bw, rx, rsx, e1, e2, gap);
+    if (!(gap > 0.0f)) return skip("the art is inside the square");
+    gap += 0.04f * (hi - lo);
+    const float dl = std::min(gap, F.n * (hi - lo) / 580.0f);   // bone-local units
     Full::Region r{att, {}, {}};
     for (int i = 0; i < 4; ++i) {
         r.from[i] = x[i];
         r.to[i] = x[i];
-        if (a > 0 && x[i] == lo) r.to[i] = lo - dl;    // left in the world = low local x
-        if (a < 0 && x[i] == hi) r.to[i] = hi + dl;    // mirrored bone: high local x
+        if (a > 0 && x[i] - lo <= eps) r.to[i] = x[i] - dl;    // left in the world = low local x
+        if (a < 0 && hi - x[i] <= eps) r.to[i] = x[i] + dl;    // mirrored bone: high local x
     }
     for (int i = 0; i < 4; ++i) wrv<float>(d + 8 * i, r.to[i]);
     // tracked before the next read: an untracked edit would be taken as the game's own by the next setup and widened again
@@ -739,9 +786,9 @@ void full_set_region(uint64_t att, uint64_t slot, uint64_t w, bool talk) {
     }
     if (F.logged_capture.fetch_add(1) < 6) {
         const float s = mem::is_mapped(w + 0x360, 4) ? rdv<float>(w + 0x360) : 0.0f;
-        NXLOG_I(kTag, "portrait_full: talk capture 0x%llx: region 0x%llx %.1f units wide + %.1f on the left, texture about %d px wide at scale %.4f "
-                      "(was %d)", static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), static_cast<double>(width),
-                static_cast<double>(dl * std::fabs(a)), static_cast<int>((width + dl * std::fabs(a)) * s), static_cast<double>(s),
+        NXLOG_I(kTag, "portrait_full: talk capture 0x%llx: region 0x%llx %.1f units wide + %.1f on the left (%.0f layout pixels, its art), texture "
+                      "about %d px wide at scale %.4f (was %d)", static_cast<unsigned long long>(w), static_cast<unsigned long long>(att), static_cast<double>(width),
+                static_cast<double>(dl * std::fabs(a)), static_cast<double>(580.0f * dl / (hi - lo)), static_cast<int>((width + dl * std::fabs(a)) * s), static_cast<double>(s),
                 static_cast<int>(width * s));
     }
 }
@@ -756,7 +803,25 @@ void full_rtti_wrap(::Ctx* c) {
         if (guest_ptr(w) && mem::is_mapped(w, 0x580) && rdv<uint64_t>(w) == base + kWrapperVt) {
             const uint64_t cmd = rdv<uint64_t>(w + 8);
             const uint64_t cb = guest_ptr(cmd) ? rdv<uint64_t>(cmd + 0x78) : 0;
-            const bool talk = guest_ptr(cb) && rdv<uint64_t>(cb) == base + kTalkCallbackVt;
+            bool talk = guest_ptr(cb) && rdv<uint64_t>(cb) == base + kTalkCallbackVt;
+            {
+                // the talk test only holds during the setup (the build callback is gone by the first frame): the wrapper is remembered then,
+                // and forgotten when a setup of another kind of capture reuses its address
+                std::lock_guard<std::mutex> lk(F.mu);
+                auto& tw = F.talk_wrappers;
+                const auto at = std::find(tw.begin(), tw.end(), w);
+                if (setup) {
+                    if (talk) {   // to the back: the list drops its oldest, and a live wrapper is the newest one
+                        if (at != tw.end()) tw.erase(at);
+                        if (tw.size() >= 64) tw.erase(tw.begin());
+                        tw.push_back(w);
+                    } else if (at != tw.end()) {
+                        tw.erase(at);
+                    }
+                } else if (at != tw.end()) {
+                    talk = true;
+                }
+            }
             full_set_region(att, setup ? c->x[24] : 0, w, talk);
         }
     }
@@ -790,35 +855,48 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
     Full& F = fl();
     full_try_wrap();
     const uint64_t pane = c->x[19];
-    if (!pane || !mem::is_mapped(pane, 0x100) || !pane_named(pane, "Face")) return;
+    if (!pane || !mem::is_mapped(pane, 0x100)) return;
+    // any square picture that shows a talk capture: the talk layout's Face (580) and the text log's faces (340, issue #313: they showed the
+    // widened capture squeezed into their square). A capture is wider than high only when we widened it.
     const float pw = rdv<float>(pane + kPaneSize), ph = rdv<float>(pane + kPaneSize + 4);
-    const float wide_w = 580.0f + F.n;
-    if (ph != 580.0f || (pw != 580.0f && pw != wide_w)) return;
-    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
-    if (!parent || !mem::is_mapped(parent, 0xd0) || !pane_named(parent, "N_Face")) return;
+    if (!(ph >= 16.0f && ph <= 2048.0f)) return;
     const uint64_t mat = rdv<uint64_t>(pane + 0xd8);
     if (!guest_ptr(mat)) return;
     const uint32_t bits = rdv<uint32_t>(mat + 0x10);
     const unsigned nmap = bits & 3, nsrt = (bits >> 2) & 3;
     const uint64_t blk = rdv<uint64_t>(mat + 0x18);
     if (nmap == 0 || !blk || !mem::is_mapped(blk, 16 * nmap + 20 * nsrt)) return;
-    // widen only for a capture texture that is wide enough for the wider pane (within 1 %)
+    // widen by what the capture got (its shape: each portrait's N is its own art's), for a capture wider than high by up to N. The picture
+    // must look like the talk Face: a mask on map 1, and map 0 (the capture) shown whole and unrotated (its SRT at most a V flip).
     int tw = 0, th = 0;
-    const float s = wide_w / 580.0f;
-    const bool want = capture_size(rdv<uint64_t>(blk + 8), &tw, &th) && std::fabs(static_cast<float>(tw) / th - s) < 0.01f * s;
+    const uint64_t parent = rdv<uint64_t>(pane + kPaneParent);
+    const bool talk_face = pane_named(pane, "Face") && parent && mem::is_mapped(parent, 0xd0) && pane_named(parent, "N_Face");   // as in 0.3.5
+    const bool have = nmap >= 2 && capture_size(rdv<uint64_t>(blk + 8), &tw, &th) && tw - th >= 3 &&
+                      (talk_face || nsrt == 0 ||
+                       (rdv<float>(blk + 16 * nmap) == 0.0f && rdv<float>(blk + 16 * nmap + 8) == 0.0f && rdv<float>(blk + 16 * nmap + 12) == 1.0f));
+    if (!have && pw == ph) return;   // most pictures: nothing of ours, and nothing to put back (before the lock)
+    const float wide_w = have ? ph * static_cast<float>(tw) / static_cast<float>(th) : ph;
+    const bool want = have && wide_w <= ph * (1.0f + F.n / 580.0f) * 1.01f;
     std::lock_guard<std::mutex> lk(F.mu);
     auto it = std::find_if(F.panes.begin(), F.panes.end(), [&](const Full::Pane& e) { return e.pane == pane; });
+    if (it != F.panes.end() && it->base != ph) {
+        if (pw != ph) return;   // a size the game set: left alone
+        *it = Full::Pane{pane, {}, {}, 0.0f, ph};   // another picture at this address: a fresh entry
+    }
     if (it == F.panes.end()) {
-        if (!want) return;
-        if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest; one talk layout is live at a time
-        F.panes.push_back(Full::Pane{pane, {}, {}});
+        if (!want || pw != ph) return;
+        if (F.panes.size() >= 64) F.panes.erase(F.panes.begin());   // the oldest
+        F.panes.push_back(Full::Pane{pane, {}, {}, 0.0f, ph});
         it = F.panes.end() - 1;
     }
     Full::Pane& P = *it;
+    if (pw != ph && pw != P.wide) return;   // a size the game set: not ours
+    const float s = wide_w / ph, nw = wide_w - ph;
     // the left edge moves N to the left whatever the pane's horizontal base (bits 0-1: 0 centre, 1 left, 2 right)
     const int hpos = rdv<uint8_t>(pane + kPaneBase) & 3;
-    const float shift = want ? -F.n * (hpos == 1 ? 1.0f : hpos == 0 ? 0.5f : 0.0f) : 0.0f;
-    wrv<float>(pane + kPaneSize, want ? wide_w : 580.0f);
+    const float shift = want ? -nw * (hpos == 1 ? 1.0f : hpos == 0 ? 0.5f : 0.0f) : 0.0f;
+    P.wide = want ? wide_w : 0.0f;
+    wrv<float>(pane + kPaneSize, want ? wide_w : ph);
     // the shift goes into this frame's model-view (the hook runs after LoadMtx put the pane's global matrix there), every frame, as the
     // backdrop hook does: a translation written into the pane is not picked up (its global matrix is only rebuilt when the game marks it)
     const uint64_t mv = c->x[20] + kDrawModelView;
@@ -832,9 +910,12 @@ void hook_portrait_full(::Ctx* c, uint64_t, void*) {
         wrv<float>(srt + 12, nsx);
         wrv<float>(srt, ntx);
     }
+    if (pw != (want ? wide_w : ph) && plog())
+        NXLOG_I(kTag, "portrait_log: picture 0x%llx %.0f -> %.0f (texture %dx%d)", static_cast<unsigned long long>(pane), static_cast<double>(pw),
+                static_cast<double>(want ? wide_w : ph), tw, th);
     if (want && pw != wide_w && F.logged_pane.fetch_add(1) < 6)
-        NXLOG_I(kTag, "portrait_full: talk Face pane 0x%llx 580 -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
-                      "580 square", static_cast<unsigned long long>(pane), static_cast<double>(wide_w), static_cast<double>(F.n), tw, th,
+        NXLOG_I(kTag, "portrait_full: picture 0x%llx %.0f -> %.0f wide (%.0f added on the left) for a %dx%d capture; maps 1..%u kept on the "
+                      "square", static_cast<unsigned long long>(pane), static_cast<double>(ph), static_cast<double>(wide_w), static_cast<double>(nw), tw, th,
                 nsrt > 1 ? nsrt - 1 : 0);
 }
 }  // namespace
@@ -940,7 +1021,7 @@ void portrait_install(uint64_t base) {
             ws().base = base;
             fl().n = static_cast<float>(n);
             fl().hook = hook_add_inline(base + kPictureCalc, &hook_portrait_full);
-            NXLOG_I(kTag, "[fefw] portrait_full = %s: talk portraits show %d layout pixels more on the left (capped at the %d of the ultrawide margin)",
+            NXLOG_I(kTag, "[fefw] portrait_full = %s: talk portraits show their art left of the face square, up to %d layout pixels (the ultrawide margin is %d)",
                     mode.c_str(), n, cap);
         }
     }

@@ -9,12 +9,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 #include "nxrt/config.h"
 #include "nxrt/haptic.h"
 #include "nxrt/input.h"
+#include "nxrt/host_device.h"
 #include "nxrt/log.h"
+#include "pad_diag.h"
 
 namespace nxrt::platform {
 namespace {
@@ -32,6 +35,16 @@ struct OpenPad {
     SDL_Gamepad* pad;
 };
 std::vector<OpenPad> g_pads;
+
+// From fefw-recomp #179 (metrist38). The controllers are logged once more this long after init if no gamepad is open by then.
+constexpr Uint64 kPadSnapshotAfterMs = 10000;
+Uint64 g_pad_snapshot_at = 0;   // SDL ticks; 0 = not due (logged, or gamepads off)
+
+// Under Proton a pad that is there at start can be missing from SDL's list until some other device is plugged in or removed
+// (their issue 176). While SDL lists nothing and XInput has a controller, the joystick subsystems are restarted so that SDL looks again.
+constexpr Uint64 kPadRescanAfterMs[] = {500, 2000, 5000};   // each counted from init or the attempt before
+size_t g_pad_rescan = std::size(kPadRescanAfterMs);         // the next one; the size = none left
+Uint64 g_pad_rescan_from = 0;
 
 input::Event make_event(input::EventType type, uint64_t ts) {
     input::Event e;
@@ -259,6 +272,19 @@ void translate(const SDL_Event& ev) {
             break;
         }
 
+        case SDL_EVENT_JOYSTICK_ADDED: {
+            // every joystick, also one SDL has no gamepad mapping for (which gets no GAMEPAD_ADDED)
+            const SDL_JoystickID id = ev.jdevice.which;
+            const char* name = SDL_GetJoystickNameForID(id);
+            NXLOG_I(kTag, "joystick %u added: \"%s\" %04x:%04x gamepad=%d", static_cast<unsigned>(id), name ? name : "unknown",
+                    SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id), SDL_IsGamepad(id) ? 1 : 0);
+            break;
+        }
+
+        case SDL_EVENT_JOYSTICK_REMOVED:
+            NXLOG_I(kTag, "joystick %u removed", static_cast<unsigned>(ev.jdevice.which));
+            break;
+
         case SDL_EVENT_GAMEPAD_ADDED:
             gamepad_opened(ev.gdevice.which, ts);
             break;
@@ -331,6 +357,30 @@ void translate(const SDL_Event& ev) {
     }
 }
 
+void rescan_missed_pads() {
+    if (g_pad_rescan >= std::size(kPadRescanAfterMs) || SDL_GetTicks() - g_pad_rescan_from < kPadRescanAfterMs[g_pad_rescan]) return;
+    int listed = 0;
+    SDL_free(SDL_GetJoysticks(&listed));
+    // nothing to do once SDL has any joystick (a restart would also close it), or when the system has none to find
+    if (listed > 0) {
+        g_pad_rescan = std::size(kPadRescanAfterMs);
+        return;
+    }
+    ++g_pad_rescan;
+    g_pad_rescan_from = SDL_GetTicks();
+    // Proton only (fefw-recomp #179 was tested there, not on native Windows)
+    if (!nxrt::host_is_wine() || pad_diag::xinput_slots() <= 0) return;
+    NXLOG_W(kTag, "XInput has a controller that SDL does not list: restarting SDL's joystick support");
+    constexpr SDL_InitFlags kFlags = SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD;
+    SDL_QuitSubSystem(kFlags);
+    if (!SDL_InitSubSystem(kFlags)) {
+        NXLOG_E(kTag, "restarting SDL's joystick support failed: %s", SDL_GetError());
+        g_pad_rescan = std::size(kPadRescanAfterMs);
+        return;
+    }
+    pad_diag::log_snapshot("after the restart");
+}
+
 }  // namespace
 
 // ---- lifecycle ----------------------------------------------------------------------------------------------------
@@ -354,6 +404,13 @@ bool init(const InitOptions& opt) {
     const int v = SDL_GetVersion();
     NXLOG_I(kTag, "SDL %d.%d.%d initialised (gamepads %s)", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v),
             SDL_VERSIONNUM_MICRO(v), opt.gamepads ? "on" : "off");
+    g_pad_rescan = opt.gamepads ? 0 : std::size(kPadRescanAfterMs);
+    g_pad_rescan_from = SDL_GetTicks();
+    g_pad_snapshot_at = opt.gamepads ? g_pad_rescan_from + kPadSnapshotAfterMs : 0;
+    if (opt.gamepads) {
+        pad_diag::log_environment();
+        pad_diag::log_snapshot("at start");
+    }
     return true;
 }
 
@@ -539,15 +596,33 @@ int window_display() {
 bool move_to_display(int number) {
     if (!g_window) return false;
     const std::vector<SDL_DisplayID> ids = display_ids();
-    if (number < 1 || number > static_cast<int>(ids.size())) return false;
+    if (number < 1 || number > static_cast<int>(ids.size())) {
+        NXLOG_W(kTag, "move_to_display(%d): no such display (%d connected); the window stays where it is", number, static_cast<int>(ids.size()));
+        return false;
+    }
     const SDL_DisplayID id = ids[static_cast<size_t>(number - 1)];
     if (SDL_GetDisplayForWindow(g_window) == id) return true;
+    // [display] move_refocus (on by default): a player lost all input (keyboard, F1, mouse) after moving the window to a second monitor from
+    // F1 > Display. The move leaves fullscreen, moves and goes back, and nothing asked for the focus again, so the window could end up on the
+    // new display without the input focus. On: a window that had the focus before the move is raised after it (SDL_RaiseWindow: foreground
+    // and input focus). A window without the focus (a start-up move while the player is in another program) is not raised, so it doesn't
+    // take the focus from that program. Off brings back the old move.
+    static const bool refocus = config_get_bool("display", "move_refocus", true);
+    const bool had_focus = focused();
     const FullscreenMode mode = fullscreen_mode();
     if (mode != FullscreenMode::Windowed && !set_fullscreen(FullscreenMode::Windowed)) return false;
     const bool ok = SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(id), SDL_WINDOWPOS_CENTERED_DISPLAY(id));
     if (!ok) NXLOG_W(kTag, "move_to_display(%d) failed: %s", number, SDL_GetError());
     SDL_SyncWindow(g_window);
     if (mode != FullscreenMode::Windowed) set_fullscreen(mode);
+    const bool raise = refocus && had_focus;
+    if (raise) {
+        if (!SDL_RaiseWindow(g_window)) NXLOG_W(kTag, "move_to_display(%d): raise failed: %s", number, SDL_GetError());
+        SDL_SyncWindow(g_window);
+    }
+    NXLOG_I(kTag, "move_to_display(%d): on display %d, mode %d, input focus %d -> %d, keyboard focus %s, raised %d", number, window_display(),
+            static_cast<int>(fullscreen_mode()), had_focus ? 1 : 0, focused() ? 1 : 0,
+            SDL_GetKeyboardFocus() == g_window ? "this window" : (SDL_GetKeyboardFocus() ? "another window" : "none"), raise ? 1 : 0);
     return ok;
 }
 
@@ -604,6 +679,12 @@ int pump_events(bool wait, int timeout_ms) {
         ++handled;
         translate(ev);
         have = SDL_PollEvent(&ev);
+    }
+    rescan_missed_pads();
+    if (g_pad_snapshot_at != 0 && SDL_GetTicks() >= g_pad_snapshot_at) {
+        g_pad_snapshot_at = 0;
+        // the repeat at 10 s under Wine/Proton only, where the missed pad was seen; on Windows the start snapshot is enough
+        if (g_pads.empty() && nxrt::host_is_wine()) pad_diag::log_snapshot("after 10 s with no gamepad open");
     }
     return handled;
 }

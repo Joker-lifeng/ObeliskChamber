@@ -23,17 +23,21 @@
 #endif
 
 #include "nxrt/boot_timeline.h"
+#include "nxrt/runlog.h"
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
+#include "nxrt/experimental.h"
 #include "nxrt/gauge.h"
 #include "nxrt/memguard.h"
 #include "nxrt/gfx.h"
+#include "nxrt/gpu_capture.h"
 #include "nxrt/log.h"
 #include "nxrt/platform.h"
 #include "nxrt/memory.h"
 #include "vk_gauges.h"
 #include "vk_layer_filter.h"
 #include "video_alloc_stats.h"
+#include "submit_timeline.h"
 #include "extras/framegen.h"
 #include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
@@ -352,45 +356,73 @@ uint64_t gpu_bytes_for_guard() {      // the device's dedicated memory in use by
 
 bool g_budget_exact = false;           // VK_EXT_memory_budget is on: heap usage and budget are the driver's figures
 int g_video_heap = -1;                 // the largest device-local heap (guarded by g_guard_mu, as the allocator pointer)
+// The heaps the video memory figures sum: the largest device-local heap, plus on an integrated GPU with a small BIOS carveout its shared
+// system RAM heap (vk_video_budget_heap_mask; fefw-recomp #304, metrist38). Guarded by g_guard_mu.
+uint32_t g_video_heap_mask = 0;
+// Unified memory: an integrated GPU, or one with no device-local heap of its own (vk_guard_discount_heap < 0), whose video memory is system
+// RAM (fefw-recomp #128's test). Guarded by g_guard_mu.
+bool g_video_unified = false;
+
+struct BudgetSum {
+    uint64_t usage = 0, budget = 0, heap_size = 0, block_bytes = 0, alloc_bytes = 0;
+};
+BudgetSum sum_video_budget(VmaAllocator a, uint32_t mask) {
+    BudgetSum s;
+    if (!a || !mask) return s;
+    VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
+    vmaGetHeapBudgets(a, b);
+    const VkPhysicalDeviceMemoryProperties* mp = nullptr;
+    vmaGetMemoryProperties(a, &mp);
+    const uint32_t n = mp ? std::min<uint32_t>(mp->memoryHeapCount, VK_MAX_MEMORY_HEAPS) : 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!(mask & (1u << i))) continue;
+        s.usage += b[i].usage;
+        s.budget += b[i].budget;
+        s.heap_size += mp->memoryHeaps[i].size;
+        s.block_bytes += b[i].statistics.blockBytes;
+        s.alloc_bytes += b[i].statistics.allocationBytes;
+    }
+    return s;
+}
+
 void video_for_guard(nxrt::MemGuardVideo* out) {
     std::lock_guard<std::mutex> lk(g_guard_mu);
-    if (!g_guard_vma || g_video_heap < 0) return;
-    VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-    vmaGetHeapBudgets(g_guard_vma, b);
-    const VkPhysicalDeviceMemoryProperties* mp = nullptr;
-    vmaGetMemoryProperties(g_guard_vma, &mp);
-    out->usage = b[g_video_heap].usage;
-    out->budget = b[g_video_heap].budget;
-    out->heap = mp ? mp->memoryHeaps[g_video_heap].size : 0;
+    if (!g_guard_vma || !g_video_heap_mask) return;
+    const BudgetSum s = sum_video_budget(g_guard_vma, g_video_heap_mask);
+    out->usage = s.usage;
+    out->budget = s.budget;
+    out->heap = s.heap_size;
     out->driver_bytes = static_cast<uint64_t>(std::max<int64_t>(0, nxrt::vk_gauge_memory_bytes().get()));
     out->exact = g_budget_exact;
-    out->alloc_taken = b[g_video_heap].statistics.blockBytes;
-    out->alloc_used = b[g_video_heap].statistics.allocationBytes;
+    out->alloc_taken = s.block_bytes;
+    out->alloc_used = s.alloc_bytes;
 }
 
 void register_vma_gauges(VmaAllocator a, VkPhysicalDeviceType type) {
     const uint32_t heap = device_local_heap(a);
+    uint32_t mask = 1u << heap;
     {
         const VkPhysicalDeviceMemoryProperties* mp = nullptr;
         vmaGetMemoryProperties(a, &mp);
+        if (mp) mask = vk_video_budget_heap_mask(*mp, type, heap);
         std::lock_guard<std::mutex> lk(g_guard_mu);
         g_guard_heap = mp ? vk_guard_discount_heap(*mp, type) : -1;
         g_guard_vma = a;
         g_video_heap = static_cast<int>(heap);
+        g_video_heap_mask = mask;
+        g_video_unified = type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || g_guard_heap < 0;
+    }
+    if (mask != (1u << heap)) {
+        const BudgetSum s = sum_video_budget(a, mask);
+        NXLOG_I(kTag, "video memory budget: integrated GPU with a small carveout: its device-local and shared heaps are counted together "
+                      "(heaps 0x%x, %.2f GiB, budget %.2f GiB; fefw-recomp #304)",
+                mask, static_cast<double>(s.heap_size) / 1073741824.0, static_cast<double>(s.budget) / 1073741824.0);
     }
     nxrt::memguard_set_discount(&gpu_bytes_for_guard);
     nxrt::memguard_set_video(&video_for_guard);
     auto cache = std::make_shared<VmaStatsCache>();
-    nxrt::gauge_register("vma.device_usage_mb", [a, heap] {
-        VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-        vmaGetHeapBudgets(a, b);
-        return static_cast<int64_t>(b[heap].usage >> 20);
-    });
-    nxrt::gauge_register("vma.device_budget_mb", [a, heap] {
-        VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-        vmaGetHeapBudgets(a, b);
-        return static_cast<int64_t>(b[heap].budget >> 20);
-    });
+    nxrt::gauge_register("vma.device_usage_mb", [a, mask] { return static_cast<int64_t>(sum_video_budget(a, mask).usage >> 20); });
+    nxrt::gauge_register("vma.device_budget_mb", [a, mask] { return static_cast<int64_t>(sum_video_budget(a, mask).budget >> 20); });
     nxrt::gauge_register("vma.alloc_count", [a, cache] { return static_cast<int64_t>(vma_totals(a, *cache).total.statistics.allocationCount); });
     nxrt::gauge_register("vma.alloc_mb", [a, cache] { return static_cast<int64_t>(vma_totals(a, *cache).total.statistics.allocationBytes >> 20); });
     nxrt::gauge_register("vma.block_count", [a, cache] { return static_cast<int64_t>(vma_totals(a, *cache).total.statistics.blockCount); });
@@ -404,6 +436,8 @@ void unregister_vma_gauges() {
         std::lock_guard<std::mutex> lk(g_guard_mu);   // waits for a guard read in flight; later reads see a null allocator
         g_guard_vma = nullptr;
         g_video_heap = -1;
+        g_video_heap_mask = 0;
+        g_video_unified = false;
         g_guard_heap = -1;
     }
     const char* const names[] = {"vma.device_usage_mb", "vma.device_budget_mb", "vma.alloc_count", "vma.alloc_mb", "vma.block_count", "vma.block_mb"};
@@ -430,6 +464,27 @@ int vk_guard_discount_heap(const VkPhysicalDeviceMemoryProperties& mp, VkPhysica
         }
     }
     return best;
+}
+
+// The heaps the video memory budget and use are summed over: the device-local heap `heap` (the largest), and on an integrated GPU whose
+// device-local heap is a small BIOS carveout (under 1 GiB, as the 256 or 512 MiB of AMD APUs under Windows) its larger shared system RAM
+// heap too. The carveout alone read 400% and more and held texture restores for good. Technique from fefw-recomp #304 (metrist38).
+// Discrete GPUs, and integrated GPUs with a device-local heap of 1 GiB or more, keep the one heap.
+uint32_t vk_video_budget_heap_mask(const VkPhysicalDeviceMemoryProperties& mp, VkPhysicalDeviceType type, uint32_t heap) {
+    const uint32_t n = std::min<uint32_t>(mp.memoryHeapCount, VK_MAX_MEMORY_HEAPS);
+    if (heap >= n) return n ? 1u : 0u;
+    const uint32_t one = 1u << heap;
+    if (type != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || !(mp.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) return one;
+    const VkDeviceSize dl_size = mp.memoryHeaps[heap].size;
+    if (dl_size >= (1ull << 30)) return one;
+    int shared = -1;
+    VkDeviceSize shared_size = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (!(mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > shared_size) {
+            shared = static_cast<int>(i);
+            shared_size = mp.memoryHeaps[i].size;
+        }
+    return (shared >= 0 && shared_size > dl_size) ? (one | (1u << shared)) : one;
 }
 
 uint64_t vk_guard_gpu_bytes() { return gpu_bytes_for_guard(); }
@@ -462,10 +517,8 @@ const GpuQuirks& gpu_quirks() { return g_quirks; }
 
 uint64_t video_budget_bytes() {
     std::lock_guard<std::mutex> lk(g_guard_mu);
-    if (!g_guard_vma || g_video_heap < 0) return 0;
-    VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-    vmaGetHeapBudgets(g_guard_vma, b);
-    return static_cast<uint64_t>(b[g_video_heap].budget);
+    if (!g_guard_vma || !g_video_heap_mask) return 0;
+    return sum_video_budget(g_guard_vma, g_video_heap_mask).budget;
 }
 
 bool video_memory_pressure() {
@@ -479,11 +532,10 @@ bool video_memory_pressure() {
     uint64_t usage = 0, budget = 0;
     {
         std::lock_guard<std::mutex> lk(g_guard_mu);
-        if (!g_guard_vma || g_video_heap < 0) return false;
-        VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-        vmaGetHeapBudgets(g_guard_vma, b);
-        usage = b[g_video_heap].usage;
-        budget = b[g_video_heap].budget;
+        if (!g_guard_vma || !g_video_heap_mask) return false;
+        const BudgetSum s = sum_video_budget(g_guard_vma, g_video_heap_mask);
+        usage = s.usage;
+        budget = s.budget;
     }
     static const int64_t pct = std::clamp<int64_t>(config_get_int("gfx", "pressure_detail_percent", 90), 1, 100);
     const bool t = budget != 0 && usage * 100 > budget * static_cast<uint64_t>(pct);
@@ -506,10 +558,9 @@ int video_usage_percent() {
     int pct = -1;
     {
         std::lock_guard<std::mutex> lk(g_guard_mu);
-        if (g_guard_vma && g_video_heap >= 0) {
-            VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-            vmaGetHeapBudgets(g_guard_vma, b);
-            if (b[g_video_heap].budget) pct = static_cast<int>(b[g_video_heap].usage * 100 / b[g_video_heap].budget);
+        if (g_guard_vma && g_video_heap_mask) {
+            const BudgetSum s = sum_video_budget(g_guard_vma, g_video_heap_mask);
+            if (s.budget) pct = static_cast<int>(s.usage * 100 / s.budget);
         }
     }
     last.store(pct, std::memory_order_relaxed);
@@ -527,15 +578,33 @@ int video_live_percent() {
     int pct = -1;
     {
         std::lock_guard<std::mutex> lk(g_guard_mu);
-        if (g_guard_vma && g_video_heap >= 0) {
-            VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
-            vmaGetHeapBudgets(g_guard_vma, b);
-            const VmaBudget& h = b[g_video_heap];
-            const uint64_t free_in_blocks = h.statistics.blockBytes > h.statistics.allocationBytes ? h.statistics.blockBytes - h.statistics.allocationBytes : 0;
-            const uint64_t live = h.usage > free_in_blocks ? h.usage - free_in_blocks : 0;
-            if (h.budget) pct = static_cast<int>(live * 100 / h.budget);
+        if (g_guard_vma && g_video_heap_mask) {
+            const BudgetSum s = sum_video_budget(g_guard_vma, g_video_heap_mask);
+            const uint64_t free_in_blocks = s.block_bytes > s.alloc_bytes ? s.block_bytes - s.alloc_bytes : 0;
+            const uint64_t live = s.usage > free_in_blocks ? s.usage - free_in_blocks : 0;
+            if (s.budget) pct = static_cast<int>(live * 100 / s.budget);
         }
     }
+    last.store(pct, std::memory_order_relaxed);
+    return pct;
+}
+
+// [gfx] residency_sysram (auto: on with unified memory): on a GPU whose video memory is system RAM (g_video_unified), the host's physical
+// RAM use in percent (sampled at most every 250 ms); -1 on other GPUs, with the key off, or when not known. Technique from fefw-recomp #128
+// (metrist38).
+int video_sysram_usage_percent() {
+    static std::atomic<int64_t> next_ms{0};
+    static std::atomic<int> last{-1};
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t due = next_ms.load(std::memory_order_relaxed);
+    if (now < due || !next_ms.compare_exchange_strong(due, now + 250, std::memory_order_relaxed)) return last.load(std::memory_order_relaxed);
+    bool unified = false;
+    {
+        std::lock_guard<std::mutex> lk(g_guard_mu);
+        unified = g_guard_vma && g_video_heap_mask && g_video_unified;
+    }
+    static const bool on = quirk_key("residency_sysram", true);
+    const int pct = (unified && on) ? nxrt::memguard_sysram_usage_percent() : -1;
     last.store(pct, std::memory_order_relaxed);
     return pct;
 }
@@ -567,6 +636,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     const bool headless = desc.headless >= 0 ? desc.headless != 0 : config_get_bool("gfx", "headless", false);
     std::string gpu_want = !desc.gpu.empty() ? desc.gpu : config_get_str("gfx", "gpu", "");
 
+    nxrt::gpu_capture::preinit();       // [gfx] renderdoc: renderdoc.dll must be in the process before the loader makes the instance
     disable_overwolf_vulkan_layers();   // Overwolf's installed Vulkan layers collide with the driver hooks Streamline and NGX install
     set_nvidia_shader_cache_size();     // [gfx] nv_shader_cache_gb: before the driver is loaded
     // DLSS / DLAA: Streamline must see the instance, device and swapchain calls, so the loader functions come from sl.interposer.dll
@@ -596,6 +666,16 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         return false;
     };
 
+    if (want_validation && has_layer(kValidationLayer)) {
+        // the layer's own instance extensions (VK_EXT_validation_features: SyncVal below) are listed only when asked by layer name
+        uint32_t ln = 0;
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, nullptr);
+        std::vector<VkExtensionProperties> lexts(ln);
+        vkEnumerateInstanceExtensionProperties(kValidationLayer, &ln, lexts.data());
+        lexts.resize(ln);
+        iexts.insert(iexts.end(), lexts.begin(), lexts.end());
+    }
+    nxrt::gpu_capture::layer_check(has_layer("VK_LAYER_RENDERDOC_Capture"));   // [gfx] renderdoc: no layer, no captures
     std::vector<const char*> inst_layers, inst_exts;
     if (want_validation) {
         if (has_layer(kValidationLayer)) {
@@ -629,6 +709,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     vfeat.pEnabledValidationFeatures = enables;
     const bool vfeat_ok = validation_ && has_iext(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
     if (vfeat_ok) inst_exts.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+    // the validation suite (tools/test/suites/validation.json) checks for this line: without the extension the layer runs without SyncVal.
+    // SyncVal over the extra queues (async compute, frame generation): idea from Dark-Emblem's v1.2.0 release notes (closed source:
+    // the idea only)
+    if (validation_) NXLOG_I(kTag, "validation: synchronization validation %s", vfeat_ok ? "on" : "off (no VK_EXT_validation_features)");
     extras::xess_instance_setup(iexts, inst_exts);   // XeSS's instance extensions, when it is chosen (temporal_xess.cpp)
 
     VkDebugUtilsMessengerCreateInfoEXT dbg = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
@@ -809,6 +893,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT apage = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT aaf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     VkPhysicalDeviceFaultFeaturesEXT afault = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR apexe = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     std::vector<const char*> dev_exts;
     void* chain = nullptr;
     auto add_ext = [&](const char* name, void* feat_struct) {
@@ -825,6 +910,24 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     // after a device loss, what the driver knows about the fault (faulting address, the vendor's fault code) for the report (#121).
     // [gfx] device_fault = false: not enabled.
     const bool x_fault = config_get_bool("gfx", "device_fault", true) && add_ext(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, &afault);
+    // [prof] submit_timeline (measurement only): GPU timestamps related to QueryPerformanceCounter (submit_timeline.h). Not asked for otherwise.
+    bool x_cal = false;
+    if (timeline::wanted() && has_dext(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) && vkGetPhysicalDeviceCalibrateableTimeDomainsEXT) {
+        uint32_t nd = 0;
+        vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, nullptr);
+        std::vector<VkTimeDomainEXT> doms(nd);
+        if (nd) vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(physical_, &nd, doms.data());
+        bool has_dev = false, has_qpc = false;
+        for (uint32_t i = 0; i < nd; i++) {
+            has_dev = has_dev || doms[i] == VK_TIME_DOMAIN_DEVICE_EXT;
+            has_qpc = has_qpc || doms[i] == VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT;
+        }
+        if (has_dev && has_qpc) {
+            dev_exts.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+            x_cal = true;
+        }
+        if (!x_cal) NXLOG_W(kTag, "submit timeline: no QPC/device calibrated time domains: CPU and GPU times will not line up");
+    }
     // [gfx] gpu_checkpoints (default off; #121): NVIDIA's diagnostic checkpoints, a marker before every draw and dispatch; after a device loss
     // the driver says which marker the GPU last reached, and the report names those shaders. It costs some GPU time: for test builds.
     bool x_ckpt = false, x_amdmark = false;
@@ -836,6 +939,10 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         dev_exts.push_back(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
         x_amdmark = true;
     }
+    // [nvn] pipeline_stats (measurement, default empty; nvn_pipeline_stats.cpp): the driver's statistics of each compiled pipeline (registers,
+    // instructions, ...). Enabled only when that key is set, so the device is exactly as before otherwise.
+    const bool x_pexe = !config_get_str("nvn", "pipeline_stats", "").empty() &&
+                        add_ext(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, &apexe);
     const bool x_dcc = add_ext(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, &adcc);
     const bool x_dce = add_ext(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, &adce);
     const bool x_cbc = add_ext(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, &acbc);
@@ -881,6 +988,19 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     // the FSR SDK v2.4.0 upscaler builds compute shaders with derivative groups wherever the GPU offers them (it does not check that the
     // device enabled them: VUID-VkShaderModuleCreateInfo-pCode-08740 / 08742 otherwise); the NV extension shares the feature struct
     if (!add_ext(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, &acsd)) add_ext(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, &acsd);
+    // FSR 4 (the same DLL, on RDNA 4) builds FP8 cooperative-matrix compute shaders (SPV_KHR_cooperative_matrix, SPV_EXT_float8) without
+    // checking that the device enabled them: VUID-VkShaderModuleCreateInfo-pCode-08740 / 08742 on RADV otherwise, i.e. shaders using
+    // features the device was created without. AMD only: fsr_version = auto picks FSR 4 on RDNA 4 alone (temporal_ffx.cpp), so NVIDIA
+    // and Intel devices are made as before.
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR acmx = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    VkPhysicalDeviceShaderFloat8FeaturesEXT af8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
+    // its shaders also declare SPV_NV_cooperative_matrix2 (CooperativeMatrixConversionsNV), which RADV offers on RDNA 4
+    VkPhysicalDeviceCooperativeMatrix2FeaturesNV acmx2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV};
+    bool x_cmx = false, x_f8 = false, x_cmx2 = false;
+    if (props_.vendorID == 0x1002 && (x_cmx = add_ext(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, &acmx))) {
+        x_f8 = add_ext(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, &af8);
+        x_cmx2 = add_ext(VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME, &acmx2);   // requires VK_KHR_cooperative_matrix
+    }
     // FSR 3's DLLs take the last device-local type an image allows that the CPU cannot map. Mesa 26.3.1's RADV lists the device coherent
     // types for an image only on a device with this feature, which left a protected type last on a Ryzen Z1 Extreme: the upscaled scene
     // was plain white. With it, FSR gets the type it got from earlier Mesa. VMA leaves those types alone (its allocator flag is not set)
@@ -913,6 +1033,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     a13.dynamicRendering = VK_TRUE;
     a13.synchronization2 = VK_TRUE;
     a13.robustImageAccess = VK_FALSE;
+    acmx.cooperativeMatrixRobustBufferAccess = VK_FALSE;
     afault.deviceFaultVendorBinary = VK_FALSE;   // only the fault descriptions, no vendor crash dump
     avail.features.robustBufferAccess = VK_FALSE;
     VkPhysicalDeviceFeatures2& en = avail;
@@ -962,6 +1083,13 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.index_type_uint8 = x_u8 && au8.indexTypeUint8;
     features_.buffer_float32_atomic_add = x_af && aaf.shaderBufferFloat32AtomicAdd;
     features_.device_fault = x_fault && afault.deviceFault;
+    features_.pipeline_executable_info = x_pexe && apexe.pipelineExecutableInfo;
+    if (!config_get_str("nvn", "pipeline_stats", "").empty())
+        NXLOG_I(kTag, "pipeline statistics ([nvn] pipeline_stats): %s", features_.pipeline_executable_info ? "on" :
+                x_pexe ? "the driver lists VK_KHR_pipeline_executable_properties but not its feature: off" :
+                "this driver does not offer VK_KHR_pipeline_executable_properties: off");
+    if (features_.pipeline_executable_info && config_get_str("log", "repeat_limit", "30") != "0")
+        NXLOG_W(kTag, "pipeline statistics: set [log] repeat_limit = 0, or most 'pipeline stats:' lines are left out of the log");
     features_.gpu_checkpoints = x_ckpt;
     features_.buffer_marker_amd = x_amdmark;
     if (features_.transform_feedback) {   // transformFeedbackQueries is a property: the primitive counters of indirect draws under feedback need it
@@ -988,6 +1116,14 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     features_.ubo_robustness = (x_prb && aprb.pipelineRobustness) ? (rba2 ? 2 : 1) : 0;   // robustBufferAccess itself is a required feature
     if (x_acm && acm.deviceCoherentMemory)
         NXLOG_I(kTag, "device coherent memory enabled, so FSR 3 does not allocate in protected memory ([gfx] amd_coherent_memory)");
+    // the conversions are required only where the driver lists VK_NV_cooperative_matrix2: RADV does (and Proton then drops the feature
+    // bit); a driver without the extension (AMD's Windows driver, untested) is not held to it
+    features_.fsr4_shader_features = x_cmx && acmx.cooperativeMatrix && x_f8 && af8.shaderFloat8 && af8.shaderFloat8CooperativeMatrix &&
+                                     (!x_cmx2 || acmx2.cooperativeMatrixConversions);
+    if (props_.vendorID == 0x1002)
+        NXLOG_I(kTag, "FSR 4 shader features: cooperative matrix %s, float8 cooperative matrix %s, cooperative matrix 2 conversions %s",
+                x_cmx && acmx.cooperativeMatrix ? "on" : "off", x_f8 && af8.shaderFloat8CooperativeMatrix ? "on" : "off",
+                x_cmx2 && acmx2.cooperativeMatrixConversions ? "on" : "off");
     NXLOG_I(kTag, "texture compression on this GPU: BC %s, ASTC-LDR %s, ETC2 %s", features_.bc ? "yes" : "no",
             features_.astc_ldr ? "yes" : "no", features_.etc2 ? "yes" : "no");
     NXLOG_I(kTag, "features: geometry %d float64 %d int64 %d dualSrc %d logicOp %d multiViewport %d drawParams %d descIndexing %d interlock %d depthClipControl %d customBorder %d hostMemImport %d pushDesc %d uboRobustness %d deviceFault %d gpuCheckpoints %d amdMarkers %d",
@@ -1121,6 +1257,7 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
         vkGetDeviceProcAddr = sl_gdpa;
     }
     volkLoadDevice(device_);
+    timeline::set_qpc_domain(x_cal);
     driver_allocate_memory = vkAllocateMemory;
     driver_free_memory = vkFreeMemory;
     vkAllocateMemory = counted_allocate_memory;
@@ -1265,6 +1402,22 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (vkCreateFence(device_, &fci, nullptr, &impl_->once_fence) == VK_SUCCESS) vk_gauge_fences().add(1);
 
+    {   // the run record (runlog.h): which GPU and driver this run used, as the driver names them ("NVIDIA" / "621.47")
+        VkPhysicalDeviceDriverProperties drv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drv};
+        vkGetPhysicalDeviceProperties2(physical_, &p2);
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physical_, &mp);
+        uint64_t vram = 0;
+        for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max<uint64_t>(vram, mp.memoryHeaps[i].size);
+        experimental_gpu(props_.vendorID, props_.deviceName);   // <exe>_gpu.json: the launcher's Experimental tab notes rows meant for another GPU vendor
+        runlog_gpu(props_.deviceName, props_.vendorID, props_.deviceID, drv.driverName, drv.driverInfo, props_.driverVersion, props_.apiVersion, vram);
+        // validation messages as gauges: the run record's exit summary and the soak lines carry them ([gfx] validation)
+        Impl* im = impl_;
+        gauge_register("vk.validation_errors", [im] { return static_cast<int64_t>(im->errors.load()); });
+        gauge_register("vk.validation_warnings", [im] { return static_cast<int64_t>(im->warnings.load()); });
+    }
     boot_mark("vulkan device");
     NXLOG_I(kTag, "device ready: %s, queue family %u, validation %s, %s", props_.deviceName, queue_family_, validation_ ? "on" : "off",
             headless ? "headless" : "window surface");
@@ -1277,6 +1430,8 @@ Device::~Device() {
         if (impl_->once_fence) { vkDestroyFence(device_, impl_->once_fence, nullptr); vk_gauge_fences().sub(1); }
         if (impl_->once_pool) { vkDestroyCommandPool(device_, impl_->once_pool, nullptr); vk_gauge_command_pools().sub(1); }
     }
+    gauge_unregister("vk.validation_errors");
+    gauge_unregister("vk.validation_warnings");
     unregister_vma_gauges();   // before the allocator goes: the gauges read it (the registry lock makes this wait for a running read)
     extras::framegen_shutdown(this);
     extras::xess_shutdown();   // the XeSS context holds device memory
@@ -1956,10 +2111,11 @@ bool Device::submit_once(const std::function<void(VkCommandBuffer)>& fn) {
     return ok;
 }
 
-void Device::wait_idle() {
+VkResult Device::wait_idle() {
     std::lock_guard<std::mutex> ql(queue_mutex_);
     const VkResult r = vkDeviceWaitIdle(device_);
     if (r != VK_SUCCESS) diag_vk_note(static_cast<int>(r), "vkDeviceWaitIdle", __FILE__, __LINE__);
+    return r;
 }
 
 Device::MemoryStats Device::memory_stats() {

@@ -229,7 +229,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Ryujinx and ryubing (MIT)
 
-The service files below adapt code, tables or layouts from Ryujinx and its fork ryubing, both under the MIT licence (their headers name the source files): `src/services/acc.cpp`, `am.cpp`, `audio_out.cpp`, `hid.cpp`, `logfault.cpp`, `misc.cpp`, `network.cpp`, `pl.cpp`, `power.cpp`, `settings.cpp`, `time.cpp`, `timezone.cpp` and `vi_nv.cpp`. Licence text, from `refs/ryubing/LICENSE.txt`:
+The service files below adapt code, tables or layouts from Ryujinx and its fork ryubing, both under the MIT licence (their headers name the source files): `src/services/acc.cpp`, `am.cpp`, `audio_out.cpp`, `hid.cpp`, `logfault.cpp`, `misc.cpp`, `network.cpp`, `pl.cpp`, `power.cpp`, `settings.cpp`, `time.cpp`, `timezone.cpp` and `vi_nv.cpp`. The audio renderer port `src/services/audren/` (a C++ port of Ryujinx.Audio) and our own renderer `src/services/audio_native/` (which follows Ryujinx.Audio's behaviour and copies its resampler, reverb and upsampler tables) are covered too. Licence text, from `refs/ryubing/LICENSE.txt`:
 
 ```text
 MIT License
@@ -279,6 +279,10 @@ Files: `third_party/nvidia_streamline/include/` (unmodified). Copyright (c) NVID
 
 `sl.interposer.dll`, `sl.common.dll` and `sl.dlss.dll` (NVIDIA-signed, from `bin/x64` of the Streamline SDK v2.14.16 release, https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16; MIT, `licenses/LICENSE.Streamline.MIT.txt`, third-party notices in `licenses/NOTICE.Streamline-3rd-party.md`) are not in this repository and this project does not distribute them. The game loads them at run time only, if you install them yourself. Copyright (c) NVIDIA CORPORATION.
 
+## RenderDoc in-application API header v1.36 (MIT)
+
+Files: `third_party/renderdoc/renderdoc_app.h` (unmodified; the licence text is at the top of the file). Copyright (c) 2019-2024 Baldur Karlsson. Source: https://github.com/baldurk/renderdoc, tag v1.36, `renderdoc/api/app/renderdoc_app.h`. Used by `src/gfx/gpu_capture.cpp` (`[gfx] renderdoc`, a developer aid, off by default); nothing from RenderDoc is linked or shipped: `renderdoc.dll` is loaded at run time from the developer's own RenderDoc install. `tools/gpu/rdc_report.py` uses RenderDoc's Python API from that install.
+
 ## RenHDrum 0.3.0 (MIT OR Apache-2.0)
 
 `renhdrum.dll` (built from the RenHDrum v0.3.0 source, https://github.com/trzz1214/RenHDrum/tree/v0.3.0; sha256
@@ -300,6 +304,16 @@ Copyright (c) 2026 Three-Dola. Licence texts: `third_party/renhdrum/LICENSE-MIT`
 the upstream NOTICE, including its MIT-licensed Ryujinx/Ryuhdr heritage and the dekuNukem and Switchbrew documentation
 credits, is reproduced in `third_party/renhdrum/NOTICE` and shipped as `licenses/NOTICE.RenHDrum.txt`. The build recipe and
 both hashes are in `third_party/renhdrum/SHA256SUMS`.
+
+## Recomp Achievements 1.2, events part (Recomp Achievements License 1.0; rcheevos and cJSON, MIT)
+
+Files: `third_party/recomp_achievements/` (unmodified copies from https://github.com/elripalda/RecompAchievements, commit
+3b95f14d195a56e24cc12608d52b408398bd561a: `rl_achievements.h`, `rl_achievements.c`, `rl_internal.h`, cJSON, and rcheevos' `include`,
+`src/runtime` and `src/util`). Copyright (c) 2026 Ripalda. Compiled into the runtime (`games/ObeliskChamber/ObeliskChamber_achieve.cpp`,
+`[fefw] achievements`) to send achievement events to RecompLauncher. Its licence lets a game released under the GPL use it under the
+GPL instead of its own terms; it gives no permission for launchers, so our launcher does not use it. Licence texts:
+`third_party/recomp_achievements/LICENSE`, `third_party/recomp_achievements/third_party/rcheevos/LICENSE` (RetroAchievements) and
+`third_party/recomp_achievements/third_party/cjson/LICENSE` (Dave Gamble and cJSON contributors).
 
 ## NVIDIA DLSS (nvngx_dlss.dll, not shipped)
 

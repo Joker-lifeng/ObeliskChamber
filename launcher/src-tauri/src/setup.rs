@@ -10,7 +10,7 @@
 //!            plus the installed mods' exefs/*.sites (lift_sites_file); not done while a mod has a site the build lacks
 //!   textures tools/textures/third_party: astc-encoder and bc7enc sources for the ASTC to BC7 transcoder (fetch_third_party.ps1)
 //!   exe      game-build/fefw/build/release/ObeliskChamber.exe (game-build/scripts/build_fefw.ps1)
-//!   harness  the shader translator (tools/shaders: Ryujinx sources staged, dotnet build)
+//!   harness  the shader translator (tools/shaders: our translator, derived from Ryujinx's; dotnet build)
 //!   shaders  work/shaders/spirv: shaders found in the romfs and main, translated to SPIR-V
 //!   ini      ObeliskChamber.ini in the run folder (settings.rs)
 //! Pause kills the running step's process tree; the build tools keep finished work (ninja, the harness's results.tsv).
@@ -46,13 +46,25 @@ pub const PACKAGE_STEPS: [(&str, &str); 3] = [
 /// The game's program ID (as Set up's fefw_build.py PROGRAM_ID): a mods/ folder named after another title's ID is skipped.
 pub const PROGRAM_ID: u64 = 0x04007EF01F8AE000;
 
+/// Whether `id` is the data id of one of the game's add-on contents (program ID + 0x1000 + index 1..0xFFF): mods in a folder named by
+/// it are laid over that DLC's files, as on Eden (runtime common.cpp mods_list).
+pub fn is_dlc_id(id: u64) -> bool {
+    id & !0xFFF == PROGRAM_ID + 0x1000 && id & 0xFFF != 0
+}
+
 /// Every path the setup and Play use, derived from the checkout (or the release package), the dump and the run folder.
 #[derive(Clone)]
 pub struct Paths {
     /// the checkout; in the release package, the install folder
     pub repo: PathBuf,
     pub exefs: PathBuf,
+    /// a patch dump's base exefs (dump.rs): sdk, subsdk0-2 and rtld come from there; None for a complete dump
+    pub base_exefs: Option<PathBuf>,
+    /// the romfs: a patch dump's base romfs, with `romfs_patch` (the update's changed and added files) laid over it ([fs] romfs_patch)
     pub romfs: PathBuf,
+    pub romfs_patch: Option<PathBuf>,
+    /// main's build ID of the dump (upper-case hex); empty when unknown
+    pub build: String,
     /// the dump's dlc/ folder (add-on content the player dumped), when it holds any
     pub dlc: Option<PathBuf>,
     pub game_dir: PathBuf,
@@ -64,7 +76,7 @@ pub struct Paths {
 }
 
 impl Paths {
-    fn in_game(&self, rel: &[&str]) -> PathBuf {
+    pub fn in_game(&self, rel: &[&str]) -> PathBuf {
         rel.iter().fold(self.game_dir.clone(), |p, r| p.join(r))
     }
     pub fn python(&self) -> PathBuf {
@@ -79,9 +91,10 @@ impl Paths {
             None => self.repo.join("game").join("dump").join("exefs"),
         }
     }
-    /// RomFS mods ([fs] mods): <run folder>/mods/<name>/romfs
+    /// RomFS mods ([fs] mods): <run folder>/mods/<name>/romfs for the newest update, mods-131072 for 131072 (layout.rs; Set up reads
+    /// the same folder: fefw_build.py mods_dir)
     pub fn mods(&self) -> PathBuf {
-        self.in_game(&["mods"])
+        crate::layout::with_suffix(&self.in_game(&["mods"]), crate::layout::suffix_of(&self.build))
     }
     pub fn libs(&self) -> PathBuf {
         self.repo.join("work").join("build").join("fefw")
@@ -278,12 +291,22 @@ fn site_mod(where_: &str) -> &str {
     where_.split('/').next().unwrap_or(where_)
 }
 
+/// The build of main 131072, whose sites stand in before the dump is prepared (own_sites_file).
+const FIRST_BUILD: &str = "DB93B0125F4850601D61C3EDDE012F8EB2ECFE77";
+
+/// recomp/games/fefw/builds/<build>/main.sites: the hook sites of main for the prepared dump's build (the first 20 bytes of main's build
+/// ID name the folder, as in config.py BUILDS); 131072's before the dump is prepared.
+fn own_sites_file(p: &Paths) -> PathBuf {
+    let bid = main_header(p).map(|h| h.0[..40].to_string()).unwrap_or_else(|| FIRST_BUILD.to_string());
+    p.repo.join("recomp").join("games").join("fefw").join("builds").join(bid).join("main.sites")
+}
+
 /// Mods with a hook site that the lifted module libraries lack (work/build/fefw/main.sites). Empty when
 /// all mod sites are present in main.sites, or when a .sites file has an error (reported by mod_sites_problem).
-/// When main.sites does not exist yet (before the first lift), compares against the base recomp/games/fefw/main.sites.
+/// When main.sites does not exist yet (before the first lift), compares against the build's own main.sites (own_sites_file).
 pub fn mods_missing_lift_sites(p: &Paths) -> Vec<String> {
     let site_file = p.libs().join("main.sites");
-    let base_file = p.repo.join("recomp").join("games").join("fefw").join("main.sites");
+    let base_file = own_sites_file(p);
     let check_file = if site_file.is_file() { &site_file } else { &base_file };
     let Some((_, lifted)) = read_site_list(check_file) else { return vec![] };
     let lifted: std::collections::HashSet<(String, u64)> = lifted.into_iter().collect();
@@ -321,7 +344,7 @@ fn mod_sites_problem(p: &Paths) -> Option<String> {
 /// Checkout: the site list the lift uses, main.sites plus the mods' sites (written only when it changes, since the lift depends on
 /// the file). Without mod sites it is main.sites itself. A problem in a .sites file stops Set up with its message.
 fn lift_sites_file(p: &Paths) -> Result<PathBuf, String> {
-    let own_path = p.repo.join("recomp").join("games").join("fefw").join("main.sites");
+    let own_path = own_sites_file(p);
     let extra = mod_sites(p)?;
     if extra.is_empty() {
         return Ok(own_path);
@@ -344,52 +367,125 @@ fn lift_sites_file(p: &Paths) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// The mods' exefs files (names, sizes, times): part of the release package's check key, so installing, updating or removing a code
-/// mod while the launcher runs asks fefw_build.py --check again.
+/// The mods' exefs files and mod.ini files (names, sizes, times), in mod folders up to four levels below mods/ as Set up finds them
+/// (packs too): part of the release package's check key, so installing, updating or removing a code mod, or changing its mod.ini
+/// (exefs on / off, patch_rules: Set up reads both), while the launcher runs asks fefw_build.py --check again.
 fn mods_exefs_stamp(p: &Paths) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    if let Ok(rd) = fs::read_dir(p.mods()) {
-        let mut files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
+    let mut files: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
+    let mut stack = vec![(p.mods(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
         for d in rd.flatten() {
-            for f in fs::read_dir(d.path().join("exefs")).into_iter().flatten().flatten() {
-                if let Ok(m) = f.metadata() {
-                    files.push((f.path(), m.len(), m.modified().ok()));
+            if !d.file_type().is_ok_and(|t| t.is_dir()) || d.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let dp = d.path();
+            if let Ok(m) = fs::metadata(dp.join("mod.ini")) {
+                files.push((dp.join("mod.ini"), m.len(), m.modified().ok()));
+            }
+            if ["romfs", "romfslite", "romfs_ext", "exefs"].iter().any(|k| dp.join(k).is_dir()) {
+                for f in fs::read_dir(dp.join("exefs")).into_iter().flatten().flatten() {
+                    if let Ok(m) = f.metadata() {
+                        files.push((f.path(), m.len(), m.modified().ok()));
+                    }
                 }
+            } else if depth < 3 {
+                stack.push((dp, depth + 1));
             }
         }
-        files.sort();
-        files.hash(&mut h);
     }
+    files.sort();
+    files.hash(&mut h);
     h.finish()
 }
 
 /// The last `fefw_build.py --check`: (done.json mtime and size, ObeliskChamber.exe mtime, the mods' exefs files, the game's
 /// ObeliskChamber.ini mtime: Set up reads `[mods] exefs_order` there) -> current. The tools do not change while the launcher runs and a
 /// finished build rewrites done.json, so one Python run per finished build, mod set and ini is enough.
-type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>);
-static BUILD_CHECK: Mutex<Option<(CheckKey, bool)>> = Mutex::new(None);
+type CheckKey = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>, String);
+/// (key, current, the check's reason: shown under the build step when it is not current)
+static BUILD_CHECK: Mutex<Option<(CheckKey, bool, String)>> = Mutex::new(None);
+
+/// Drops the remembered build check. An update installed from inside the launcher (update.rs) changes the tools while it runs, and
+/// the key above does not see that: without this, Play would start the old ObeliskChamber.exe against the new fefw_rt.dll.
+pub fn forget_build_check() {
+    *BUILD_CHECK.lock().unwrap() = None;
+}
 
 fn package_build_ok(p: &Paths) -> bool {
     let Some(tools) = &p.package else { return false };
     let done = p.in_game(&["build", "done.json"]);
     let (Ok(dm), true) = (fs::metadata(&done), p.exe().is_file()) else { return false };
-    let key: CheckKey = (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])));
-    if let Some((k, b)) = BUILD_CHECK.lock().unwrap().as_ref() {
+    let key: CheckKey =
+        (dm.modified().ok(), dm.len(), mtime(&p.exe()), mods_exefs_stamp(p), mtime(&p.in_game(&["ObeliskChamber.ini"])), p.build.clone());
+    if let Some((k, b, _)) = BUILD_CHECK.lock().unwrap().as_ref() {
         if *k == key {
             return *b;
         }
     }
     let mut cmd = Command::new(p.python());
     cmd.arg("-I").arg(tools.join("build").join("fefw_build.py")).arg("--check").arg("--game").arg(&p.game_dir);
+    cmd.arg("--exefs").arg(&p.exefs);   // the dump's version: an ObeliskChamber.exe built for the other one is not current
     // the build for this processor (cpu.rs): an ObeliskChamber.exe built for the other one is not current, so Set up rebuilds it
     if let Some(v) = crate::cpu::build_variant() {
         cmd.args(["--cpu", v]);
     }
     quiet(&mut cmd);
-    let ok = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    *BUILD_CHECK.lock().unwrap() = Some((key, ok));
+    let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+    // --check prints one JSON line {"current": ..., "reason": "..."}
+    let reason = out
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()))
+        .and_then(|v| v["reason"].as_str().map(String::from))
+        .unwrap_or_default();
+    *BUILD_CHECK.lock().unwrap() = Some((key, ok, reason));
     ok
+}
+
+/// Why the package build is not current ("" when it is): the same first two reasons as fefw_build.py check(), else the last check's.
+fn build_reason(p: &Paths) -> String {
+    if !p.exe().is_file() {
+        return "ObeliskChamber.exe is not built yet".into();
+    }
+    if !p.in_game(&["build", "done.json"]).is_file() {
+        return "ObeliskChamber.exe has no finished build record".into();
+    }
+    BUILD_CHECK.lock().unwrap().as_ref().filter(|(_, ok, _)| !ok).map(|(_, _, r)| r.clone()).unwrap_or_default()
+}
+
+/// After a Set up that a Rebuild started (forget_build) ends without a new build record, or when the launcher starts after one was
+/// closed: the old record goes back, so a working ObeliskChamber.exe is playable again (fefw_build.py links to a temporary file
+/// first, so a build that stopped leaves the old exe as it was). A new record makes the old one go.
+pub fn settle_rebuild(p: &Paths) {
+    let done = p.in_game(&["build", "done.json"]);
+    let prev = p.in_game(&["build", "done.json.prev"]);
+    if !prev.is_file() {
+        return;
+    }
+    if done.is_file() {
+        let _ = fs::remove_file(&prev);
+    } else if fs::rename(&prev, &done).is_ok() {
+        forget_build_check();
+    }
+}
+
+/// The Setup page's "Rebuild the game code": moves build/done.json aside, so the next Set up lifts and links ObeliskChamber.exe again
+/// (objects in build/objcache whose inputs did not change are reused, a damaged one is compiled again: fefw_build.py). For a
+/// game file removed by an antivirus or damaged, and for a player who wants a fresh build. Release package only.
+pub fn forget_build(p: &Paths) -> Result<(), String> {
+    if p.package.is_none() {
+        return Err("Rebuild is for the release package. In a checkout, delete the build folder or run the build again.".into());
+    }
+    let done = p.in_game(&["build", "done.json"]);
+    if done.is_file() {
+        let prev = p.in_game(&["build", "done.json.prev"]);
+        fs::rename(&done, &prev).map_err(|e| format!("cannot move {} aside: {e}", done.display()))?;
+    }
+    forget_build_check();
+    Ok(())
 }
 
 /// The release package's Python: tools/python/python.exe (the embeddable package) on Windows. On Linux tools/python/bin/python3
@@ -490,7 +586,7 @@ fn textures_ok(p: &Paths) -> bool {
     p.repo.join("tools").join("textures").join("third_party").join("astc-encoder").join("Source").join("astcenc.h").is_file()
 }
 
-const SHADER_TRANSLATOR_VERSION: u32 = 4; // 4: integer abs without SAbs, which hangs NVIDIA GPUs (#121); 3: real derivatives for the NVN2 shuffle pattern (#29 eyes); 2: portable 32-lane warps (game-build/release/fefw_build.py has the same number)
+const SHADER_TRANSLATOR_VERSION: u32 = 5; // 5: our own translator replaces the vendored Ryujinx one (output byte-identical to 4; translated again so every cache is ours); 4: integer abs without SAbs, which hangs NVIDIA GPUs (#121); 3: real derivatives for the NVN2 shuffle pattern (#29 eyes); 2: portable 32-lane warps (game-build/release/fefw_build.py has the same number)
 
 /// U1 (opt-in, for Intel testers): `[setup] intel_shaders = true` in ObeliskChamber.ini translates the shaders as Ryujinx does for
 /// Intel GPUs: 64-bit float math lowered to 32-bit and no barriers in divergent branches (upstream #45, for issue #81). Changing it
@@ -500,14 +596,94 @@ fn intel_shaders(p: &Paths) -> bool {
     matches!(ini.get("setup", "intel_shaders").map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("true" | "1" | "on" | "yes"))
 }
 
-fn shaders_ok(p: &Paths) -> bool {
-    let stamp = fs::read_to_string(p.shader_stamp()).unwrap_or_default();
-    let v: serde_json::Value = serde_json::from_str(&stamp).unwrap_or_default();
-    p.spirv().join("results.tsv").is_file()
-        && v["complete"].as_bool() == Some(true)
+// Each update's shaders: shader_cache/setup.json says which dump the translated shaders (spirv/, results.tsv) are from, and keeps a
+// record per main build under "versions", with that version's results.tsv as spirv/results-<build>.tsv. The .spv files are named by
+// their code's hash and the translator never deletes one another dump needs (only all of them, when it starts over), so a switch back
+// to a version translated before with this translator only puts its results.tsv back (use_version_shaders): no extraction, no
+// translation. A version's record counts only while spirv/journal.tsv starts with the line it was made under: the harness starts
+// over (deletes every .spv) exactly when that line changes (another translator build or other options; tools/shaders/harness/Batch.cs).
+
+fn shader_key(p: &Paths) -> String {
+    if p.build.is_empty() { "unknown".into() } else { p.build[..p.build.len().min(40)].to_ascii_uppercase() }
+}
+
+/// The first line of the harness's journal (its translator build and options), "" without one.
+fn journal_head(p: &Paths) -> String {
+    fs::read_to_string(p.spirv().join("journal.tsv")).ok().and_then(|t| t.lines().next().map(str::to_string)).unwrap_or_default()
+}
+
+fn read_shader_stamp(p: &Paths) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(p.shader_stamp()).unwrap_or_default()).unwrap_or_default()
+}
+
+/// Writes shader_cache/setup.json, making its folder first: on a new install shader_cache does not exist yet when translate_shaders
+/// marks the shaders unfinished (the extractor makes it later), and the write would fail Set up with "os error 3".
+fn write_shader_stamp(p: &Paths, v: &serde_json::Value) -> Result<(), String> {
+    let f = p.shader_stamp();
+    if let Some(dir) = f.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    fs::write(&f, v.to_string()).map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// The record of translated shaders for this dump (also the stamp's top level).
+fn shader_record(p: &Paths, crashed: usize) -> serde_json::Value {
+    serde_json::json!({ "complete": true, "translator_version": SHADER_TRANSLATOR_VERSION, "romfs": crate::dump::fwd(&p.romfs),
+                        "romfs_patch": p.romfs_patch.as_deref().map(crate::dump::fwd), "crashed": crashed, "intel_shaders": intel_shaders(p),
+                        "journal": journal_head(p) })
+}
+
+/// A record made from this dump with this translator. `same_journal`: also under the journal that is there now (a version's record
+/// that is not the active one: the translator may have started over since).
+fn record_ok(v: &serde_json::Value, p: &Paths, same_journal: bool) -> bool {
+    v["complete"].as_bool() == Some(true)
         && v["translator_version"].as_u64() == Some(SHADER_TRANSLATOR_VERSION as u64)
         && v["romfs"].as_str() == Some(crate::dump::fwd(&p.romfs).as_str())
+        && v["romfs_patch"].as_str() == p.romfs_patch.as_deref().map(crate::dump::fwd).as_deref()
         && v["intel_shaders"].as_bool().unwrap_or(false) == intel_shaders(p)
+        && (!same_journal || v["journal"].as_str().is_some_and(|j| !j.is_empty() && j == journal_head(p)))
+}
+
+fn version_results(p: &Paths) -> PathBuf {
+    p.spirv().join(format!("results-{}.tsv", shader_key(p)))
+}
+
+/// The translated shaders are this dump's: the active ones (the stamp's top level, from this main build or from a stamp of a release
+/// before the per-version records), or this version's record with its results.tsv kept (use_version_shaders puts it back).
+fn shaders_ok(p: &Paths) -> bool {
+    let v = read_shader_stamp(p);
+    let key = shader_key(p);
+    let active = v["build"].as_str().map_or(true, |b| b == key);
+    p.spirv().join("results.tsv").is_file()
+        && ((active && record_ok(&v, p, false)) || (record_ok(&v["versions"][&key], p, true) && version_results(p).is_file()))
+}
+
+/// A switch back to a version translated before: its results.tsv goes back in place (copied only when it differs, so the lighting
+/// edit's stamp stays) and its record becomes the active one.
+fn use_version_shaders(r: &Runner, p: &Paths) -> Result<(), String> {
+    let mut v = read_shader_stamp(p);
+    let key = shader_key(p);
+    // the active shaders are this version's already (a stamp from before the per-version records has no build); a stamp left by a
+    // translation that stopped (complete false) is not, whatever results.tsv holds
+    let active = v["build"].as_str().map_or(true, |b| b == key) && record_ok(&v, p, false);
+    if active || !record_ok(&v["versions"][&key], p, true) {
+        return Ok(());
+    }
+    let saved = version_results(p);
+    let Ok(want) = fs::read(&saved) else { return Ok(()) };
+    let live = p.spirv().join("results.tsv");
+    if fs::read(&live).ok().as_deref() != Some(want.as_slice()) {
+        fs::write(&live, &want).map_err(|e| format!("{}: {e}", live.display()))?;
+    }
+    let rec = v["versions"][&key].clone();
+    let versions = v["versions"].take();
+    let mut top = rec;
+    top["build"] = serde_json::Value::String(key.clone());
+    top["versions"] = versions;
+    v = top;
+    write_shader_stamp(p, &v)?;
+    r.log(vec![format!("Using the shaders translated earlier for this version (main {key}): nothing to find or translate.")]);
+    Ok(())
 }
 
 /// What the edited lighting shader was made from: the tool and the translated shaders. A stamp that differs (a new launcher, shaders
@@ -589,7 +765,13 @@ pub fn steps(p: &Paths, running: Option<&str>) -> Vec<StepState> {
             id: id.to_string(),
             title: title.to_string(),
             state: if running == Some(*id) { "running".into() } else if done(id) { "done".into() } else { "todo".into() },
-            detail: if *id == "lift" && p.package.is_none() { missing_sites_detail(p) } else { String::new() },
+            detail: if *id == "lift" && p.package.is_none() {
+                missing_sites_detail(p)
+            } else if *id == "build" && p.package.is_some() && !done(id) {
+                build_reason(p)
+            } else {
+                String::new()
+            },
         })
         .collect()
 }
@@ -630,19 +812,29 @@ pub(crate) fn host_env(cmd: &mut Command) {
 
 /// What host_env changes in `vars` (an environment with an AppImage's APPDIR in it): (name, new value), None removes it.
 pub(crate) fn appimage_fixes(vars: &[(String, String)]) -> Vec<(String, Option<String>)> {
-    // only an AppImage's AppRun: on Windows (';' lists) or with an APPDIR some other program set, nothing is touched
-    if !cfg!(target_os = "linux") || !vars.iter().any(|(k, v)| k == "APPIMAGE" && !v.is_empty()) {
+    // only an AppImage's AppRun: on Windows (';' lists) or with an APPDIR some other program set, nothing is touched. RecompLauncher
+    // starts an AppImage's AppRun unpacked, without APPIMAGE (it sets RECOMPLAUNCHER=1): its APPDIR is the game's folder, and the
+    // AppRun's library and Python paths into it are dropped the same way
+    let has = |name: &str, f: &dyn Fn(&str) -> bool| vars.iter().any(|(k, v)| k == name && f(v));
+    let mounted = has("APPIMAGE", &|v| !v.is_empty());
+    let unpacked = !mounted && has("RECOMPLAUNCHER", &|v| v.trim() == "1");
+    if !cfg!(target_os = "linux") || !(mounted || unpacked) {
         return vec![];
     }
     let Some(appdir) = vars.iter().find(|(k, _)| k == "APPDIR").map(|(_, d)| d.trim_end_matches('/').to_string()).filter(|d| d.len() > 1) else {
         return vec![];
     };
+    // unpacked, APPDIR is the game's folder, which RecompLauncher's own variables (RECOMPLAUNCHER_DATA, the setup step's TMPDIR, TEMP
+    // and TMP) and the player's launch options also point into: only the AppRun's entries go, by whole path, and those stay
+    let mine = |p: &str| if unpacked { p == appdir || p.starts_with(&format!("{appdir}/")) } else { p.contains(&appdir) };
     let mut out = vec![];
     for (k, v) in vars {
         if matches!(k.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD" | "PYTHONHOME" | "PYTHONPATH" | "PYTHONDONTWRITEBYTECODE" | "PERLLIB") {
             out.push((k.clone(), None));
-        } else if v.contains(&appdir) {
-            let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !p.contains(&appdir)).collect();
+        } else if unpacked && (k.starts_with("RECOMPLAUNCHER") || matches!(k.as_str(), "TMPDIR" | "TEMP" | "TMP")) {
+            continue;
+        } else if v.split(':').any(&mine) {
+            let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !mine(p)).collect();
             out.push((k.clone(), (!kept.is_empty()).then(|| kept.join(":"))));
         }
     }
@@ -660,8 +852,11 @@ pub(crate) fn quiet(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // its own process group, so kill_tree ends everything it starts (the lifter's workers, the compilers)
-        cmd.process_group(0);
+        // its own process group, so kill_tree ends everything it starts (the lifter's workers, the compilers). Not under RecompLauncher
+        // (`--prepare`, nothing here cancels): its Cancel ends the setup step's process group, which then takes these along
+        if !std::env::var("RECOMPLAUNCHER").is_ok_and(|v| v.trim() == "1") {
+            cmd.process_group(0);
+        }
     }
 }
 
@@ -865,7 +1060,7 @@ pub fn check_tools(package: bool) -> Vec<Tool> {
         ("Ninja", find_tool(&["ninja.exe"], &[local_appdata(r"Microsoft\WinGet\Links\ninja.exe")]), "winget install Ninja-build.Ninja"),
         ("uv (Python)", find_tool(&["uv.exe"], &[local_appdata(r"Microsoft\WinGet\Links\uv.exe")]), "winget install astral-sh.uv"),
         (".NET SDK", find_tool(&["dotnet.exe"], &[pf(r"dotnet\dotnet.exe")]), ".NET 10 SDK (winget install Microsoft.DotNet.SDK.10)."),
-        ("Git", find_tool(&["git.exe"], &[pf(r"Git\cmd\git.exe")]), "winget install Git.Git (fetches the shader translator's sources)."),
+        ("Git", find_tool(&["git.exe"], &[pf(r"Git\cmd\git.exe")]), "winget install Git.Git (fetches the texture transcoder's sources)."),
     ];
     items
         .into_iter()
@@ -893,12 +1088,6 @@ fn clang_major(exe: &Path) -> Option<u32> {
     rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
-/// The Ryujinx source tree the shader translator is built from (MIT). `RYUBING_DIR`, else `<repo>/work/refs/ryubing`, cloned on
-/// first use from the project's public repository.
-const RYUBING_GIT: &str = "https://git.ryujinx.app/ryubing/ryujinx.git";
-/// The revision tools/shaders' patches were made against (tools/shaders/scripts/setup_ryujinx.ps1).
-const RYUBING_COMMIT: &str = "a82350bb774f70fcbd41c9987bf67a3775409963";
-
 fn run_package_steps(r: &Runner, p: &Paths, tools: &Path, jobs: usize) -> Result<bool, String> {
     let game = &p.game_dir;
     fs::create_dir_all(game).map_err(|e| format!("cannot create {}: {}", game.display(), e))?;
@@ -908,6 +1097,9 @@ fn run_package_steps(r: &Runner, p: &Paths, tools: &Path, jobs: usize) -> Result
     if !package_build_ok(p) {
         let mut c = Command::new(p.python());
         c.arg("-I").arg(tools.join("build").join("fefw_build.py")).arg("--exefs").arg(&p.exefs).arg("--game").arg(game);
+        if let Some(b) = &p.base_exefs {
+            c.arg("--base-exefs").arg(b);
+        }
         c.args(["--jobs", &jobs.to_string()]);
         let variant = crate::cpu::build_variant();
         if let Some(v) = variant {
@@ -947,6 +1139,7 @@ fn corpus_marker(p: &Paths) -> serde_json::Value {
     serde_json::json!({
         "translator_version": SHADER_TRANSLATOR_VERSION,
         "romfs": crate::dump::fwd(&p.romfs),
+        "romfs_patch": p.romfs_patch.as_deref().map(crate::dump::fwd),
         "exefs": crate::dump::fwd(&p.plain_exefs()),
         "main": file_stamp(&p.plain_exefs().join("main")),
         "extractor": file_stamp(&p.extractor()),
@@ -965,6 +1158,7 @@ fn crashed_shaders(p: &Paths) -> usize {
 
 /// Finds the shaders in the romfs and main and translates them to SPIR-V (both modes).
 fn shader_steps(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<bool, String> {
+    use_version_shaders(r, p)?;
     if !shaders_ok(p) && !translate_shaders(r, p, jobs, cwd)? {
         return Ok(false);
     }
@@ -975,7 +1169,23 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
     if !p.harness().is_file() {
         return Err(format!("The shader translator is missing ({}).", crate::dump::fwd(&p.harness())));
     }
-    let _ = fs::remove_file(p.shader_stamp());
+    // this version's record goes, and the active shaders count as unfinished until the translation ends; other versions' records stay
+    let mut st = read_shader_stamp(p);
+    let key = shader_key(p);
+    let mut versions = match st["versions"].take() {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    versions.remove(&key);
+    // a record from other translator options or another translator build: the harness starts over for this run (journal.tsv header)
+    // and deletes every .spv, so that version is translated again too when it is set up next (record_ok compares the journal line)
+    let intel_now = intel_shaders(p);
+    versions.retain(|_, r| {
+        r["translator_version"].as_u64() == Some(SHADER_TRANSLATOR_VERSION as u64) && r["intel_shaders"].as_bool().unwrap_or(false) == intel_now
+    });
+    let _ = fs::remove_file(version_results(p));
+    st = serde_json::json!({ "complete": false, "versions": versions.clone() });
+    write_shader_stamp(p, &st)?;
     // The corpus is deleted once the shaders are translated, so one that is still there is from a Set up that stopped in
     // the translation. Its marker (written only after the extractor finished) says which dump and extractor made it.
     let marker = p.corpus().join("setup-corpus.json");
@@ -987,6 +1197,9 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
         let _ = fs::remove_file(&marker);
         let mut c = Command::new(p.python());
         c.arg("-I").arg(p.extractor()).arg("--romfs").arg(&p.romfs).arg("--main").arg(p.plain_exefs().join("main"));
+        if let Some(rp) = &p.romfs_patch {
+            c.arg("--romfs-patch").arg(rp);   // the update's own shader files, over the base's (a patch dump: dump.rs)
+        }
         c.arg("--exefs").arg(p.plain_exefs()).arg("--out").arg(p.corpus()).args(["--jobs", &jobs.min(8).to_string(), "--progress"]);
         if !r.run("shaders", "Finding the shaders in your romfs", c, cwd)? {
             return Ok(false);
@@ -1030,8 +1243,13 @@ fn translate_shaders(r: &Runner, p: &Paths, jobs: usize, cwd: &Path) -> Result<b
         r.log(vec![format!("{crashed} shaders crashed the translator and were left out; the game draws without them (status \"crash\" in {}).",
                            crate::dump::fwd(&p.spirv().join("results.tsv")))]);
     }
-    let stamp = serde_json::json!({ "complete": true, "translator_version": SHADER_TRANSLATOR_VERSION, "romfs": crate::dump::fwd(&p.romfs), "crashed": crashed, "intel_shaders": intel });
-    fs::write(p.shader_stamp(), stamp.to_string()).map_err(|e| e.to_string())?;
+    let rec = shader_record(p, crashed);
+    fs::copy(p.spirv().join("results.tsv"), version_results(p)).map_err(|e| format!("{}: {e}", version_results(p).display()))?;
+    versions.insert(key.clone(), rec.clone());
+    let mut stamp = rec;
+    stamp["build"] = serde_json::Value::String(key);
+    stamp["versions"] = serde_json::Value::Object(versions);
+    write_shader_stamp(p, &stamp)?;
     // the corpus is only the extractor's output for the translator: several GB the game never reads
     let _ = fs::remove_dir_all(p.corpus());
     Ok(true)
@@ -1061,6 +1279,9 @@ fn run_steps(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> {
     if !exefs_ok(p) {
         let mut c = Command::new(&py);
         c.arg("-I").arg("tools/nso/prepare_exefs.py").arg("--exefs").arg(&p.exefs).arg("--out").arg(p.plain_exefs());
+        if let Some(b) = &p.base_exefs {
+            c.arg("--base-exefs").arg(b);
+        }
         if !r.run("exefs", "Reading the game code from your dump", c, repo)? {
             return Ok(false);
         }
@@ -1089,28 +1310,7 @@ fn run_steps(r: &Runner, p: &Paths, jobs: usize) -> Result<bool, String> {
         }
     }
     if !p.harness().is_file() || !shaders_ok(p) {
-        let staged = repo.join("tools").join("shaders").join("third_party").join("ryubing");
-        if !staged.is_dir() {
-            let src = std::env::var("RYUBING_DIR").map(PathBuf::from).unwrap_or_else(|_| repo.join("work").join("refs").join("ryubing"));
-            if !src.is_dir() {
-                let git = find_tool(&["git.exe"], &[]).ok_or("Git was not found; it is needed once to fetch the shader translator's sources.")?;
-                let mut c = Command::new(&git);
-                c.args(["clone", "--filter=blob:none", "--no-checkout", RYUBING_GIT]).arg(&src);
-                if !r.run("harness", "Fetching the Ryujinx shader translator sources (MIT)", c, repo)? {
-                    return Ok(false);
-                }
-                let mut c = Command::new(&git);
-                c.arg("-C").arg(&src).args(["checkout", RYUBING_COMMIT]);
-                if !r.run("harness", "Checking out the translator's tested revision", c, repo)? {
-                    return Ok(false);
-                }
-            }
-            let mut c = Command::new(powershell());
-            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools\\shaders\\scripts\\setup_ryujinx.ps1", "-Ryubing"]).arg(&src);
-            if !r.run("harness", "Staging the translator sources", c, repo)? {
-                return Ok(false);
-            }
-        }
+        // The translator's sources are in the repo (tools/shaders/translate/NxShaderTranslator.csproj, derived from Ryubing's, MIT).
         let mut c = Command::new("dotnet");
         c.args(["build", "tools\\shaders\\harness\\SpirvHarness.csproj", "-c", "Release"]);
         if !r.run("harness", "Building the shader translator", c, repo)? {
@@ -1205,6 +1405,9 @@ pub fn run(shared: &Arc<Shared>, p: &Paths, jobs: usize, emit: &(dyn Fn(Progress
             Progress { state: "error".into(), message: e, ..Default::default() }
         }
     };
+    if p.package.is_some() {
+        settle_rebuild(p);
+    }
     *shared.progress.lock().unwrap() = end.clone();
     end
 }
@@ -1243,6 +1446,94 @@ mod tests {
         assert!(same_build("45EAC7636FFC32C7", "")); // no build ID known: assume it
     }
 
+    /// A new install has no shader_cache folder when translate_shaders first writes the stamp.
+    #[test]
+    fn shader_stamp_on_a_new_install() {
+        let root = std::env::temp_dir().join(format!("fefw-stamp-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let p = Paths {
+            repo: root.join("repo"),
+            exefs: root.join("dump"),
+            base_exefs: None,
+            romfs: root.join("base_romfs"),
+            romfs_patch: None,
+            build: FIRST_BUILD.into(),
+            dlc: None,
+            game_dir: root.join("play"),
+            package: None,
+            lighting_edit: false,
+        };
+        assert!(!p.shader_stamp().parent().unwrap().exists());
+        write_shader_stamp(&p, &serde_json::json!({ "complete": false })).unwrap();
+        assert_eq!(read_shader_stamp(&p)["complete"], serde_json::json!(false));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two versions' translated shaders: after both were translated once, a switch puts the other's results.tsv back without
+    /// translating; another translator build, or translator options, make the other version count as not translated.
+    #[test]
+    fn shaders_per_version() {
+        let root = std::env::temp_dir().join(format!("fefw-shaders-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mk = |build: &str, patch: Option<PathBuf>| Paths {
+            repo: root.join("repo"),
+            exefs: root.join("dump"),
+            base_exefs: None,
+            romfs: root.join("base_romfs"),
+            romfs_patch: patch,
+            build: build.into(),
+            dlc: None,
+            game_dir: root.join("play"),
+            package: None,
+            lighting_edit: false,
+        };
+        let old = mk(FIRST_BUILD, None);
+        let new = mk("BDE67CF40E0FE77113188F3AA9D01DD545C6B536", Some(root.join("patch_romfs")));
+        fs::create_dir_all(old.spirv()).unwrap();
+        fs::create_dir_all(old.shader_stamp().parent().unwrap()).unwrap();
+        fs::write(old.spirv().join("journal.tsv"), "# spirv_harness journal\t1\tabc\t--no-val\n").unwrap();
+        // as translate_shaders leaves it: the version's results kept beside results.tsv, its record active and under "versions"
+        let finish = |p: &Paths, results: &str| {
+            fs::write(p.spirv().join("results.tsv"), results).unwrap();
+            fs::copy(p.spirv().join("results.tsv"), version_results(p)).unwrap();
+            let mut v = read_shader_stamp(p);
+            let mut versions = match v["versions"].take() { serde_json::Value::Object(m) => m, _ => serde_json::Map::new() };
+            versions.insert(shader_key(p), shader_record(p, 0));
+            let mut top = shader_record(p, 0);
+            top["build"] = serde_json::Value::String(shader_key(p));
+            top["versions"] = serde_json::Value::Object(versions);
+            fs::write(p.shader_stamp(), top.to_string()).unwrap();
+        };
+        assert!(!shaders_ok(&old));
+        finish(&old, "old\n");
+        assert!(shaders_ok(&old));
+        assert!(!shaders_ok(&new));
+        finish(&new, "new\n");
+        assert!(shaders_ok(&new));
+        assert!(shaders_ok(&old)); // its record and results are kept
+        let shared = Arc::new(Shared::default());
+        let (emit, emit_log) = (|_: Progress| {}, |_: Vec<String>| {});
+        let r = Runner { shared: &shared, emit: &emit, emit_log: &emit_log, log_file: Mutex::new(None), log_path: root.join("setup.log") };
+        use_version_shaders(&r, &old).unwrap();
+        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), "old\n");
+        assert_eq!(read_shader_stamp(&old)["build"].as_str(), Some(FIRST_BUILD));
+        assert!(shaders_ok(&old) && shaders_ok(&new));
+        // a translation of the other version that stopped: the stamp says not complete, results.tsv may be anything
+        let mut v = read_shader_stamp(&old);
+        let versions = v["versions"].take();
+        fs::write(old.shader_stamp(), serde_json::json!({ "complete": false, "versions": versions }).to_string()).unwrap();
+        fs::write(old.spirv().join("results.tsv"), "other\n").unwrap();
+        use_version_shaders(&r, &old).unwrap();
+        assert_eq!(fs::read_to_string(old.spirv().join("results.tsv")).unwrap(), "old\n");
+        assert!(shaders_ok(&old));
+        // the harness started over (another translator build or other options: a new journal line): the version that is not active
+        // is translated again
+        fs::write(old.spirv().join("journal.tsv"), "# spirv_harness journal\t1\tdef\t--no-val\n").unwrap();
+        assert!(shaders_ok(&old));
+        assert!(!shaders_ok(&new));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A run folder with one code mod: its sites are reported until the exe's site list has them, and the lift's list adds them.
     #[test]
     fn mod_sites_against_the_build() {
@@ -1253,7 +1544,10 @@ mod tests {
         let p = Paths {
             repo: repo.clone(),
             exefs: root.join("dump"),
+            base_exefs: None,
             romfs: root.join("dump"),
+            romfs_patch: None,
+            build: String::new(),
             dlc: None,
             game_dir: game.clone(),
             package: None,
@@ -1265,7 +1559,7 @@ mod tests {
         nso[0x40..0x54].copy_from_slice(&[0xDB, 0x93, 0xB0, 0x12, 0x5F, 0x48, 0x50, 0x60, 0x1D, 0x61, 0xC3, 0xED, 0xDE, 0x01, 0x2F, 0x8E, 0xB2, 0xEC, 0xFE, 0x77]);
         fs::create_dir_all(p.plain_exefs()).unwrap();
         fs::write(p.plain_exefs().join("main"), &nso).unwrap();
-        let own = repo.join("recomp").join("games").join("fefw").join("main.sites");
+        let own = repo.join("recomp").join("games").join("fefw").join("builds").join(FIRST_BUILD).join("main.sites");
         fs::create_dir_all(own.parent().unwrap()).unwrap();
         fs::write(&own, "# hook sites of main\ninline 0x71007bf1c0\nmidhook 0x710188bd30\n").unwrap();
         let ex = game.join("mods").join("Some_Mod").join("exefs");

@@ -1,6 +1,8 @@
 import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { makeBugReport } from '../bugreport.js';
 import { t } from '../i18n.js';
 import { statusText, stepTitle } from '../rusttext.js';
+import { countOn } from '../experimental.js';
 
 const hex = (c) => '0x' + (c >>> 0).toString(16).toUpperCase().padStart(8, '0');
 
@@ -42,6 +44,42 @@ function reportHtml(s) {
       ${files.length ? `<div class="row wrap" style="margin-top: var(--space-4)">${files
         .map((f) => `<button class="btn" data-open="${esc(f.name)}">${icon('file-text')}${esc(f.name)}${f.fresh && f.name !== 'ObeliskChamber.log' ? esc(t('play.fileNew')) : ''}</button>`)
         .join('')}</div>` : ''}
+      ${s.crashed ? `<div class="row" style="margin-top: var(--space-4)"><button class="btn" id="bug-report" data-help="${esc(t('about.report.text'))}">${icon('archive')}${esc(t('about.report.make'))}</button></div>` : ''}
+    </div>`;
+}
+
+const when = (secs) => (secs ? new Date(secs * 1000).toLocaleString() : '');
+const mb = (b) => (b >= 1024 ** 2 ? `${(b / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+
+/* Saves (saves.rs): the save folder, its backups in save-backups/, and Back up now, Restore, Import. */
+function savesHtml(sv, running, busy) {
+  if (!sv) return '';
+  const dis = running || busy ? 'disabled' : '';
+  const last = sv.backups[0];
+  const opts = sv.backups
+    .map((b) => `<option value="${esc(b.name)}">${esc(when(b.made_at))} · ${esc(t(`play.saves.reason.${b.reason}`))} · ${esc(t('play.saves.files', { count: b.files, size: mb(b.bytes) }))}</option>`)
+    .join('');
+  return `
+    <div class="card">
+      <h2>${icon('archive')}${esc(t('play.saves.title'))}</h2>
+      <dl class="kv">
+        <dt>${esc(t('play.saves.folder'))}</dt>
+        <dd>${sv.root ? `<div class="path">${esc(sv.root)}</div>${sv.root_exists ? '' : `<span class="faint">${esc(t('play.saves.none'))}</span>`}` : `<span class="faint">${esc(t('play.saves.unknown'))}</span>`}</dd>
+        <dt>${esc(t('play.saves.last'))}</dt>
+        <dd>${last ? esc(`${when(last.made_at)} · ${t(`play.saves.reason.${last.reason}`)}`) : `<span class="faint">${esc(t('play.saves.noBackups'))}</span>`}</dd>
+      </dl>
+      <div class="row wrap">
+        <button class="btn" id="saves-backup" data-help="${esc(t('play.saves.backupHint'))}" ${dis || !sv.root_exists ? 'disabled' : ''}>${icon('archive')}${esc(t('play.saves.backup'))}</button>
+        <button class="btn" id="saves-open" ${sv.backups.length ? '' : 'disabled'}>${icon('folder-open')}${esc(t('play.saves.open'))}</button>
+        <button class="btn" id="saves-import" data-help="${esc(t('play.saves.importHint'))}" ${dis || !sv.root ? 'disabled' : ''}>${icon('download')}${esc(t('play.saves.import'))}</button>
+      </div>
+      ${sv.backups.length ? `<div class="row wrap">
+        <select id="saves-pick" aria-label="${esc(t('play.saves.pick'))}" ${dis}>${opts}</select>
+        <button class="btn" id="saves-restore" data-help="${esc(t('play.saves.restoreHint'))}" ${dis}>${icon('history')}${esc(t('play.saves.restore'))}</button>
+      </div>` : ''}
+      ${sv.auto_error ? `<div class="banner warn">${icon('triangle-alert')}<div>${esc(t('play.saves.autoFailed', { error: sv.auto_error }))}</div></div>` : ''}
+      ${sv.elsewhere ? `<div class="banner info">${icon('info')}<div>${esc(t('play.saves.elsewhere', { path: sv.elsewhere }))}</div></div>` : ''}
+      <p class="faint">${esc(t('play.saves.note'))}</p>
     </div>`;
 }
 
@@ -54,6 +92,23 @@ export async function render(el, ctx) {
   // Linux: ObeliskChamber.exe as a non-Steam game (steam.rs)
   let steam = await api('steam_status').catch(() => ({ available: false }));
   let addingSteam = false;
+  let saves = ov.repo_ok ? await api('saves_info').catch(() => null) : null;
+  let savesBusy = false;
+  // Experimental features turned on (settings Experimental tab): a chip by the install title says how many.
+  const expOn = ov.repo_ok ? await api('read_settings').then((d) => countOn(d.game || {})).catch(() => 0) : 0;
+  async function savesAct(fn, okText) {
+    savesBusy = true;
+    draw();
+    try {
+      const r = await fn();
+      if (r !== false) toast(okText(r), 'ok');
+    } catch (e) {
+      toast(errText(e), 'error');
+    }
+    saves = await api('saves_info').catch(() => saves);
+    savesBusy = false;
+    draw();
+  }
 
   function draw() {
     const running = status.state === 'running' || status.state === 'building';
@@ -61,6 +116,7 @@ export async function render(el, ctx) {
     if (!ov.repo_ok) problems.push(t('play.problemRepo'));
     else if (!cfg.dump_dir) problems.push(t('play.problemNoDump'));
     else if (!chosen) problems.push(t('play.problemBadDump', { path: cfg.dump_dir, errors: report.errors.join(' ') }));
+    else if (!setup.complete && ov.exe_gone && setup.progress.state !== 'running') problems.push(t('play.exeGone'));
     else if (!setup.complete) problems.push(t(setup.progress.state === 'running' ? 'play.problemSetupRunning' : 'play.problemSetupUnfinished'));
     const ready = problems.length === 0;
     const left = setup ? setup.steps.filter((x) => x.state !== 'done').map((x) => stepTitle(x)) : [];
@@ -70,13 +126,14 @@ export async function render(el, ctx) {
     el.innerHTML = `
       <div class="page">
         ${problems.map((p) => `<div class="banner danger">${icon('circle-x')}<div>${esc(p)}</div></div>`).join('')}
+        ${ov.not_writable ? `<div class="banner danger">${icon('circle-x')}<div>${esc(t('common.notWritable', { path: ov.game_dir }))}</div></div>` : ''}
 
         <button id="play" tabindex="-1" hidden ${ready && !running ? '' : 'disabled'}></button>
         ${buildHtml(status)}
         ${reportHtml(status)}
 
         <div class="card">
-          <h2>${icon('hard-drive')}${esc(t('play.install'))}${ready || running || status.state === 'exited' ? statusChip(status) : ''}<span class="grow"></span>${problems.length && ov.repo_ok ? `<button class="btn primary" id="to-setup">${icon(chosen ? 'hammer' : 'folder-open')}${esc(t(chosen ? 'play.openSetup' : 'play.chooseFiles'))}</button>` : ''}</h2>
+          <h2>${icon('hard-drive')}${esc(t('play.install'))}${ready || running || status.state === 'exited' ? statusChip(status) : ''}${expOn ? `<button class="chip warn" id="exp-chip" data-help="${esc(t('play.expOnHint'))}">${icon('flask-conical')}${esc(expOn === 1 ? t('play.expOnOne') : t('play.expOn', { count: expOn }))}</button>` : ''}<span class="grow"></span>${problems.length && ov.repo_ok ? `<button class="btn primary" id="to-setup">${icon(chosen ? 'hammer' : 'folder-open')}${esc(t(chosen ? 'play.openSetup' : 'play.chooseFiles'))}</button>` : ''}</h2>
           <dl class="kv">
             <dt>${esc(t('play.gameFiles'))}</dt>
             <dd>${chosen ? `${esc(chosen.kind === 'update' ? t('common.update', { version: chosen.version }) : chosen.kind === 'base' ? t('common.baseGame') : t('common.folder'))}<div class="path">${esc(chosen.path)}</div>` : `<span class="faint">${esc(t('common.notSet'))}</span>`}</dd>
@@ -96,11 +153,13 @@ export async function render(el, ctx) {
             ${steam.available ? `<button class="btn" id="add-steam" title="${esc(t('play.addToSteamHint'))}" ${ov.exe_exists && !addingSteam ? '' : 'disabled'}>${icon(addingSteam ? 'loader-circle' : 'gamepad-2', addingSteam ? 'spin' : '')}${esc(t(steam.added ? 'play.updateSteam' : 'play.addToSteam'))}</button>` : ''}
           </div>
         </div>
+        ${savesHtml(saves, running, savesBusy)}
         <p class="faint">${esc(t('play.footer'))}</p>
       </div>`;
     refreshIcons();
     el.querySelector('#play')?.addEventListener('click', () => api('play').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#to-setup')?.addEventListener('click', () => ctx.go('setup'));
+    el.querySelector('#exp-chip')?.addEventListener('click', () => ctx.go('settings', { tab: 'experimental' }));
     el.querySelector('#open-dir')?.addEventListener('click', () => api('open_game_dir').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#open-mods')?.addEventListener('click', () => api('open_mods_dir').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#build-pipelines')?.addEventListener('click', () => api('build_pipelines', { force: false }).catch((e) => toast(errText(e), 'error')));
@@ -117,15 +176,33 @@ export async function render(el, ctx) {
       addingSteam = false;
       draw();
     });
+    el.querySelector('#saves-backup')?.addEventListener('click', () =>
+      savesAct(() => api('saves_backup_now'), (b) => t('play.saves.backedUp', { name: b.name })),
+    );
+    el.querySelector('#saves-open')?.addEventListener('click', () => api('saves_open_backups').catch((e) => toast(errText(e), 'error')));
+    el.querySelector('#saves-restore')?.addEventListener('click', async () => {
+      const name = el.querySelector('#saves-pick')?.value;
+      const b = saves.backups.find((x) => x.name === name);
+      if (!b || !(await ctx.confirm(t('play.saves.restoreAsk', { when: when(b.made_at) }), t('play.saves.restore'), t('common.no')))) return;
+      savesAct(() => api('saves_restore', { name }), (kept) => (kept ? t('play.saves.restoredKept', { name: kept.name }) : t('play.saves.restored')));
+    });
+    el.querySelector('#saves-import')?.addEventListener('click', async () => {
+      const path = await api('saves_pick_import').catch((e) => (toast(errText(e), 'error'), null));
+      if (!path || !(await ctx.confirm(t('play.saves.importAsk', { path }), t('play.saves.import'), t('common.no')))) return;
+      savesAct(() => api('saves_import', { path }), (kept) => (kept ? t('play.saves.importedKept', { name: kept.name }) : t('play.saves.imported')));
+    });
+    el.querySelector('#bug-report')?.addEventListener('click', () => makeBugReport());
     el.querySelectorAll('[data-open]').forEach((b) =>
       b.addEventListener('click', () => api('open_game_file', { name: b.dataset.open }).catch((e) => toast(errText(e), 'error'))),
     );
   }
 
-  ctx.onStatus((s) => {
+  ctx.onStatus(async (s) => {
     // a pipeline build that ended without starting the game: say how it went
     if (status.state === 'building' && s.state === 'idle' && s.message) toast(statusMsg(s), 'ok');
+    const ended = (status.state === 'running' || status.state === 'building') && s.state !== 'running' && s.state !== 'building';
     status = s;
+    if (ended) saves = await api('saves_info').catch(() => saves); // the backup made before this run
     draw();
   });
   ctx.help(t('play.intro'));

@@ -148,12 +148,24 @@ class Env:
         # (a stub reached by BL that takes its input in x9..x11 or returns its result in w16; a loop whose `subs` and `b.ne` are in two
         # stubs joined by a B). Without them every register and the flags meet the context at each call and return, as on an emulator.
         self.plain = []
+        # --layout (Set up, [mods] cross_file_jumps): how Eden lays the modules out, back to back in load order (rtld, main, subsdk0..9, sdk;
+        # loader/deconstructed_rom_directory.cpp, each at the previous one's end, page-aligned data + bss: loader/nso.cpp LoadModule).
+        # [(name, our base, Eden offset, image size)]. Mods written for an emulator may branch, or form an ADR / ADRP address, from one
+        # module into the next by a PC-relative offset that only holds in that layout; here each module sits at its own far base, so
+        # such a target in mod-patched code is mapped through the layout (pcrel). Unmodded code never reaches outside its module.
+        self.layout = []
+        # --entries: extra function entries Set up found from mod code (another module's code reaching a cave here; code a mod wrote in
+        # .data and reached by a branch): [(lo, hi)] of those in data, kept as code ranges (is_code), sorted
+        self.code_extra = []
         self.pads = []                # sorted landing pad addresses
         self.catchers = set()         # entries of functions entered through nx_catch_call
         self.eh_starts = set()        # entries of functions that have an LSDA
+        self.cfa_cs = set()           # 'nvlocal': entries whose CFI computes the CFA from one of x19..x28 (load_eh)
+        self.cs_alien = frozenset()   # 'nvlocal': functions that touch x19..x28 before saving them (touches_cs_unsaved)
+        self.last_cs_alien = False    # touches_cs_unsaved of the function lift_function lifted last
         self._syms = None
         # function-level optimisation of the output (opt.py): the game config's `opt`, or NXRECOMP_OPT (comma-separated: flags, xregs,
-        # vregs; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
+        # vregs, nvlocal ...; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
         o = os.environ.get('NXRECOMP_OPT')
         self.opt = frozenset(x for x in (o.split(',') if o is not None else self.cfg.opt) if x and x != 'none')
         self.opt_flag_notes = []
@@ -163,17 +175,39 @@ class Env:
         # cross-shard inlining (GameConfig.inline_edges): caller -> [callees] that get a static copy in the caller's shard
         self.inline_edges = {}
         if self.cfg.inline_edges and getattr(self.cfg, 'dir', None):
-            with open(os.path.join(self.cfg.dir, self.cfg.inline_edges), encoding='utf-8') as f:
-                for line in f:
-                    t = line.split('#', 1)[0].split()
-                    if len(t) == 2:
-                        self.inline_edges.setdefault(int(t[0], 16), []).append(int(t[1], 16))
+            path = os.path.join(self.cfg.dir, self.cfg.inline_edges)
+            for n, line in enumerate(self._lines(path), 1):
+                t = line.split('#', 1)[0].split()
+                if len(t) == 2:
+                    self.inline_edges.setdefault(self._hexaddr(t[0], path, n, line), []).append(self._hexaddr(t[1], path, n, line))
         if self.cfg.hot_order and getattr(self.cfg, 'dir', None):
-            with open(os.path.join(self.cfg.dir, self.cfg.hot_order), encoding='utf-8') as f:
-                for line in f:
-                    t = line.split('#', 1)[0].split()
-                    if t:
-                        self.hot_rank.setdefault(int(t[0], 16), len(self.hot_rank))
+            path = os.path.join(self.cfg.dir, self.cfg.hot_order)
+            for n, line in enumerate(self._lines(path), 1):
+                t = line.split('#', 1)[0].split()
+                if t:
+                    self.hot_rank.setdefault(self._hexaddr(t[0], path, n, line), len(self.hot_rank))
+
+    @staticmethod
+    def _damaged(path, where):
+        raise SystemExit('%s (in recomp/games/fefw) %s: the file was changed or damaged. Extract the ObeliskChamber zip again '
+                         'into a new folder and run Set up again.' % (os.path.basename(path), where))
+
+    @staticmethod
+    def _lines(path):
+        """The lines of hot.txt / inline.txt; bytes that are not UTF-8 stop the lift with a message that names the file."""
+        try:
+            with open(path, encoding='utf-8') as f:
+                return f.readlines()
+        except UnicodeDecodeError:
+            Env._damaged(path, 'has bytes that are not text')
+
+    @staticmethod
+    def _hexaddr(tok, path, n, line):
+        """A guest address from a hot.txt / inline.txt line; a damaged file (a bad download or extraction) stops the lift with a message that names it."""
+        try:
+            return int(tok, 16)
+        except ValueError:
+            Env._damaged(path, 'line %d (%r)' % (n, line.rstrip()))
 
     def section_attr(self, entry):
         """The section attribute of a function in the hot list (GameConfig.hot_order), else ''."""
@@ -220,11 +254,39 @@ class Env:
             return None
         return self.plt_info[self.plt_slot[target]]
 
+    # ---- code ranges and module layout
+    def is_code(self, addr):
+        """Whether addr is code of this module: .text, or a range of mod code in data that Set up listed (--entries)."""
+        if self.text_lo <= addr < self.text_hi:
+            return True
+        i = bisect.bisect_right(self.code_extra, (addr, 1 << 64)) - 1
+        return i >= 0 and self.code_extra[i][0] <= addr < self.code_extra[i][1]
+
+    @property
+    def code_hi(self):
+        """End of this module's code: .text, or past it the last range of mod code in data."""
+        return max([self.text_hi] + [hi for _, hi in self.code_extra])
+
+    def pcrel(self, pc, target):
+        """A PC-relative target (B, BL, B.cond, CBZ, TBZ, ADR, ADRP page, LDR literal) of the instruction at pc, mapped to this build's
+        module bases when it leaves this module from mod-patched code and lands in another module in Eden's layout (self.layout). Any
+        other target (every target of the game's own code) is returned as it is."""
+        if not self.layout or self.base <= target < self.img.end or not self.holds_plain(pc, pc + 4):
+            return target
+        me = next((m for m in self.layout if m[1] == self.base), None)
+        if me is None:
+            return target
+        t = me[2] + (pc - self.base) + (target - pc)       # the target as an offset in Eden's layout
+        for name, base, off, size in self.layout:
+            if off <= t < off + size:
+                return base + (t - off)
+        return target
+
     # ---- direct calls
     def call(self, target):
         if target in self.overrides:
             return 'h_%s(c);' % self.overrides[target]
-        if not (self.text_lo <= target < self.text_hi):
+        if not self.is_code(target):
             return 'call_indirect(c, 0x%xULL);' % target          # another module / not code of this one
         self.wanted.setdefault(target, None)
         return 'f_%x(c);' % target
@@ -256,7 +318,17 @@ class Env:
         if entry in self.ends:
             return self.ends[entry]
         i = bisect.bisect_right(self.starts, entry)
-        return self.starts[i] if i < len(self.starts) else self.text_hi
+        return min(self.starts[i] if i < len(self.starts) else self.code_hi, self.region_end(entry))
+
+    def region_end(self, addr):
+        """The end of the code range holding addr: .text's end for text, the range's end for mod code in data. Without code ranges
+        in data (every build without them) no bound at all, so function ends are as they always were."""
+        if not self.code_extra:
+            return 1 << 64
+        if self.text_lo <= addr < self.text_hi:
+            return self.text_hi
+        i = bisect.bisect_right(self.code_extra, (addr, 1 << 64)) - 1
+        return self.code_extra[i][1] if i >= 0 and addr < self.code_extra[i][1] else self.text_hi
 
     # ---- exception data
     def load_eh(self):
@@ -288,6 +360,17 @@ class Env:
         self.pads = sorted(pads)
         self.catchers = catchers
         self.eh_starts = starts
+        if 'nvlocal' in self.opt:
+            # the unwinder computes a frame's CFA from the context's copy of its CFA register (runtime eh/unwind.cpp); under
+            # 'nvlocal' x19..x28 are not in the context, so a function that uses one of them as its CFA register keeps the plain code
+            for f in fdes:
+                try:
+                    rows = ehmod.cfi_rows(rd, f, cies[f.cie])
+                except (ValueError, KeyError, IndexError):
+                    self.cfa_cs.add(self.base + f.start)       # unreadable CFI: keep the plain code
+                    continue
+                if any(19 <= r[1] <= 28 for r in rows):
+                    self.cfa_cs.add(self.base + f.start)
         return fdes
 
     def _terminate_pad(self, pad):
@@ -338,6 +421,38 @@ _LOOP_SIDE = re.compile(r'\b(?:wr(?:8|16|32|64|128)|f_[0-9a-f]+|call_indirect|ho
                         r'stx(?:p)?(?:8|16|32|64)|__atomic_\w+|guest_unimpl|guest_trap)\(')
 
 
+def add_entries(env, entries, log=print):
+    """--entries (Set up, [mods] cross_file_jumps): function entries found in mod code, as absolute (entry, end) pairs; end 0 = none known.
+    An entry in .text is returned, for lift_module to treat as a branch target discovery found (its end is the next known entry). An
+    entry outside .text (code a mod wrote in .data) needs its end: [entry, end) becomes a code range of this module (Env.code_extra)
+    and a listed function. Entries outside the image are dropped. -> [text entries not yet listed]."""
+    added, text = 0, []
+    for a, end in entries:
+        if env.text_lo <= a < env.text_hi:
+            if a not in env.ends and a & 3 == 0:
+                text.append(a)
+                added += 1
+        elif env.base <= a and end > a and end <= env.img.end:
+            env.code_extra.append((a, end))
+            env.ends[a] = end
+            added += 1
+    env.code_extra = merge_ranges(env.code_extra)
+    env.starts = sorted(env.ends)
+    if added:
+        log('mod entries from Set up: %d (%d code range(s) in data)' % (added, len(env.code_extra)))
+    return sorted(set(text))
+
+
+def merge_ranges(rs):
+    out = []
+    for lo, hi in sorted(rs):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
 def loop_barriers(lines):
     index = {pc: k for k, (pc, _) in enumerate(lines)}
     out = list(lines)
@@ -353,9 +468,61 @@ def loop_barriers(lines):
     return out
 
 
+# Imports that read or write a caller's x19..x28 outside the AAPCS64 (setjmp / longjmp, ucontext, fibers): a caller of one keeps the
+# plain code under 'nvlocal', so the context holds its own registers when the import looks at them.
+_NON_ABI_IMPORT = re.compile(r'setjmp|longjmp|getcontext|setcontext|swapcontext|makecontext|Fiber', re.I)
+_DIRECT_CALL = re.compile(r'\bf_([0-9a-f]+)\(c\);')
+
+
+def calls_non_abi_import(env, text):
+    """True when the lifted text calls a PLT stub of an import _NON_ABI_IMPORT names."""
+    for mt in _DIRECT_CALL.finditer(text):
+        name = env.plt_symbol(int(mt.group(1), 16))
+        if name is not None:
+            if isinstance(name, bytes):
+                name = name.decode('latin-1')
+            if _NON_ABI_IMPORT.search(name):
+                return True
+    return False
+
+
+# 'nvlocal': a lifted function that touches one of x19..x28 before saving it is not an AAPCS64 callee for those registers: a cold part of a split function or a MachineOutliner function (OUTLINED_FUNCTION_n, reached by bl or b) runs in
+# its caller's frame and reads or sets the caller's callee-saved registers. Such a function keeps the plain code, and so does every
+# function that calls or tail calls it, so the context holds the caller's registers there. The test is on the plain lifted text, in
+# text order: the first mention of each register must be a save, a store of it to the guest stack (base sp or x29: the prologue's
+# stp / str). A store to any other base (an outlined `stp x19, x20, [x0, #16]`), a plain write first (a restore-only outlined
+# epilogue, a noreturn function that never saves) and an inline site or mid hook before the first save (a callout may read the
+# caller's registers) all count as touches: a false one costs only speed.
+_CS_SAVE_BLOCK = re.compile(r'\{[^{}]*\buint64_t a = c->x\[(?:29|31)\][^{}]*\}')
+_CS_SAVE_X = re.compile(r'wr64\(a(?: \+ \d+)?, c->x\[(19|2[0-8])\]\)')
+_CS_ANY_X = re.compile(r'c->x\[(19|2[0-8])\]')
+_CS_CALLOUT = re.compile(r'\bnx_site_(?:inline|midhook)\(')
+
+
+def touches_cs_unsaved(text):
+    """True when, for some register of x19..x28, its first mention in the plain lifted text is not a save to the guest stack, or an
+    inline site / mid hook comes before the function's first save (see the comment above)."""
+    saves = {}                                       # register -> position of its first stack save
+    for b in _CS_SAVE_BLOCK.finditer(text):
+        for m in _CS_SAVE_X.finditer(b.group(0)):
+            saves.setdefault(int(m.group(1)), b.start() + m.start())
+    touches = [(m.start(), int(m.group(1))) for m in _CS_ANY_X.finditer(text)]
+    first_save = min(saves.values()) if saves else None
+    for m in _CS_CALLOUT.finditer(text):
+        if first_save is None or m.start() < first_save:
+            return True
+    for pos, key in touches:
+        at = saves.get(key)
+        # a save's own mention of the register lies inside the save, after the position recorded for it
+        if at is None or pos < at:
+            return True
+    return False
+
+
 def lift_function(env, entry):
     """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)])."""
     img = env.img
+    env.last_cs_alien = False                        # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
     if env.full and env.plt_entry(entry):
         sym, shndx, value = env.plt_entry(entry)
         if shndx:                                    # symbol defined inside this module
@@ -369,7 +536,9 @@ def lift_function(env, entry):
     if rep is not None:
         body, words = rep
         have = tuple(env.word(entry + 4 * i) for i in range(len(words)))
-        if have == tuple(words):
+        # a mod's exefs patch anywhere in the function keeps the lifted original, so the patch takes effect (the native routine
+        # would ignore it); it is reported with the mismatches below
+        if have == tuple(words) and not env.holds_plain(entry, env.extent(entry)):
             sec = env.section_attr(entry)
             orig = ''
             if 'NX_ORIG' in body:            # the body may hand the call to the lifted original: o_<entry>, in the same unit
@@ -439,7 +608,7 @@ def lift_function(env, entry):
     last = lines[-1][1]
     ends_open = not last.startswith(TAILS)
     listed = env.ends
-    if ends_open and end < env.text_hi and end in listed:
+    if ends_open and (env.is_code(end) if env.code_extra else end < env.text_hi) and end in listed:
         out.append('  f_%x(c); return;' % end)           # falls through into the next listed function
         env.wanted.setdefault(end, None)
     elif ends_open:
@@ -454,6 +623,8 @@ def lift_function(env, entry):
         out.append('  default: if (jt == lr0) return; call_indirect(c, jt); return; }')
     out.append('}')
     text = '\n'.join(out)
+    if 'nvlocal' in env.opt:
+        env.last_cs_alien = touches_cs_unsaved(text)
     if env.opt:
         modded = env.holds_plain(entry, end)
         text, info = opt.optimize(text, flags_abi='flags' in env.opt and not modded, xregs='xregs' in env.opt,
@@ -462,9 +633,151 @@ def lift_function(env, entry):
             env.opt_flag_notes.append((entry, bool(info.get('flag_entry')), bool(info.get('flag_after_call'))))
         if 'tregs' in env.opt and not info.get('skipped') and not modded:
             text, _ = opt.temps_local(text, env.nonabi)
+        # 'nvlocal': x19..x28 in locals; boundary functions keep the plain code (opt.callee_saved_local)
+        # (not with 'xregs': it would declare gx19..gx28 too)
+        if 'nvlocal' in env.opt and 'xregs' not in env.opt and not info.get('skipped') and not modded and not two \
+                and not fn.has_br_fallback and entry not in env.nonabi and entry not in env.cfa_cs \
+                and entry not in env.cs_alien and not env.last_cs_alien and entry not in env.cfg.nvlocal_plain \
+                and not calls_non_abi_import(env, text):
+            # a call or tail call of a cs_alien function returns the text unchanged, as a branch into a piece does
+            text, _ = opt.callee_saved_local(text, env.nonabi | env.cs_alien)
     if two:
         text += '\n%svoid f_%x(Ctx *__restrict NX_NOESC c) { %s }' % (sec, entry, 'nx_catch_call(c, u_%x);' % entry if entry in env.catchers else 'u_%x(c, 0);' % entry)
     return text, len(lines), bad, [(lp, entry) for lp in pads]
+
+
+# ---------------------------------------------------------------------------------------------------- mod code reached by address
+ADRP_ADD_WINDOW = 8                  # instructions after an ADRP searched for the ADD that completes the address
+
+
+def may_write_reg(x, r):
+    """Whether instruction word x may change general register r, or ends the run of code after an ADRP of it (when unsure, yes):
+    B / BL, BR / BLR / RET (a call may clobber it); SVC (results in x0..x7); outside loads and stores, an instruction whose Rd
+    (bits 0-4) is r. Loads and stores: a load whose destination (Rt, or Rt2 of a pair) is r; a base r written back (pre / post
+    index); the status register (Rs) of a store-exclusive; CAS / CASP's Rs (and Rs + 1), and the pair exclusives conservatively.
+    A store's source (`stp x0, x9, [sp]`) and a plain load or store off r (`ldr w0, [x8, :lo12:g]`) leave it alone. The ADRP + ADD
+    readers (recomp/nxrecomp/program.py adrp_add_targets, game-build/release/fefw_build.py address_targets and pcrel_targets) share it."""
+    if x & 0x7C000000 == 0x14000000 or x & 0xFF9FFC1F == 0xD61F0000 or x & 0xFFE0001F == 0xD4000001:
+        return True
+    rt, rn, rt2, rs = x & 31, (x >> 5) & 31, (x >> 10) & 31, (x >> 16) & 31
+    if x & 0x0A000000 != 0x08000000:     # not a load or store
+        return rt == r
+    gpr = not x & 0x04000000             # V clear: Rt / Rt2 are general registers
+    if x & 0x3F000000 == 0x08000000:     # exclusives, LDAR / STLR, CAS / CASP
+        if x & 0x00200000:               # o1: CAS, CASP, LDXP / STXP
+            return r in (rt, rt2, rs, (rs + 1) & 31)
+        return r == (rt if x & 0x00400000 else rs)          # L: the loaded register; else a store-exclusive's status
+    if x & 0x3A000000 == 0x28000000:     # LDP / STP (bit 22: load, bit 23: written back)
+        return (gpr and bool(x & 0x00400000) and r in (rt, rt2)) or (r == rn and bool(x & 0x00800000))
+    if x & 0x3B000000 == 0x18000000:     # load literal
+        return gpr and r == rt
+    if x & 0x3B200C00 == 0x38200000:     # atomic memory operations (LDADD, SWP, ...): Rt gets the old value
+        return gpr and r == rt
+    if x & 0x3A000000 == 0x38000000:     # single register: opc (bits 23-22) 00 is a store
+        load = gpr and bool(x & 0x00C00000) and r == rt
+        back = x & 0x3B200000 == 0x38000000 and bool(x & 0x400) and r == rn      # 9-bit offset, bits 11-10 01 post / 11 pre index
+        return load or back
+    if x & 0xBE000000 == 0x0C000000:     # SIMD LD1..LD4 / ST1..ST4 (bit 23: post index)
+        return r == rn and bool(x & 0x00800000)
+    return r in (rt, rn, rt2, rs)        # anything else: when unsure, yes
+
+
+def adrp_add_targets(word, a, rd, hi):
+    """The page offsets of the ADDs (64-bit, immediate, unshifted) that read rd after the ADRP at a, up to address hi: a mod may make
+    several addresses from one page (`adrp x9, p; add x0, x9, #f; add x1, x9, #g`). Stops where rd may stop holding the page
+    (may_write_reg: `ldr x9, [x9, #lo]`, `ldp x0, x9, [sp]`, a writeback of x9, a MOV, a branch, call or return)."""
+    out = []
+    b = a + 4
+    while b < hi:
+        x = word(b)
+        if x & 0xFFC00000 == 0x91000000 and (x >> 5) & 31 == rd:
+            out.append((x >> 10) & 0xFFF)
+            if x & 31 == rd:
+                break
+        elif may_write_reg(x, rd):
+            break
+        b += 4
+    return out
+
+
+def mod_code_refs(env):
+    """Entries into code that mods patched in (env.plain) that funcs.analyse does not list. Mostly code reached without a branch: the
+    game or the mod takes the code's address and calls it later through a register. Taken:
+      - a relocated pointer (R_AARCH64_RELATIVE in DT_RELA, or DT_RELR with the value in place) whose target a mod patched, or whose
+        slot a mod wrote (a mod that points a virtual function or a callback somewhere edits the pointer in data): then any target in text;
+      - an ADR, or an ADRP and an ADD of the same register a few instructions later, in bytes a mod patched, whose target is
+        mod-patched bytes where code can start;
+      - an LDR (literal, 64-bit) in mod-patched bytes whose 8-byte literal is the address of, or the offset in main of, mod-patched
+        bytes where code can start (a pointer the mod loads and calls through BR / BLR);
+      - a B or BL in mod-patched bytes to mod-patched bytes: discovery would find it anyway, but listed here its jump tables get resolved.
+    funcs.analyse can't see these for an NSO whose MOD0 record is far from the start (Fortune's Weave's main: in rodata), since
+    it counts everything up to the MOD0 record as header and drops heuristic starts there; lift discovery only follows branches.
+    Without these entries pointer-reached code is never lifted and the call traps ("indirect call to an address that is not a known
+    function"). A build without exefs patches gets nothing here and lifts as before.
+    -> sorted guest addresses that are not function entries yet."""
+    if not env.plain:
+        return []
+    known = env.ends
+    out = set()
+
+    def take(t):
+        if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known and env.holds_plain(t, t + 4):
+            out.add(t)
+
+    def take_code(t):
+        # an ADR / ADRP + ADD in mod code also makes the addresses of the mod's data (strings, tables) put in padding: take only an
+        # address where code can start, at the start of mod-patched bytes or after an instruction that never falls through
+        # (ret / br / b / brk / udf), and not a zero word; lifting data as a function would make discovery follow whatever its words decode to
+        if not (env.text_lo <= t < env.text_hi) or t % 4 or env.word(t) == 0:
+            return
+        p = env.word(t - 4) if t - 4 >= env.text_lo else 0
+        if not env.holds_plain(t - 4, t) or (p & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000) or p & 0xFC000000 == 0x14000000 \
+                or p & 0xFFE0001F == 0xD4200000 or p & 0xFFFF0000 == 0:
+            take(t)
+
+    def take_any(t):
+        if env.text_lo <= t < env.text_hi and t % 4 == 0 and t not in known:
+            out.add(t)
+    # the pointer a mod wrote: for DT_RELR the value in the slot (the loader adds the base to it), for DT_RELA the addend in the table
+    # (the loader overwrites the slot); such a pointer counts wherever it points, even into the middle of a game function
+    dt = getattr(env.img, 'dt', {})
+    rela_at, n_rela = (env.base + dt[7], dt[8] // 24) if 7 in dt else (None, 0)
+    for i, (off, info, addend) in enumerate(env.img.relocs()):
+        if (info & 0xffffffff) == 0x403:
+            slot = env.base + off if off < env.base else off
+            written = env.holds_plain(rela_at + 24 * i + 16, rela_at + 24 * i + 24) if i < n_rela else env.holds_plain(slot, slot + 8)
+            if written:
+                take_any(env.base + addend)
+            else:
+                take(env.base + addend)
+    for lo, hi in env.plain:
+        a = max(lo & ~3, env.text_lo)
+        while a < min(hi, env.text_hi):
+            w = env.word(a)
+            if w & 0x7C000000 == 0x14000000:                  # B / BL into mod code: listed now so its jump tables get resolved
+                imm = w & 0x3FFFFFF
+                take_code(a + 4 * (imm - (1 << 26) if imm & (1 << 25) else imm))
+            elif w & 0xFF000000 == 0x58000000:                # LDR Xt, =literal: a pointer in a literal pool (`ldr x16, =f; br x16`)
+                imm = (w >> 5) & 0x7FFFF
+                lit = a + 4 * (imm - (1 << 19) if imm & (1 << 18) else imm)
+                if env.text_lo <= lit and lit + 8 <= env.text_hi:
+                    v = env.word(lit) | env.word(lit + 4) << 32
+                    take_code(v)                                # an address as main has it here (it is not relocated)
+                    if v < env.text_hi - env.text_lo:
+                        take_code(env.base + v)                 # or an offset in main the code adds the base to
+            elif w & 0x1F000000 == 0x10000000:                # ADR / ADRP
+                imm = ((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)
+                if imm & (1 << 20):
+                    imm -= 1 << 21
+                rd = w & 31
+                if not w & 0x80000000:                          # ADR
+                    take_code(a + imm)
+                else:                                           # ADRP: every ADD (64-bit, immediate, unshifted) of rd after it
+                    page = (a & ~0xFFF) + (imm << 12)
+                    for b in adrp_add_targets(env.word, a, rd, min(env.text_hi, a + 4 * (ADRP_ADD_WINDOW + 1))):
+                        take_code(page + b)
+            a += 4
+    return sorted(out)
 
 
 # ---------------------------------------------------------------------------------------------------- whole module
@@ -472,7 +785,7 @@ def make_env(spec):
     """Rebuild an Env in a worker from a picklable spec."""
     img = open_image(spec)
     from .config import load_game
-    cfg = load_game(spec.get('game'))
+    cfg = load_game(spec.get('game'), spec)
     env = Env(img, cfg)
     env.module_index = module_index_of(cfg, spec)
     if spec.get('patches'):
@@ -487,6 +800,10 @@ def make_env(spec):
     env.plain = [(img.base + lo, img.base + hi) for lo, hi in spec.get('plain', ())] if spec.get('plain') else []
     env.pads = spec['pads']
     env.catchers = set(spec['catchers'])
+    env.cfa_cs = set(spec.get('cfa_cs', ()))
+    env.cs_alien = frozenset(spec.get('cs_alien', ()))
+    env.layout = [tuple(m) for m in spec.get('layout') or ()]
+    env.code_extra = [tuple(r) for r in spec.get('code_extra') or ()]
     env.full = True
     return env
 
@@ -523,13 +840,16 @@ def _worker_scan(entries):
     env = _worker_env
     env.wanted = collections.OrderedDict()
     total = bad = 0
+    alien = {}
     for a, end in entries:
         if end is not None:
             env.ends[a] = end
-        _, n, b, _ = lift_function(env, a)
+        t, n, b, _ = lift_function(env, a)
         total += n
         bad += len(b)
-    return total, bad, list(env.wanted)
+        if 'nvlocal' in env.opt:
+            alien[a] = (env.last_cs_alien, [int(x, 16) for x in _DIRECT_CALL.findall(t)])
+    return total, bad, list(env.wanted), alien
 
 
 def _worker_text(entries):
@@ -589,7 +909,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     from .config import load_game
     t0 = time.time()
     img = open_image(spec)
-    cfg = load_game(spec.get('game'))
+    cfg = load_game(spec.get('game'), spec)
     env = Env(img, cfg)
     env.module_index = module_index_of(cfg, spec)
     if spec.get('patches'):
@@ -599,17 +919,43 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     env.plain = [(img.base + lo, img.base + hi) for lo, hi in spec.get('plain', ())] if spec.get('plain') else []
     if env.plain:
         log('mod-patched bytes: %d range(s); the functions holding them are lifted without flags / tregs' % len(env.plain))
+    env.layout = [tuple(m) for m in spec.get('layout') or ()]
     env.compute_starts()
+    mod_entries = add_entries(env, spec.get('entries') or (), log)
+    if mod_entries:                       # each ends at the next entry, as a branch target discovery finds (and may shrink later)
+        order = sorted(set(env.starts) | set(mod_entries))
+        for a in mod_entries:
+            i = bisect.bisect_right(order, a)
+            env.ends[a] = min(order[i] if i < len(order) else env.text_hi, env.text_hi)
+        env.starts = sorted(env.ends)
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
+    # mod code that funcs.analyse can't list (mod_code_refs; nothing without exefs patches): listed before the jump tables are resolved,
+    # so a switch in it gets its table too, and lifted as discovery's found entries are (each ends at the next known entry)
+    # A seed inside a listed function is held back until after the jump tables are resolved: listed, it would take the function's later
+    # `br`s from it in jumptables.resolve (owner by bisect), and their tables would not resolve; it is added as a found entry instead
+    seeds = mod_code_refs(env)
+    late = []
+    if seeds:
+        heads = sorted(env.ends)
+        early = []
+        for a in seeds:
+            k = bisect.bisect_right(heads, a) - 1
+            (late if k >= 0 and a < env.ends[heads[k]] else early).append(a)
+        order = sorted(set(env.ends) | set(early))
+        for a in early:
+            i = bisect.bisect_right(order, a)
+            env.ends[a] = order[i] if i < len(order) else env.text_hi
+        log('mod code: %d entr%s from pointers, adr / adrp and branches in mod-patched bytes (%d inside game functions)'
+            % (len(seeds), 'y' if len(seeds) == 1 else 'ies', len(late)))
     env.starts = sorted(env.ends)
     env.load_eh()
     from . import jumptables
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers))
+    spec = dict(spec, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
@@ -623,15 +969,24 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # A found entry has no exact end (no FDE covers it): it ends at the next known entry and falls through into it. Each round can
         # find entries inside earlier found ones (code without unwind tables); those shrink and are scanned again, so no stretch of
         # code is lifted into more than one function.
-        found, listed = set(), set()
+        found, listed = set(seeds) | set(mod_entries), set()
+        if late:                           # seeds inside listed functions (see above): found entries from the first round
+            known |= set(late)
+            order = sorted(known)
+            for a in late:
+                i = bisect.bisect_right(order, a)
+                env.ends[a] = order[i] if i < len(order) else env.text_hi
+            pending = sorted(set(pending) | set(late))
+        alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
-            for n, b, wanted in mapper(_worker_scan, parts):
+            for n, b, wanted, al in mapper(_worker_scan, parts):
                 total += n
                 bad += b
-                new.update(w for w in wanted if w not in known and env.text_lo <= w < env.text_hi)
+                alien_of.update(al)
+                new.update(w for w in wanted if w not in known and env.is_code(w))
             all_funcs += [a for a in pending if a not in listed]
             listed.update(pending)
             log('discovery: %d functions, %d extra branch targets  (%.1fs)' % (len(pending), len(new), time.time() - t0))
@@ -641,7 +996,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             again = []
             for a in found:
                 i = bisect.bisect_right(order, a)
-                end = order[i] if i < len(order) else env.text_hi
+                end = order[i] if i < len(order) else env.code_hi
+                end = min(end, env.region_end(a))
                 if env.ends.get(a) != end:
                     if a in env.ends and a not in new:
                         again.append(a)
@@ -655,7 +1011,21 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # they are most of what discovery finds (5,509 branches to one stub in Fortune's Weave's main).
         nonabi = sorted(a for a in found | set(env.sites['midhook']) | set(env.sites['entryhook']) if env.plt_symbol(a) is None)
         # workers must know the new entries too (their extents are by the next start): rebuild the spec
-        if len(all_funcs) != len(starts) or nonabi:
+        nonabi_set = set(nonabi)
+        cs_alien = []
+        if 'nvlocal' in env.opt:
+            # also a function that branches into a piece of another listed function (a cold part returning into its hot part through
+            # a nonabi entry): the piece reads the hot part's x19..x28, so the hot part (this function's caller) must keep the plain code
+            fde = sorted(a for a in all_funcs if a not in found)
+            def piece_of_other(t, a):
+                i = bisect.bisect_right(fde, t) - 1
+                return i >= 0 and fde[i] != t and fde[i] != a and t < env.ends.get(fde[i], fde[i])
+            cs_alien = sorted(a for a, (v, calls) in alien_of.items()
+                              if v or any(t in nonabi_set and piece_of_other(t, a) for t in calls))
+            log('nvlocal: %d functions touch x19..x28 unsaved or branch into another function; they and their callers stay plain'
+                % len(cs_alien))
+        if len(all_funcs) != len(starts) or nonabi or cs_alien:
+            spec['cs_alien'] = cs_alien
             spec['nonabi'] = nonabi
             spec['ends'] = {a: env.ends.get(a, env.extent(a)) for a in all_funcs}
             if pool:
@@ -715,7 +1085,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     replaced = sum(1 for a in all_funcs if a in env.cfg.inline_replace) - len(mism)
     if env.cfg.inline_replace and (replaced or mism):
         log('%s: inline_replace: %d functions replaced by native routines%s' % (img.name, replaced, (
-            '; NOT replaced (instruction words differ, lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
+            '; NOT replaced (instruction words differ or a mod patches the function; lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
     return {'functions': len(all_funcs), 'files': files, 'instructions': insns, 'not_translated': bad, 'opt_flag_notes': sorted(notes),
             'replace_mismatch': sorted(mism)}
 
@@ -767,7 +1137,7 @@ def write_module_files(env, outdir, all_funcs, resume, catchers):
     m.append('extern const uint32_t nxmod_%s_abi;' % name)
     m.append('const uint32_t nxmod_%s_abi = NXRECOMP_ABI_VERSION;' % name)
     m.append('const NxModule nxmod_%s = { "%s", %du, 0x%xULL, 0x%xULL, fns, %d, syms, %d, resume, %d, %s };'
-             % (name, img.name, env.module_index, env.base, env.text_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
+             % (name, img.name, env.module_index, env.base, env.code_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
     m.append('}')
     m.append('')
     _write_if_changed(os.path.join(outdir, 'module_%s.cpp' % name), '\n'.join(m))

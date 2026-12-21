@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: the recomp's settings as a screen of the game's own ([fefw] native_options, default on). "Recomp Options"
 // under + > System (ObeliskChamber_sysmenu.cpp) opens a second copy of the game's Options screen whose rows and tabs are ours: Display, Graphics,
-// Frame Rate, Audio. No lifted-code site is needed: everything goes through the game's vtables.
+// Frame Rate, Audio, Accessibility ([fefw] options_accessibility_tab; the game's tab bar has room for four, narrow_tabs makes five fit).
+// No lifted-code site is needed: everything goes through the game's vtables.
 //
-// The game's Options screen (main of update 131072; names after the community decompilation's, addresses are this build's):
+// The game's Options screen (main of update 131072, 1.2.0's in ObeliskChamber_build.h; names after the community decompilation's, addresses are 131072's):
 //   create                0x16a3f80(parent, 0, flag)  allocates the menu (0x440 bytes, class ProcConfigMenu, vtable 0x20ba658, 143 slots), sets its
 //                         three tabs (PageTab at +0x290: last index, index, previous) and the per-tab cursor vectors (+0x310, +0x328: one
 //                         int per tab), makes the process, then calls slot 128 (builds the rows) and slot 129 (shows the current tab's rows)
@@ -21,7 +22,7 @@
 //   text                  0x1594ed0(layout, pane, utf8) sets a text box to a plain string (0x1594de0 is the same by message id)
 //
 // So: slot 128 of the game's menu vtable points at a thunk. Opened from our entry, it gives the new menu a vtable of ours (a copy with slots
-// 84, 88, 114 and 142 replaced), a fourth tab, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
+// 84, 88, 114 and 142 replaced), its tabs past the game's three, and one ListMenuItem per row below with a vtable of ours (a copy with slots 2, 39, 40 and 70
 // replaced), so labels, values and help are plain strings and the values are the recomp's. Opened by the game, the thunk runs the game's.
 // Every row is a choice row: numbers step through fixed values.
 #include <algorithm>
@@ -35,11 +36,14 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "ObeliskChamber_game.h"
+#include "ObeliskChamber_build.h"
 #include "ObeliskChamber_presets.h"
+#include "extras/temporal.h"   // temporal_ffx_version_changed (FSR Version)
 #include "nxrt/abi.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
@@ -60,18 +64,59 @@ namespace nxrt::games::ObeliskChamber {
 namespace {
 constexpr const char* kTag = "fefw.optmenu";
 // functions
-constexpr uint64_t kCreate = 0x16a3f80, kBuild = 0x16a4a00, kOnInit = 0x16a4620, kHelp = 0x16a4710, kMinus = 0x16a48e0, kKeyHelp = 0x16a5940;
-constexpr uint64_t kAllocate = 0x652310, kAddItem = 0x1714cc0, kVecAppend = 0x6e7500, kGetPart = 0x1592df0, kSetupText = 0x171aec0;
-constexpr uint64_t kReleaseWeak = 0x1a41fb0, kSetText = 0x1594ed0, kFindAlign = 0x1596b80, kAlignUpdate = 0x56b600, kArrow = 0x15d1600;
-constexpr uint64_t kMapNotify = 0x82a660, kItemNext = 0x16a6a40, kItemPrev = 0x16a6b10, kItemValue = 0x16a6d50, kTabInvoke = 0x16a5d30;
+const auto& kCreate = g_build.optmenu.kCreate;
+const auto& kBuild = g_build.optmenu.kBuild;
+const auto& kOnInit = g_build.optmenu.kOnInit;
+const auto& kHelp = g_build.optmenu.kHelp;
+const auto& kMinus = g_build.optmenu.kMinus;
+const auto& kKeyHelp = g_build.optmenu.kKeyHelp;
+const auto& kAllocate = g_build.optmenu.kAllocate;
+const auto& kAddItem = g_build.optmenu.kAddItem;
+const auto& kVecAppend = g_build.optmenu.kVecAppend;
+const auto& kGetPart = g_build.optmenu.kGetPart;
+const auto& kSetupText = g_build.optmenu.kSetupText;
+const auto& kReleaseWeak = g_build.optmenu.kReleaseWeak;
+const auto& kSetText = g_build.optmenu.kSetText;
+const auto& kFindAlign = g_build.optmenu.kFindAlign;
+const auto& kAlignUpdate = g_build.optmenu.kAlignUpdate;
+const auto& kArrow = g_build.optmenu.kArrow;
+// The value box's two arrows (panes L_ArrowL / L_ArrowR, with their key glyphs): 0x15a50f0(part, visible), as the game's own value-row
+// setup (0x15a45e0) hides them on a row whose value can't change.
+const auto& kArrowsShow = g_build.optmenu.kArrowsShow;
+bool g_arrows_ok = false;
+const auto& kMapNotify = g_build.optmenu.kMapNotify;
+const auto& kItemNext = g_build.optmenu.kItemNext;
+const auto& kItemPrev = g_build.optmenu.kItemPrev;
+const auto& kItemValue = g_build.optmenu.kItemValue;
+const auto& kTabInvoke = g_build.optmenu.kTabInvoke;
 // data
-constexpr uint64_t kHeapGot = 0x2169fa8, kVtMenu = 0x20ba658, kVtList = 0x20bb2a8, kVtTabFn = 0x20bac60, kMapInfo = 0x220d188, kUiCount = 0x2231f30;
-constexpr uint64_t kStrTxt = 0x1af52b4, kStrInfoTxt = 0x1b192d8, kStrInfo = 0x1b19081, kStrPageTab = 0x1b083e6, kStrResetMid = 0x1ac44bf;
+const auto& kHeapGot = g_build.optmenu.kHeapGot;
+const auto& kVtMenu = g_build.optmenu.kVtMenu;
+const auto& kVtList = g_build.optmenu.kVtList;
+const auto& kVtTabFn = g_build.optmenu.kVtTabFn;
+const auto& kMapInfo = g_build.optmenu.kMapInfo;
+const auto& kUiCount = g_build.optmenu.kUiCount;
+const auto& kStrTxt = g_build.optmenu.kStrTxt;
+const auto& kStrInfoTxt = g_build.optmenu.kStrInfoTxt;
+const auto& kStrInfo = g_build.optmenu.kStrInfo;
+const auto& kStrPageTab = g_build.optmenu.kStrPageTab;
+const auto& kStrResetMid = g_build.optmenu.kStrResetMid;
 // layouts
-constexpr int kMenuSlots = 143, kItemSlots = 71, kTabFnSlots = 9;
-constexpr int kMSlotLayer = 24, kMSlotOnInit = 84, kMSlotHelp = 88, kMSlotMinus = 114, kMSlotBuild = 128, kMSlotKeyHelp = 142;
+constexpr int kItemSlots = 71, kTabFnSlots = 9;
+const auto& kMenuSlots = g_build.menu.kMenuSlots;
+constexpr int kMSlotLayer = 24;
+const auto& kMSlotOnInit = g_build.menu.kMSlotOnInit;
+const auto& kMSlotHelp = g_build.menu.kMSlotHelp;
+const auto& kMSlotMinus = g_build.menu.kMSlotMinus;
+const auto& kMSlotBuild = g_build.menu.kMSlotBuild;
+const auto& kMSlotKeyHelp = g_build.menu.kMSlotKeyHelp;
 constexpr int kISlotText = 2, kISlotNext = 39, kISlotPrev = 40, kISlotRedraw = 55, kISlotReady = 58, kISlotValue = 70, kFSlotInvoke = 6;
-constexpr uint64_t kMenuCurrent = 0x150, kMenuTab = 0x290, kMenuCursorA = 0x310, kMenuCursorB = 0x328, kMenuLayout = 0x350, kMenuCount = 0x430;
+const auto& kMenuCurrent = g_build.menu.kMenuCurrent;
+const auto& kMenuTab = g_build.menu.kMenuTab;
+const auto& kMenuCursorA = g_build.menu.kMenuCursorA;
+const auto& kMenuCursorB = g_build.menu.kMenuCursorB;
+const auto& kMenuLayout = g_build.menu.kMenuLayout;
+const auto& kMenuCount = g_build.menu.kMenuCount;
 constexpr uint64_t kItemBytes = 0x90, kItemEntry = 0x58, kItemDecidable = 0x60, kItemBase = 0x78, kItemSetting = 0x8c;
 
 uint64_t g_base = 0;
@@ -79,17 +124,22 @@ bool g_on = true, g_ready = false, g_failed = false;
 // Two screens are made from the class: the options (g_mvt, g_ivt) and a pick list for the save slots (g_mvt2, g_ivt2: ObeliskChamber_saveslot.cpp).
 enum { kScreenNone, kScreenOptions, kScreenList };
 int g_pending = kScreenNone;         // our entry is inside the game's create call: the menu it builds is ours
-uint64_t g_mvt[2 + kMenuSlots] = {}, g_ivt[2 + kItemSlots] = {}, g_fvt[2 + kTabFnSlots] = {};
-uint64_t g_mvt2[2 + kMenuSlots] = {}, g_ivt2[2 + kItemSlots] = {};
+// kMenuSlotsMax (ObeliskChamber_build.h): kMenuSlots in the build with the most; the copies below use the first kMenuSlots
+uint64_t g_mvt[2 + kMenuSlotsMax] = {}, g_ivt[2 + kItemSlots] = {}, g_fvt[2 + kTabFnSlots] = {};
+uint64_t g_mvt2[2 + kMenuSlotsMax] = {}, g_ivt2[2 + kItemSlots] = {};
 OptList g_list;                      // the pick list being shown
 constexpr int kListMax = 2001;       // a save tab ("New" and the folders 000 to 999) and a load tab (the folders)
 constexpr int kListPages = 3;        // the tab bar's own count: no more cursor slots needed
-constexpr uint64_t kBaseNext = 0x874dc0, kBasePrev = 0x874dd0;   // BasicMenuItem's own slots 39 / 40: no value, no change
+const auto& kBaseNext = g_build.optmenu.kBaseNext;   // BasicMenuItem's own slots 39 / 40: no value, no change
+const auto& kBasePrev = g_build.optmenu.kBasePrev;
 constexpr int kISlotACall = 25, kISlotBCall = 26, kISlotUpdate = 18;
 // The game's reset prompt (slot 114, 0x16a48e0): 0x878e20(menu, &message id, &yes, &no, &empty) with std::function objects whose first
 // word is their vtable; "yes" (vtable 0x20bad10) holds the menu at +8 (not read any more), "no" (0x20bad90) holds nothing. Ours is the same prompt with a "yes"
 // of our own: a copy of that vtable whose invoke (slot 6) and the two clones (slots 2 and 3, which write the vtable) are thunks.
-constexpr uint64_t kPrompt = 0x878e20, kVtResetYes = 0x20bad10, kVtResetNo = 0x20bad90, kStrResetAsk = 0x1afac9e;
+const auto& kPrompt = g_build.optmenu.kPrompt;
+const auto& kVtResetYes = g_build.optmenu.kVtResetYes;
+const auto& kVtResetNo = g_build.optmenu.kVtResetNo;
+const auto& kStrResetAsk = g_build.optmenu.kStrResetAsk;
 constexpr int kFSlotCloneNew = 2, kFSlotCloneAt = 3;
 uint64_t g_yvt[2 + 9] = {};              // "yes" of the reset prompt (kTabFnSlots slots)
 uint64_t g_yes_new = 0, g_yes_at = 0;    // the game's own clones
@@ -128,11 +178,23 @@ void pass(::Ctx* c, uint64_t fn) {
 // ---- the rows ---------------------------------------------------------------------------------------------------------------------------
 // A row is a list of values: count(), the current one (get(), -1 when the setting holds something else), set(i) and name(i) (i = -1: what
 // the setting holds now). The value box is narrow: names are short, the help line says the rest.
-enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPages };
-constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio"};
+// The game's tab bar (Common_PageTabTxt) has 13 tab slots, 214 wide and 222 apart, centred by its alignment pane A_Tab: four fit the
+// Options window (932 wide), a fifth ran past it (Kai, Dec 5). [fefw] options_accessibility_tab (on): Accessibility is a fifth tab and
+// the tabs are narrowed so five take the width four did (narrow_tabs). Off: its rows sit at the end of Graphics, four tabs as before.
+enum { kPageDisplay, kPageGraphics, kPageFrameRate, kPageAudio, kPageAccess, kPages };
+constexpr const char* kTabNames[kPages] = {"Display", "Graphics", "Frame Rate", "Audio", "Accessibility"};
+// narrow_tabs failed (the tab bar was not as expected): the next openings use four tabs, the rows in Graphics. Read once per opening
+// (g_four_tabs, set in menu_init) so the page count never changes while a menu is open.
+bool g_narrow_failed = false;
+bool g_four_tabs = false;
+bool five_tabs() {
+    static const bool on = config_get_bool("fefw", "options_accessibility_tab", true);
+    return on && !g_four_tabs;
+}
+int pages() { return five_tabs() ? kPages : kPages - 1; }
 
 struct Row {
-    int page;
+    int page;   // read through page_of()
     const char* label;
     const char* help;
     // a ObeliskChamber.ini key with fixed values
@@ -226,13 +288,48 @@ int filter_get() {
     return -1;
 }
 
+// Camera speed ([fefw] camera_speed_pad / camera_speed_mouse, ObeliskChamber_camera.cpp): 10% to 300% in steps of 5, 100% the game's own.
+// A value written by hand between the steps shows as the nearest step until one is chosen.
+constexpr int kCamLo = 10, kCamStep = 5, kCamCount = (300 - kCamLo) / kCamStep + 1;
+int cam_count() { return kCamCount; }
+int cam_index(const char* key) {
+    const double v = std::atof(ini("fefw", key, "1").c_str());
+    const int pct = v > 0.0 ? static_cast<int>(std::lround(v * 100.0)) : 100;
+    return std::clamp((pct - kCamLo + kCamStep / 2) / kCamStep, 0, kCamCount - 1);
+}
+void cam_write(const char* key, int i) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%g", (kCamLo + std::clamp(i, 0, kCamCount - 1) * kCamStep) / 100.0);
+    ini_write("fefw", key, buf);
+    camera_live();
+}
+void cam_name(int i, char* out, size_t n) { std::snprintf(out, n, "%d%%", kCamLo + std::clamp(i, 0, kCamCount - 1) * kCamStep); }
+
 // Graphics
+constexpr const char* kAnisoNames[] = {"Game default", "2x", "4x", "8x", "16x"};
+constexpr int kAnisoValues[] = {0, 2, 4, 8, 16};
+int aniso_get() {
+    const int a = settings().display.anisotropy;
+    for (int i = 0; i < 5; ++i)
+        if (kAnisoValues[i] == a) return i;
+    return -1;
+}
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
-constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "100%"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "1.0"};
-constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};
+constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
+constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
+// Accessibility
+constexpr const char* kColourBlindNames[] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
+constexpr double kStrengths[] = {0.25, 0.5, 0.75, 1.0};
+constexpr const char* kStrengthNames[] = {"25%", "50%", "75%", "100%"};
+int strength_get() {
+    const double v = settings().extras.picture.colour_blind_strength;
+    for (int i = 0; i < 4; ++i)
+        if (std::fabs(v - kStrengths[i]) < 0.01) return i;
+    return -1;
+}
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
 constexpr const char* kOnOffAoVals[] = {"1", "0"};
 constexpr const char* kDetailNames[] = {"Full", "Reduced"};
@@ -257,6 +354,8 @@ constexpr const char* kPresetNames[] = {"Default", "K", "J", "L", "M", "E", "F"}
 constexpr const char* kPresetVals[] = {"default", "k", "j", "l", "m", "e", "f"};
 constexpr const char* kRateNames[] = {"Off", "2x1", "1x2", "2x2"};
 constexpr const char* kRateVals[] = {"off", "scene:2x1", "scene:1x2", "scene:2x2"};
+constexpr const char* kFsrVerNames[] = {"Auto", "FSR 3.1", "FSR 4"};
+constexpr const char* kFsrVerVals[] = {"auto", "3.1", "4"};
 constexpr const char* kSharpNames[] = {"Off", "0.25", "0.5", "0.75", "1"};
 constexpr const char* kSharpVals[] = {"0", "0.25", "0.5", "0.75", "1"};
 constexpr const char* kHistoryNames[] = {"6", "8", "12", "16", "24"};
@@ -284,6 +383,7 @@ void smooth_after() {
 void frame_fixes_after() { frame_set_enabled(norm(ini("fefw", "frame_fixes", "1")) != "0"); }
 void upscaler_after() { nxrt::nvn::backend_set_upscaler(ini("dlss", "upscaler", "taau").c_str()); }
 void preset_after() { nxrt::extras::set_dlss_preset_override(std::max(0, nxrt::extras::dlss_preset_from_word(lower(ini("dlss", "preset", "default"))))); }
+void fsr_version_after() { nxrt::extras::temporal_ffx_version_changed(); }
 void rate_after() { nxrt::nvn::backend_set_shading_rate(lower(ini("nvn", "shading_rate", "off")).c_str()); }
 // Output Size: the shared list (ObeliskChamber_presets.h kOutputChoices), then "Monitor WxH" (the display the window is on) when known.
 // Names are short for the narrow value box: the shape first, so the ultrawide sizes read as such.
@@ -424,26 +524,22 @@ const Row kRows[] = {
            [](int i) { edit([i](play::Settings& s) { s.display.width = kSizes[i][0], s.display.height = kSizes[i][1]; }); }, size_name),
     FN_ROW(kPageDisplay, "Keep 16:9", "On letterboxes the picture. Off stretches it to the window.", two,
            [] { return settings().display.keep_aspect ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.display.keep_aspect = i == 1; }); }, onoff),
+    FN_ROW(kPageDisplay, "Output Size", "What the game draws at, not the window. Ultrawide monitor: pick 21:9, 32:9 or Monitor. Applies on restart.",
+           output_count, output_get, output_set, output_name),
+    INI_ROW(kPageDisplay, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
+            "ultrawide", "auto", kWideNames, kWideVals, nullptr),
     FN_ROW(kPageDisplay, "Filter", "How the game's output is scaled to the window. FSR 1 and NIS sharpen as they enlarge.", three, filter_get,
            [](int i) { edit([i](play::Settings& s) { s.extras.upscale.mode = kFilterModes[i]; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 3 ? kFilterNames[i] : "Other"); }),
+    FN_ROW(kPageDisplay, "Camera Speed (Stick)", "How fast the right stick turns the camera, on top of the game's own Camera Speed. 100% is the game's own. Applies at once.",
+           cam_count, [] { return cam_index("camera_speed_pad"); }, [](int i) { cam_write("camera_speed_pad", i); }, cam_name),
+    FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
+           cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
     FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium is the console's picture. Applies at once.",
            preset_count, preset_get, preset_set, preset_name),
-    FN_ROW(kPageGraphics, "Output Size", "What the game draws at, not the window. Ultrawide monitor: pick 21:9, 32:9 or Monitor. Applies on restart.",
-           output_count, output_get, output_set, output_name),
-    INI_ROW(kPageGraphics, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
-            "ultrawide", "auto", kWideNames, kWideVals, nullptr),
     INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),
-    INI_ROW(kPageGraphics, "Dynamic Resolution", "Lowers the 3D render size in 10% steps under the target frame rate. Needs an Output Size.", "nvn", "dynres", "0",
-            kOffOnNames, kOffOnVals, dynres_switch_after),
-    INI_ROW(kPageGraphics, "Dynamic Target", "The frame rate dynamic resolution works towards. Set it at or under the frame limit.", "nvn", "dynres_target", "0",
-            kTargetNames, kTargetVals, dynres_after),
-    INI_ROW(kPageGraphics, "Dynamic Lowest Scale", "Dynamic resolution never goes under this share of the render size.", "nvn", "dynres_min", "0.7",
-            kMinNames, kMinVals, dynres_after),
-    INI_ROW(kPageGraphics, "Dynamic Least Gain", "What a step down has to add to the frame rate to be kept. Off keeps every step.", "nvn", "dynres_gain", "3",
-            kGainNames, kGainVals, dynres_after),
     INI_ROW(kPageGraphics, "Shadow Resolution", "The shadow map's base size. Larger is sharper and costs GPU time. Applies with two short pauses.", "fefw", "shadow_size", "0",
             kShadowNames, kShadowVals, rebuild_after),
     INI_ROW(kPageGraphics, "Quality", "Docked: the docked shadows and effects always. Handheld: the lighter handheld ones, for frame rate. Applies with two short pauses.", "fefw", "quality", "console",
@@ -458,12 +554,18 @@ const Row kRows[] = {
             "scenery_detail", "full", kDetailNames, kDetailVals, nullptr),
     INI_ROW(kPageGraphics, "NPC Limit", "Townspeople a town shows. Fewer saves CPU and GPU time; more stops pop-in but costs both. Console is the game's own. Applies on restart.",
             "fefw", "npc_distance", "1", kNpcNames, kNpcVals, nullptr),
+    FN_ROW(kPageGraphics, "Texture Filtering", "Anisotropic filtering: sharper floors and walls at a slant. Game Default keeps the game's own. Applies at once.",
+           [] { return 5; }, aniso_get, [](int i) { edit([i](play::Settings& s) { s.display.anisotropy = kAnisoValues[i]; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 5 ? kAnisoNames[i] : "Other"); }),
+    INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
+            kRateNames, kRateVals, rate_after),
+    // Upscaling (end of Graphics)
     INI_ROW(kPageGraphics, "Upscaler", "Applies at once. DLSS and XeSS only when the game started with them; otherwise TAAU until the next start.", "dlss",
             "upscaler", "taau", kUpscalerNames, kUpscalerVals, upscaler_after),
     INI_ROW(kPageGraphics, "DLSS Model", "K, J, L and M are the transformer models. E and F are older and lighter. Used with DLSS.", "dlss", "preset", "default",
             kPresetNames, kPresetVals, preset_after),
-    INI_ROW(kPageGraphics, "Scene Shading Rate", "Shades 3D surfaces once per 2 or 4 pixels. Edges and the UI stay sharp.", "nvn", "shading_rate", "off",
-            kRateNames, kRateVals, rate_after),
+    INI_ROW(kPageGraphics, "FSR Version", "Used with the FSR 3 upscaler on RX 9000 cards. Auto: FSR 4 when the driver has everything it needs, else 3.1. "
+            "Applies at once.", "upscale", "fsr_version", "auto", kFsrVerNames, kFsrVerVals, fsr_version_after),
     INI_ROW(kPageGraphics, "FSR 3 Sharpening", "Used with the FSR 3 upscaler. Applies at once.", "dlss", "sharpness", "0", kSharpNames, kSharpVals, tuning_after),
     INI_ROW(kPageGraphics, "TAAU History", "Used with TAAU. Higher is smoother and slower to follow change. Applies at once.", "dlss", "history_weight", "12",
             kHistoryNames, kHistoryVals, tuning_after),
@@ -484,18 +586,39 @@ const Row kRows[] = {
            [] { return std::clamp(static_cast<int>(settings().extras.latency.mode), 0, 3); },
            [](int i) { edit([i](play::Settings& s) { s.extras.latency.mode = static_cast<extras::LatencyMode>(i); }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", kLatencyNames[std::clamp(i, 0, 3)]); }),
+    INI_ROW(kPageFrameRate, "Dynamic Resolution", "Lowers the 3D render size in 10% steps under the target frame rate. Needs an Output Size.", "nvn", "dynres", "0",
+            kOffOnNames, kOffOnVals, dynres_switch_after),
+    INI_ROW(kPageFrameRate, "Dynamic Target", "The frame rate dynamic resolution works towards. Set it at or under the frame limit.", "nvn", "dynres_target", "0",
+            kTargetNames, kTargetVals, dynres_after),
+    INI_ROW(kPageFrameRate, "Dynamic Lowest Scale", "Dynamic resolution never goes under this share of the render size.", "nvn", "dynres_min", "0.7",
+            kMinNames, kMinVals, dynres_after),
+    INI_ROW(kPageFrameRate, "Dynamic Least Gain", "What a step down has to add to the frame rate to be kept. Off keeps every step.", "nvn", "dynres_gain", "3",
+            kGainNames, kGainVals, dynres_after),
     // Audio
     FN_ROW(kPageAudio, "Master Volume", "Everything the game plays. Above 100% is a boost with a limiter.", volume_count, volume_get, volume_set, volume_name),
     FN_ROW(kPageAudio, "Mute in Background", "Silent while the window is not in focus.", two, [] { return settings().audio.mute_unfocused ? 1 : 0; },
            [](int i) { edit([i](play::Settings& s) { s.audio.mute_unfocused = i == 1; }); }, onoff),
+    FN_ROW(kPageAudio, "Mono Audio", "The same sound on every speaker, for players who hear on one side only. Applies at once.", two,
+           [] { return settings().audio.mono ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.mono = i == 1; }); }, onoff),
     FN_ROW(kPageAudio, "Output Device", "Where the sound plays. A change opens the new device within a second.", device_count, device_get,
            [](int i) { edit([i](play::Settings& s) { s.audio.device = i == 0 ? std::string("default") : devices()[static_cast<size_t>(i - 1)]; }); },
            device_name),
     FN_ROW(kPageAudio, "Speakers", "Stereo, or 5.1 surround for a receiver or surround headset. Applies on restart.", two,
            [] { return settings().audio.channels == 6 ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.channels = i == 1 ? 6 : 2; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i == 1 ? "5.1 Surround" : "Stereo"); }),
+    // Accessibility (its own tab with [fefw] options_accessibility_tab, else the end of Graphics: page_of)
+    FN_ROW(kPageAccess, "Colour Blind Filter", "Moves the colour differences you can't see into ones you can. Pick your type. Applies at once.",
+           [] { return 4; }, [] { return std::clamp(settings().extras.picture.colour_blind, 0, 3); },
+           [](int i) { edit([i](play::Settings& s) { s.extras.picture.colour_blind = i; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kColourBlindNames[i] : "Other"); }),
+    FN_ROW(kPageAccess, "Filter Strength", "How strongly the Colour Blind Filter shifts colours. Applies at once.", [] { return 4; }, strength_get,
+           [](int i) { edit([i](play::Settings& s) { s.extras.picture.colour_blind_strength = kStrengths[i]; }); },
+           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kStrengthNames[i] : "Other"); }),
+    INI_ROW(kPageAccess, "Motion Blur", "Camera blur on fast moves. The game's own is already subtle and only in towns. Off can help with motion sickness. Applies on restart.", "fefw",
+            "motion_blur", "full", kReflNames, kReflVals, nullptr),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
+int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }
 
 int row_count(const Row& r) { return r.sec ? r.n : r.count(); }
 int row_get(const Row& r) {
@@ -608,24 +731,31 @@ bool links_rows(const Row* r) {
 uint64_t g_update_orig = 0;              // the game's slot 18 (also the pick list's, list_update)
 std::chrono::steady_clock::time_point g_rows_until, g_rows_gen_at;
 uint32_t g_rows_gen = 0, g_row_seen[kRowCount] = {};
-constexpr uint64_t kMenuItemsVec = 0xe8, kMenuTop = 0x228, kMenuLines = 0x248;
+const auto& kMenuItemsVec = g_build.menu.kMenuItems;
+const auto& kMenuTop = g_build.menu.kMenuTop;
+const auto& kMenuLines = g_build.menu.kMenuLines;
 constexpr uint64_t kItemMenu = 0x8, kISlotShownOff = 6 * 8;   // item: its menu; vtable slot 6: shown on the menu's current page
 // The page's shown rows and their positions k, worked out once per redraw generation; whether a row is on screen is checked against the
 // menu's first row on screen at the moment it would draw (a scroll inside a generation moves it).
-std::vector<std::pair<uint64_t, uint32_t>> g_row_pos;
-uint64_t g_row_pos_menu = 0;
-uint32_t g_row_lines = 0;
-void rows_positions(::Ctx* c, uint64_t menu) {
-    g_row_pos.clear();
-    g_row_pos_menu = 0;
+// The pick list (list_update) has the same row update and so the same need: it keeps its own positions.
+struct RowPos {
+    std::unordered_map<uint64_t, uint32_t> pos;   // item -> its line on the page
+    uint64_t menu = 0;
+    uint32_t lines = 0;
+    int told = 0;
+    bool warned = false;
+};
+RowPos g_opt_pos, g_list_pos;
+void rows_positions(::Ctx* c, uint64_t menu, RowPos& rp, const char* what, const char* without) {
+    rp.pos.clear();
+    rp.menu = 0;
     uint64_t b = 0, e = 0;
     uint32_t lines = 0;
     if (!menu || !rd(menu + kMenuItemsVec, &b) || !rd(menu + kMenuItemsVec + 8, &e) || e <= b || (e - b) % 8 || e - b > 8 * 4096 ||
         !mem::is_mapped(b, e - b) || !rd(menu + kMenuLines, &lines) || lines == 0 || lines > 64) {
-        static bool warned = false;
-        if (!warned) {
-            warned = true;
-            NXLOG_W(kTag, "options rows: the menu's rows or line count do not read as expected: rows are not drawn again after a preset step");
+        if (!rp.warned) {
+            rp.warned = true;
+            NXLOG_W(kTag, "%s rows: the menu's rows or line count do not read as expected: %s", what, without);
         }
         return;
     }
@@ -634,23 +764,21 @@ void rows_positions(::Ctx* c, uint64_t menu) {
         uint64_t it = 0, vt = 0, shown_fn = 0;
         if (!rd(p, &it) || !it || !rd(it, &vt) || !rd(vt + kISlotShownOff, &shown_fn) || !shown_fn || !fn_lookup(shown_fn)) continue;
         if (!(call(c, shown_fn, {it}) & 1)) continue;
-        g_row_pos.emplace_back(it, k++);
+        rp.pos.emplace(it, k++);
     }
-    g_row_pos_menu = menu, g_row_lines = lines;
-    static int told = 0;
+    rp.menu = menu, rp.lines = lines;
     uint32_t top = 0;
-    if (told < 8 && rd(menu + kMenuTop, &top)) {
-        ++told;
-        NXLOG_I(kTag, "options rows: %u shown on the page, first on screen %u, %u lines", k, top, lines);
+    if (rp.told < 8 && rd(menu + kMenuTop, &top)) {
+        ++rp.told;
+        NXLOG_I(kTag, "%s rows: %u shown on the page, first on screen %u, %u lines", what, k, top, lines);
     }
 }
 // `item` is on screen now: top <= k < top + N.
-bool row_on_screen(uint64_t item) {
+bool row_on_screen(uint64_t item, const RowPos& rp) {
     uint32_t top = 0;
-    if (!g_row_pos_menu || !rd(g_row_pos_menu + kMenuTop, &top)) return false;
-    for (const auto& [it, k] : g_row_pos)
-        if (it == item) return k >= top && k < top + g_row_lines;
-    return false;
+    if (!rp.menu || !rd(rp.menu + kMenuTop, &top)) return false;
+    const auto f = rp.pos.find(item);
+    return f != rp.pos.end() && f->second >= top && f->second < top + rp.lines;
 }
 void rows_redraw_soon() { g_rows_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500); }
 void item_update(::Ctx* c) {
@@ -664,12 +792,12 @@ void item_update(::Ctx* c) {
         ++g_rows_gen;
         uint64_t menu = 0;
         rd(item + kItemMenu, &menu);
-        rows_positions(c, menu);
+        rows_positions(c, menu, g_opt_pos, "options", "rows are not drawn again after a preset step");
     }
     uint32_t& seen = g_row_seen[r - kRows];
     if (seen == g_rows_gen) return;
     seen = g_rows_gen;
-    if (!row_on_screen(item)) return;   // off screen: its part shows another row
+    if (!row_on_screen(item, g_opt_pos)) return;   // off screen: its part shows another row
     if (part_alive(item + kItemBase)) call(c, g_ivt[2 + kISlotRedraw], {item});
 }
 
@@ -707,6 +835,8 @@ void list_value(::Ctx* c) {
     g_list_value[0] = 0;
     if (g_list.value) g_list.value(i, g_list_value, sizeof g_list_value);
     call(c, g_base + kSetText, {base, g_base + kStrTxt, ptr(g_list_value)});
+    // a list whose rows have no left / right (one item per row: the save slots, the mods) shows no arrows on them
+    if (!g_list.side && g_arrows_ok) call(c, g_base + kArrowsShow, {base, 0});
 }
 // Left / right on a row (slots 40 / 39, as the Options rows' "previous / next value"): the owner changes the row's value and says so; the
 // value is drawn again and the row's arrow moves, as on an Options row. Without an owner's function: no value, no change.
@@ -748,9 +878,11 @@ constexpr auto kAfterWait = std::chrono::seconds(4);
 uint64_t g_prompt_snap[16] = {};   // the processes over the list when the prompt was first seen
 int g_prompt_snap_n = 0;
 int g_guard_logs = 0;              // the guard's per-pick lines: the first 32 of a run
-int g_prompt = kPromptNone, g_prompt_ignored = 0;
-constexpr uint64_t kReportWindow = 0x22a10c0, kReportClose = 0x1618dc0;
-constexpr uint64_t kReportStores[] = {0x16da9f4, 0x16daf54};
+std::atomic<int> g_prompt{kPromptNone};   // also read by the save code on the game's save thread (optmenu_prompt_up)
+int g_prompt_ignored = 0;
+const auto& kReportWindow = g_build.optmenu.kReportWindow;
+const auto& kReportClose = g_build.optmenu.kReportClose;
+const auto& kReportStores = g_build.optmenu.kReportStores;
 constexpr auto kWindowWait = std::chrono::seconds(5);      // then the window is closed by hand ...
 constexpr auto kWindowGiveUp = std::chrono::seconds(8);    // ... and past this the guard lifts whatever is left
 constexpr auto kWindowRefuse = std::chrono::seconds(10);   // A on a row is refused while a window is up, for at most this long
@@ -770,7 +902,8 @@ uint64_t g_list_menu = 0;        // the pick list's menu (build_ours)
 // 0x1713fb8). The game clears it in the menu's resume (process slot 9, 0x1715cc0), which runs when a process made under the menu ends.
 // The prompts over the list are made under the + menu's root instead, so the list was never resumed: after a prompt the cursor no longer
 // moved (seen on a PC). The list is resumed here once its prompt is gone.
-constexpr uint64_t kMenuState = 0x160, kMenuHandle = 0x17141e0;
+const auto& kMenuState = g_build.menu.kMenuState;
+const auto& kMenuHandle = g_build.optmenu.kMenuHandle;
 // The game's own resume is called (it also puts the picked row back to its plain look: with the state alone cleared the row stayed
 // highlighted, seen on a PC); the state is cleared here too in case the resume declined.
 constexpr int kMSlotResume = 9;
@@ -925,7 +1058,7 @@ void list_acall(::Ctx* c) {
 }
 
 // B on a row: the list's owner hears of it, then the game's own slot (it answers "close"). Under a prompt it is the prompt's B: the owner
-// hears of it too (what the row armed is forgotten) and the list stays.
+// hears of it too (it forgets what the row armed, unless the game is already acting on it) and the list stays.
 void list_bcall(::Ctx* c) {
     const uint64_t item = c->x[0];
     if (list_row(item) >= 0 && g_list.back) g_list.back();
@@ -960,8 +1093,8 @@ void list_y(::Ctx* c, uint64_t item, int i, bool prompt) {
 }
 
 // The row's update (slot 18): while the owner says its values may have changed, they are drawn again a few times a second.
-uint32_t g_list_gen = 0, g_list_seen[kListMax] = {};
-std::chrono::steady_clock::time_point g_list_gen_at;
+uint32_t g_list_gen = 0, g_list_seen[kListMax] = {}, g_list_pos_gen = 0;
+std::chrono::steady_clock::time_point g_list_gen_at, g_list_pos_at, g_list_opened_at;
 void list_update(::Ctx* c) {
     const uint64_t item = c->x[0];
     pass(c, g_update_orig);
@@ -989,6 +1122,20 @@ void list_update(::Ctx* c) {
     // slot's details on the New Slot row, seen on a PC). A row whose part is not there yet is tried again on its next update.
     if (g_list_seen[i] == g_list_gen) return;
     if (!part_alive(item + kItemBase)) return;
+    // The game runs this update for every row of the page, on screen or not, and a row's part shows whichever row is in that line now:
+    // a redraw of a row below the screen wrote its slot's details into a row on screen (the options menu's stale values, #304). So a row
+    // off screen waits until it is on screen. Without positions (the menu does not read as expected) every row draws, as before.
+    if (g_list_pos_gen != g_list_gen || now - g_list_pos_at > std::chrono::milliseconds(100)) {
+        g_list_pos_gen = g_list_gen, g_list_pos_at = now;
+        uint64_t menu = 0;
+        rd(item + kItemMenu, &menu);
+        rows_positions(c, menu, g_list_pos, "pick list", "every row is drawn again, on screen or not");
+    }
+    // No row reading as shown yet (the first frames after the list opens): wait, without marking the row, so that rows k and k + N
+    // are not drawn into one line. Still none after a second (slot 6 means something else here): every row draws, as before.
+    const bool none_shown = g_list_pos.menu && g_list_pos.pos.empty();
+    if (none_shown && now - g_list_opened_at < std::chrono::seconds(1)) return;
+    if (g_list_pos.menu && !none_shown && !row_on_screen(item, g_list_pos)) return;
     g_list_seen[i] = g_list_gen;
     call(c, g_ivt2[2 + kISlotRedraw], {item});
 }
@@ -998,7 +1145,7 @@ void tab_label(::Ctx* c) {
     int32_t page = 0;
     const uint64_t out = c->x[8];
     rd(c->x[1], &page);
-    const char* name = c->x[0] == ptr(g_list.fn) ? (page >= 0 && page < kListPages && g_list.titles[page] ? g_list.titles[page] : kEmpty) : page >= 0 && page < kPages ? kTabNames[page] : kEmpty;
+    const char* name = c->x[0] == ptr(g_list.fn) ? (page >= 0 && page < kListPages && g_list.titles[page] ? g_list.titles[page] : kEmpty) : page >= 0 && page < pages() ? kTabNames[page] : kEmpty;
     const size_t len = std::min<size_t>(std::strlen(name), 22);
     uint8_t s[24] = {};
     s[0] = static_cast<uint8_t>(len * 2);
@@ -1017,7 +1164,7 @@ struct HelpHold { uint64_t menu; int32_t n; };
 std::vector<HelpHold> g_help_holds;
 std::vector<uint64_t> g_help_released;   // menus whose count we gave back ourselves
 uint64_t g_menu_close_orig = 0;          // the game's slot 94
-constexpr int kMSlotClose = 94;
+const auto& kMSlotClose = g_build.menu.kMSlotClose;
 bool help_fix_on() {
     static const bool on = config_get_bool("fefw", "help_unblock", true);
     return on && g_menu_close_orig;
@@ -1045,9 +1192,85 @@ void menu_close(::Ctx* c) {
     if (released && after < before && rd(g_base + kUiCount, &fh) && fh) wr<int32_t>(fh + 0xfc, before);
 }
 
+// Five tabs in the width of four ([fefw] options_accessibility_tab). The tab bar part's alignment pane A_Tab lines up its visible children
+// (L_ArrowL, L_Tab00..12, L_ArrowR) by their widths, 8 apart: each tab part (214), its window Bg (214) and its text box T_Txt (174)
+// become kTabPitch / n - 8 (T_Txt 10 narrower than its tab, so "Accessibility" still fits), and A_Tab is marked for layout again. nn::ui2d::Pane: +0x8 its node in the parent's child list (prev, next), +0x20 its own child list's root node, +0x50 the size
+// (w, h), +0xb0 the name (as ObeliskChamber_wide.cpp reads them). Every pane is checked by name; anything unexpected leaves the bar as
+// the game made it, with a log line.
+constexpr float kTabPitch = 888.0f;   // what four tabs take: 4 x 222
+constexpr uint64_t kPaneNode = 0x8, kPaneChildren = 0x20, kPaneSizeW = 0x50, kPaneNameAt = 0xb0;
+bool pane_named(uint64_t pane, const char* name) {
+    char n[25] = {};
+    if (!pane || !mem::is_mapped(pane + kPaneNameAt, 24)) return false;
+    std::memcpy(n, reinterpret_cast<const void*>(pane + kPaneNameAt), 24);
+    return std::strcmp(n, name) == 0;
+}
+template <class F> int each_child(uint64_t pane, F&& f) {
+    const uint64_t root = pane + kPaneChildren;
+    uint64_t node = 0;
+    if (!rd(root + 8, &node)) return -1;
+    int n = 0;
+    for (; node && node != root && n < 64; ++n) {
+        const uint64_t child = node - kPaneNode;
+        if (!mem::is_mapped(child, kPaneNameAt + 24)) return -1;
+        f(child);
+        if (!rd(node + 8, &node)) return -1;
+    }
+    return node == root ? n : -1;
+}
+void narrow_tabs(::Ctx* c, uint64_t menu) {
+    static char path[] = "L_PageTab/A_Tab";
+    const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, ptr(path)});
+    if (!align || !pane_named(align, "A_Tab")) {
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's A_Tab was not found; four tabs from the next opening");
+        g_narrow_failed = true;
+        return;
+    }
+    // Every pane is found first; nothing is written unless each tab has its Bg and its T_Txt.
+    struct Tab { uint64_t part = 0, bg = 0, txt = 0; };
+    std::vector<Tab> tabs;
+    bool complete = true;
+    const int children = each_child(align, [&](uint64_t pane) {
+        if (std::strncmp(reinterpret_cast<const char*>(pane + kPaneNameAt), "L_Tab", 5) != 0) return;
+        Tab t{pane};
+        each_child(pane, [&](uint64_t p) {
+            if (pane_named(p, "Bg")) t.bg = p;
+            else if (pane_named(p, "T_Txt")) t.txt = p;
+        });
+        complete = complete && t.bg && t.txt;
+        tabs.push_back(t);
+    });
+    if (children < 0 || tabs.empty() || !complete) {
+        NXLOG_W(kTag, "options_accessibility_tab: the tab bar's panes were not as expected (%d children, %zu tabs%s); four tabs from the next opening",
+                children, tabs.size(), complete ? "" : ", a tab without Bg or T_Txt");
+        g_narrow_failed = true;
+        return;
+    }
+    const float w = std::floor(kTabPitch / static_cast<float>(pages())) - 8.0f;
+    float bg_w = 0, txt_w = 0;
+    for (const Tab& t : tabs) {
+        float tw = 0, tx = 0;
+        rd(t.bg + kPaneSizeW, &tw);
+        rd(t.txt + kPaneSizeW, &tx);
+        const float pad = std::max(tw - tx, 0.0f);   // the layout's room between the window and its text (214 - 174)
+        wr<float>(t.part + kPaneSizeW, w);
+        wr<float>(t.bg + kPaneSizeW, w);
+        wr<float>(t.txt + kPaneSizeW, std::min(tx, w - std::min(pad, 10.0f)));   // the label may use the tab's width but its 5-unit edges
+        bg_w = tw, txt_w = tx;
+    }
+    call(c, g_base + kAlignUpdate, {align});
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        NXLOG_I(kTag, "options_accessibility_tab: %zu tabs narrowed from %.0f to %.0f (text box from %.0f); %d children in A_Tab", tabs.size(), bg_w, w,
+                txt_w, children);
+    }
+}
+
 // slot 84, the game's OnInit with our label function (its own reads a table of three message ids)
 void menu_init(::Ctx* c) {
     const uint64_t menu = c->x[0];
+    if (!is_list_menu(menu)) g_four_tabs = g_narrow_failed;
     uint64_t weak[2] = {0, 0};
     // the label function: an object whose first word is its vtable; the list's lives in g_list, so tab_label can tell the two apart
     uint64_t fn_local[5] = {ptr(&g_fvt[2]), 0, 0, 0, 0};
@@ -1061,6 +1284,7 @@ void menu_init(::Ctx* c) {
     const uint64_t layer = call(c, g_mvt[2 + kMSlotLayer], {menu}) & 0xffffffffull;
     call(c, g_base + kSetupText, {menu + kMenuTab, ptr(weak), ptr(fn), layer, 4, 5});
     if (weak[1]) call(c, g_base + kReleaseWeak, {weak[1]});
+    if (five_tabs() && !is_list_menu(menu)) narrow_tabs(c, menu);
     uint64_t info = 0, counter = 0;
     if (rd(g_base + kMapInfo, &info) && info) call(c, g_base + kMapNotify, {info, 15});
     int32_t count = 0;
@@ -1124,11 +1348,14 @@ void menu_help(::Ctx* c) {
     call(c, g_base + kSetText, {menu + kMenuLayout, g_base + kStrInfoTxt, ptr(text)});
     if (const uint64_t align = call(c, g_base + kFindAlign, {menu + kMenuLayout, g_base + kStrInfo})) call(c, g_base + kAlignUpdate, {align});
 }
-// Which rows the screen shows: the three that belong to one upscaler only when that one (or Auto) is chosen. Read when the screen opens.
+// Which rows the screen shows: the ones that belong to one upscaler only when that one (or Auto) is chosen; FSR Version also only on an
+// RDNA 4 GPU (FSR 4 is AMD's, and on older AMD cards it was a fraction of a frame a second: the ini key stays for those). Read when the screen opens.
 bool row_shown(const Row& r) {
-    if (!r.sec || std::strcmp(r.sec, "dlss") != 0) return true;
+    const bool fsr_ver = r.sec && !std::strcmp(r.sec, "upscale") && !std::strcmp(r.key, "fsr_version");
+    if (!fsr_ver && (!r.sec || std::strcmp(r.sec, "dlss") != 0)) return true;
     std::string u = lower(ini("dlss", "upscaler", "taau"));
     if (u == "fsr") u = "fsr3";
+    if (fsr_ver) return (u == "fsr3" || u == "auto") && nxrt::extras::temporal_ffx_fsr4_gpu();
     if (u == "auto") return true;
     if (!std::strcmp(r.key, "preset")) return u == "dlss";
     if (!std::strcmp(r.key, "sharpness")) return u == "fsr3";
@@ -1151,6 +1378,9 @@ void reset_all() {
     if (output_get() != 0) ini_write("fefw", "output", kOutputChoices[0].value), ++changed;
     if (fg_get() != 0) ini_write("dlss", "frame_gen", kFgVals[0]), ++changed;
     if (rate_get() != 0) rate_set(0), ++changed;
+    for (const char* key : {"camera_speed_pad", "camera_speed_mouse"})
+        if (norm(ini("fefw", key, "1")) != "1") ini_write("fefw", key, "1"), ++changed;
+    camera_live();
     const play::Settings d;
     audio::set_master_volume(static_cast<float>(d.audio.volume));
     edit([&d](play::Settings& s) {
@@ -1158,6 +1388,7 @@ void reset_all() {
         s.display.monitor = d.display.monitor;
         s.display.width = d.display.width, s.display.height = d.display.height;
         s.display.keep_aspect = d.display.keep_aspect;
+        s.display.anisotropy = d.display.anisotropy;
         s.display.vsync = d.display.vsync;
         s.display.fps_cap = d.display.fps_cap;
         s.extras.upscale.mode = d.extras.upscale.mode;
@@ -1174,7 +1405,7 @@ void reset_all() {
 // the function at item + 0x80, and answers what it returns: the game's own returns 2 (decided: the prompt closes). On a PC the first
 // version reset at once, before the prompt was answered, and returned nothing in particular. So this only resets when it is called the
 // way that A handler calls it, and not within a moment of the prompt opening; anything else is logged and changes nothing.
-constexpr uint64_t kVtPromptChoice = 0x20b0530;
+const auto& kVtPromptChoice = g_build.optmenu.kVtPromptChoice;
 std::chrono::steady_clock::time_point g_reset_asked_at;
 void reset_yes(::Ctx* c) {
     const uint64_t self = c->x[0];
@@ -1213,7 +1444,7 @@ void reset_yes_clone_at(::Ctx* c) {
 // ours (kQuitMid, ObeliskChamber_msg.cpp); "yes" is the reset prompt's "yes" with our invoke and clones, "no" the reset prompt's "no" (it
 // does nothing: the dialog closes). The cursor call is found in the game's Return to Title ACall: the first direct call after the prompt
 // helper's, before its "mov w0, #12".
-constexpr uint64_t kVtExitTitle = 0x2129828;
+const auto& kVtExitTitle = g_build.optmenu.kVtExitTitle;
 constexpr int kExitACallSlot = 25;
 uint64_t g_qvt[2 + 9] = {};              // "yes" of the quit dialog
 uint64_t g_dialog_no_first = 0;          // the dialog's call that moves its cursor to No (0: not found, Yes stays first)
@@ -1346,16 +1577,21 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         g_report_at_open = 0, g_report_seen = 0;
         if (g_report_ok) rd(g_base + kReportWindow, &g_report_at_open);
     }
-    if (list) std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
-    else
-        for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(kRows[i].page) : 0xff;   // 0xff: on no tab
+    if (list) {
+        std::fill(std::begin(g_list_seen), std::end(g_list_seen), g_list_gen - 1);   // each row is drawn again once (list_update)
+        g_list_pos.menu = 0, g_list_pos.pos.clear(), g_list_pos_at = {};          // the old list's rows are gone: positions read again
+        g_list_opened_at = std::chrono::steady_clock::now();
+    } else
+        for (int i = 0; i < kRowCount; ++i) g_entries[i].page = row_shown(kRows[i]) ? static_cast<uint8_t>(page_of(kRows[i])) : 0xff;   // 0xff: on no tab
     wr<uint64_t>(menu, ptr(list ? &g_mvt2[2] : &g_mvt[2]));
-    wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : kPages - 1);   // the last tab's index
+    wr<int32_t>(menu + kMenuTab, list ? std::clamp(g_list.pages, 1, kListPages) - 1 : pages() - 1);   // the last tab's index
     wr<int32_t>(menu + kMenuCount, 0);                     // no entries of the game's table
     if (!list) {
-        int32_t zero = 0;                                  // one more cursor slot for the fourth tab
-        call(c, g_base + kVecAppend, {menu + kMenuCursorA, 1, ptr(&zero)});
-        call(c, g_base + kVecAppend, {menu + kMenuCursorB, 1, ptr(&zero)});
+        int32_t zero = 0;                                  // a cursor slot for each tab past the game's three
+        for (int t = 3; t < pages(); ++t) {
+            call(c, g_base + kVecAppend, {menu + kMenuCursorA, 1, ptr(&zero)});
+            call(c, g_base + kVecAppend, {menu + kMenuCursorB, 1, ptr(&zero)});
+        }
     }
     for (int i = 0; i < rows; ++i) {
         const uint64_t item = call(c, g_base + kAllocate, {heap, kItemBytes, 16, 0});
@@ -1371,7 +1607,7 @@ void build_ours(::Ctx* c, uint64_t menu, int screen) {
         call(c, g_base + kAddItem, {menu, item});
     }
     if (list) NXLOG_I(kTag, "pick list \"%s\" is open: %d rows on %d tab(s)", g_list.titles[0] ? g_list.titles[0] : "", rows, std::clamp(g_list.pages, 1, kListPages));
-    else if (g_opened.fetch_add(1) == 0) NXLOG_I(kTag, "the native Recomp Options screen is open: %d rows on %d tabs", kRowCount, kPages);
+    else if (g_opened.fetch_add(1) == 0) NXLOG_I(kTag, "the native Recomp Options screen is open: %d rows on %d tabs", kRowCount, pages());
 }
 // slot 128 of the game's Options menu: its rows, or ours
 void menu_build(::Ctx* c) {
@@ -1416,14 +1652,16 @@ void optmenu_frame() {
     for (uint64_t f : {kCreate, kBuild, kKeyHelp, kAllocate, kAddItem, kVecAppend, kGetPart, kSetupText, kReleaseWeak, kSetText, kFindAlign, kAlignUpdate,
                        kArrow, kMapNotify})
         functions = functions && fn_lookup(g_base + f);
-    if (!vtables || !strings || !functions || !mem::is_mapped(g_base + kVtMenu - 16, sizeof g_mvt) || !mem::is_mapped(g_base + kVtList - 16, sizeof g_ivt) ||
+    if (!vtables || !strings || !functions || !mem::is_mapped(g_base + kVtMenu - 16, (2 + kMenuSlots) * 8) || !mem::is_mapped(g_base + kVtList - 16, sizeof g_ivt) ||
         !mem::is_mapped(g_base + kVtTabFn - 16, sizeof g_fvt)) {
         g_failed = true;
         NXLOG_W(kTag, "this build's Options screen is not the one this was written for (vtables %d, strings %d, functions %d): Recomp Options opens the F1 menu",
                 vtables, strings, functions);
         return;
     }
-    std::memcpy(g_mvt, reinterpret_cast<const void*>(g_base + kVtMenu - 16), sizeof g_mvt);
+    g_arrows_ok = fn_lookup(g_base + kArrowsShow) != nullptr;
+    if (!g_arrows_ok) NXLOG_W(kTag, "the value box's arrow switch is not where expected: pick lists keep their arrows");
+    std::memcpy(g_mvt, reinterpret_cast<const void*>(g_base + kVtMenu - 16), (2 + kMenuSlots) * 8);
     std::memcpy(g_ivt, reinterpret_cast<const void*>(g_base + kVtList - 16), sizeof g_ivt);
     std::memcpy(g_fvt, reinterpret_cast<const void*>(g_base + kVtTabFn - 16), sizeof g_fvt);
     for (int i = 0; i < kMenuSlots; ++i)
@@ -1447,7 +1685,7 @@ void optmenu_frame() {
         g_list_entry[i].label_mid = g_list_entry[i].help_mid = ptr(kEmpty);
     }
     for (int i = 0; i < kRowCount; ++i) {
-        g_entries[i].page = static_cast<uint8_t>(kRows[i].page);
+        g_entries[i].page = static_cast<uint8_t>(page_of(kRows[i]));
         g_entries[i].type = 1;
         g_entries[i].label_mid = g_entries[i].help_mid = ptr(kEmpty);
     }
@@ -1500,6 +1738,8 @@ void optmenu_frame() {
     g_report_ok = fn_lookup(g_base + kReportClose) && mem::is_mapped(g_base + kReportWindow, 8);
     // Each site starts with the adrp of the global's page (the check read the ldr there before, one instruction early, so it always failed
     // and the list never waited for the window: the save prompt came back after a save, seen on a PC).
+    // the ldr and str reach the global through its offset in the page (0xc0 in 131072, 0xe50 in 1.2.0): imm12 = offset / 8
+    const uint32_t lo12 = static_cast<uint32_t>((kReportWindow & 0xfffull) / 8) << 10;
     for (uint64_t at : kReportStores) {
         uint32_t w[8] = {};
         bool store = false;
@@ -1508,8 +1748,8 @@ void optmenu_frame() {
         int64_t imm = static_cast<int64_t>((((w[0] >> 5) & 0x7ffffu) << 2) | ((w[0] >> 29) & 3u));
         if (imm & (int64_t{1} << 20)) imm -= int64_t{1} << 21;
         const bool page = adrp && static_cast<uint64_t>(static_cast<int64_t>(at & ~0xfffull) + imm * 0x1000) == (kReportWindow & ~0xfffull);
-        for (int i = 3; i < 8; ++i) store = store || (w[i] & 0xffffffe0u) == 0xf9006100u;   // str xN, [x8,#0xc0]
-        g_report_ok = g_report_ok && page && w[1] == 0xf9406109u && (w[2] & 0xff00001fu) == 0xb5000009u && store;   // ldr x9, [x8,#0xc0]; cbnz x9
+        for (int i = 3; i < 8; ++i) store = store || (w[i] & 0xffffffe0u) == (0xf9000100u | lo12);   // str xN, [x8, #page offset]
+        g_report_ok = g_report_ok && page && w[1] == (0xf9400109u | lo12) && (w[2] & 0xff00001fu) == 0xb5000009u && store;   // ldr x9, [x8, #page offset]; cbnz x9
     }
     if (!g_report_ok) NXLOG_W(kTag, "the game's report window is not where it was expected: the save list does not wait for it");
     g_ivt2[2 + kISlotNext] = hle_register("fefw.optmenu.list_next", list_next);
@@ -1597,13 +1837,15 @@ int mod_open_list(::Ctx* c, uint64_t item, const ::NxModList* list) {
     l.help = mod_help;
     l.pick = mod_pick;
     l.back = mod_back;
-    l.side = mod_side;
+    l.side = list->side ? mod_side : nullptr;
     return optmenu_open_list(c, item, l) ? 1 : 0;
 }
 }  // namespace
 // The pick list closes as B on a row closes it (the menu's handler with the answer 3), when it is open. For a pick whose prompt decided
 // something the list must not stay over.
 // A Load from the pick list is going ahead: the game ends with our menus open, so give back the details box block they hold.
+bool optmenu_prompt_up() { return g_prompt != kPromptNone; }
+
 void optmenu_release_help() {
     if (!help_fix_on() || g_help_holds.empty()) return;
     int32_t n = 0;

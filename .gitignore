@@ -1,6 +1,9 @@
 # Your game files and everything generated from them. Never commit these.
 /game/
 /work/
+# fncheck recordings (game memory): [diag] fn_record_dir's default folder and any stray case file
+fncheck_record/
+*.fnc
 build/
 shader_cache/
 bc7_cache/
@@ -13,6 +16,9 @@ bc7_cache/
 *.nsz
 *.xcz
 *.keys
+*.rdc
+# [nvn] verify_capture output: the game's buffer contents, never committed
+verify_capture/
 exefs/
 romfs/
 *.spv
@@ -42,3 +48,4 @@ fefw.ini
 # lifted game functions extracted for the local HLE tests (recomp/tests/hle_*_extract.py): game code, never committed
 recomp/tests/guest_fns.inc
 recomp/tests/cull_fns.inc
+recomp/tests/cull_screen_fns.inc

@@ -57,8 +57,15 @@ class GameConfig:
     # function-level optimisation of the generated C++ (nxrecomp/opt.py), a tuple of: 'flags' (NZCV in locals and never stored
     # across calls and returns, which the AAPCS64 leaves undefined; 'flagsafe': in locals but kept in the context too), 'vstore'
     # (a scalar result into a V register as one whole-register store), 'xregs' / 'vregs' (X / V registers in locals, loaded at the
-    # first use after each call: experimental). Empty: the output is as before. The environment variable NXRECOMP_OPT overrides it.
+    # first use after each call: experimental), 'nvlocal' (x19..x28 in locals never stored to or reloaded from the context after
+    # entry, except in boundary functions: opt.callee_saved_local; experimental, off by default). Empty: the output is as before.
+    # The environment variable NXRECOMP_OPT overrides it.
     opt = ()
+
+    # 'nvlocal': entries that keep the plain code (x19..x28 in the context) although nothing in the lifted code needs it: callers of a
+    # native function registered in the function table at run time (fn_register, module_override_symbol) that reads its caller's
+    # x19..x28 outside the AAPCS64. Absolute addresses.
+    nvlocal_plain = ()
 
     # host function names to treat as noreturn-like terminators (none by default)
     noreturn_imports = ()
@@ -67,9 +74,15 @@ class GameConfig:
     def function_name(self, module, addr):
         return None
 
+    # a hook for a game with several supported builds: called with the lift's spec (dict: path, name, base, ...) before anything is
+    # read from the config, so that the config can take the files and addresses of the build being lifted (or stop the lift)
+    def for_input(self, spec):
+        pass
 
-def load_game(name):
-    """The GameConfig instance of recomp/games/<name>/config.py (class `Config`)."""
+
+def load_game(name, lift=None):
+    """The GameConfig instance of recomp/games/<name>/config.py (class `Config`); with the lift's spec (`lift`), set up for its
+    input (GameConfig.for_input)."""
     if not name or name == 'generic':
         return GameConfig()
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,4 +92,6 @@ def load_game(name):
     spec.loader.exec_module(mod)
     cfg = mod.Config()
     cfg.dir = os.path.dirname(path)
+    if lift is not None:
+        cfg.for_input(lift)
     return cfg

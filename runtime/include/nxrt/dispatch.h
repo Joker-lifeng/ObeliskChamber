@@ -14,6 +14,9 @@ namespace nxrt {
 
 // ---- lifted functions ----------------------------------------------------------------------------------------------
 // Registration may happen at any time (module load); lookups are lock free and safe against concurrent registration.
+// A native function registered over a guest one sees its caller's x19..x28 in the context only where the caller keeps the plain code:
+// under the lifter mode 'nvlocal' (on for fefw) most lifted functions keep them in locals. One that reads them (outside the
+// AAPCS64) needs its callers in the game config's nvlocal_plain.
 void fn_register(uint64_t guest_addr, GuestFn fn);
 GuestFn fn_lookup(uint64_t guest_addr);
 size_t fn_count();
@@ -53,6 +56,13 @@ void host_callback_restore(uint32_t flags);
 // Runs the lifted function or HLE thunk at `addr` on `c`; an unknown target is a guest trap (GUEST TRAP report, exception
 // 0xE0000001, handled by the crash handler).
 void dispatch_call(::Ctx* c, uint64_t addr);
+// [mods] interp_fallback (core/interp_glue.cpp): runs the guest code at `addr` in the guest interpreter when it lies inside a loaded
+// module's image and the switch is on; false (nothing run) otherwise. dispatch_call asks it before trapping on an unknown target.
+bool interp_fallback(::Ctx* c, uint64_t addr);
+uint64_t interp_current_pc();   // the guest pc this thread is interpreting, 0 when none (crash reports)
 [[noreturn]] void trap(const char* what, uint64_t addr);   // logs "GUEST TRAP: what (0xaddr)" and raises 0xE0000001
+// The target of an indirect call to an address with no function, when that is what this thread trapped on: the crash report
+// (built on the trapping thread) reads it to describe the bad call. False on a thread that has not trapped that way.
+bool last_bad_call(uint64_t* addr);
 
 }  // namespace nxrt

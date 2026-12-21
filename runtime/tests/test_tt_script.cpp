@@ -257,6 +257,19 @@ NXTEST(shot_hash_log_timeout_pass) {
     CHECK_EQ(sc.steps[5].kind, StepKind::Pass);
 }
 
+NXTEST(capture_name_and_timeout) {
+    Script sc;
+    REQUIRE(parse_ok("@capture crowd\n@capture after timeout=900\n@pass\n", sc));
+    REQUIRE(sc.steps.size() == 3);
+    CHECK_EQ(sc.steps[0].kind, StepKind::Capture);
+    CHECK_EQ(sc.steps[0].text, std::string("crowd"));
+    CHECK_EQ(sc.steps[0].timeout, (int64_t)-1);
+    CHECK_EQ(sc.steps[1].text, std::string("after"));
+    CHECK_EQ(sc.steps[1].timeout, (int64_t)900);
+    expect_err("@capture\n", 1, "@capture <name>");
+    expect_err("@capture a b\n", 1, "@capture <name>");
+}
+
 NXTEST(fail_with_and_without_message) {
     Script sc;
     REQUIRE(parse_ok("@fail boom # not a comment\n@fail\n@pass\n", sc));
@@ -648,6 +661,30 @@ NXTEST(mashuntil_parses_keys_interval_condition_and_timeout) {
     CHECK_EQ(sc.steps[1].field, AssertField::State);
     CHECK_EQ(sc.steps[1].op, AssertOp::Ge);
     CHECK_EQ(sc.steps[1].timeout, (int64_t)-1);
+}
+
+// @until: a wait with no buttons; the run record fields name their value or event kind after the colon (runlog.h)
+NXTEST(until_parses_run_record_fields) {
+    Script sc;
+    REQUIRE(parse_ok("@until events:load >= 2 timeout=600\n@until watch:chapter == 3\n@assert events:log_error == 0\n", sc));
+    REQUIRE(sc.steps.size() == 3);
+    CHECK_EQ(sc.steps[0].kind, StepKind::PressUntil);
+    CHECK_EQ(sc.steps[0].buttons, (uint64_t)0);
+    CHECK_EQ(sc.steps[0].field, AssertField::Events);
+    CHECK(sc.steps[0].name2 == "load");
+    CHECK_EQ(sc.steps[0].op, AssertOp::Ge);
+    CHECK_EQ(sc.steps[0].x, 2.0);
+    CHECK_EQ(sc.steps[0].timeout, (int64_t)600);
+    CHECK_EQ(sc.steps[1].field, AssertField::Watch);
+    CHECK(sc.steps[1].name2 == "chapter");
+    CHECK_EQ(sc.steps[1].timeout, (int64_t)-1);
+    CHECK_EQ(sc.steps[2].kind, StepKind::Assert);
+    CHECK_EQ(sc.steps[2].field, AssertField::Events);
+}
+
+NXTEST(until_errors) {
+    expect_err("@until events:load >=\n", 1, "@until <field>");
+    expect_err("@until watch: == 1\n", 1, "unknown assert field");
 }
 
 NXTEST(mashuntil_errors) {

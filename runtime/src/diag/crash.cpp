@@ -4,6 +4,7 @@
 // the unhandled filter like any other exception. The layout of the report follows crash_build_report() in diag.h.
 // Idea from smo-recomp runtime/core/hostrt.c crash_filter; written here from scratch.
 #include "nxrt/diag.h"
+#include "nxrt/experimental.h"
 #include "nxrt/runtime.h"
 
 #include <windows.h>
@@ -31,6 +32,7 @@
 #include "nxrt/log.h"
 #include "nxrt/write_watch.h"
 #include "nxrt/memory.h"
+#include "nxrt/runlog.h"
 #include "nxrt/symbols.h"
 #include "stackwalk.h"
 
@@ -82,6 +84,15 @@ char g_raw_path[1024] = {};
 HANDLE g_heap_watch_event = nullptr;
 constexpr DWORD kHeapWatchMs = 10000;
 const char* g_failure_what = nullptr;   // the header of a C runtime failure report (report_runtime_failure)
+// [diag] minidump: the dump path without ".dmp", worked out at install time ("" = switch off). Written after the text report, before
+// terminating: TerminateProcess ends the process before Windows Error Reporting could write one of its own.
+char g_dump_base[1024] = {};
+
+void write_minidump(EXCEPTION_RECORD* rec, CONTEXT* cx, DWORD tid) {
+    if (!g_dump_base[0]) return;
+    EXCEPTION_POINTERS ep{rec, cx};
+    minidump_write(g_dump_base, &ep, tid, "crash");
+}
 
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((format(printf, 2, 3)))
@@ -145,6 +156,63 @@ bool write_file(const std::string& path, const std::string& text) {
     return ok && done == text.size();
 }
 
+// Which part of the guest address space `a` is in (memory.h layout), for the bad-call section below.
+const char* region_name(uint64_t a) {
+    using namespace mem;
+    if (a - kMainBase < kRemoteBase - kMainBase) return "main module";
+    if (a - kSdkBase < kHeapBase - kSdkBase) return "sdk modules";
+    if (a - kHeapBase < kHeapMax) return "heap";
+    if (a - kAliasBase < kAliasSize) return "heap alias view";
+    if (a - kStackBase < kStackSize) return "thread stacks";
+    if (a - kKernelBase < kKernelSize) return "kernel region (also the native small-allocator slots)";
+    return "outside the guest regions";
+}
+
+// Copies 8 bytes of this process's memory; never faults (ReadProcessMemory), even when another thread frees the page meanwhile.
+bool read_u64(uint64_t addr, uint64_t* v) {
+    SIZE_T got = 0;
+    return addr && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(addr)), v, sizeof *v, &got) &&
+           got == sizeof *v;
+}
+
+// Up to `n` bytes at `addr` as 64-bit words, stopping at the first one that cannot be read. A page that the write tracker keeps
+// no-access (mem/write_watch.cpp) also stops it, though the memory is live.
+void append_bytes(std::string& out, const char* label, uint64_t addr, uint64_t n) {
+    appendf(out, "  %s 0x%llx (%s):", label, static_cast<unsigned long long>(addr), region_name(addr));
+    uint64_t i = 0;
+    for (; i < n; i += 8) {
+        uint64_t v = 0;
+        if (!read_u64(addr + i, &v)) break;
+        if (i % 32 == 0) appendf(out, "\n    +0x%03llx", static_cast<unsigned long long>(i));
+        appendf(out, " %016llx", static_cast<unsigned long long>(v));
+    }
+    if (i == 0) out += " not readable";
+    else if (i < n) appendf(out, "\n    (not readable from +0x%llx)", static_cast<unsigned long long>(i));
+    out += "\n";
+}
+
+// A guest indirect call to an address with no function (often 0): for a virtual call, x0 is the object the call was made on and its
+// first word the vtable, so both are dumped. x0 in the first 64 KiB is NULL: for a virtual call, [memory] unmapped_access (default
+// zero) answered the vtable read through it with zeros and the call went to 0, where the console would have faulted at that read
+// (the Continue-load audio crash, a call to 0x0 returning to 0x71002a8ce8: a NULL output receiver). A vtable outside the main
+// module's read-only data, or a slot holding 0 in a readable vtable, points at an object that was freed or overwritten. The return address is the caller's x30: after a tail call (BR) it is the caller's caller, and for a call made by runtime code on the
+// guest's behalf it is that call's site.
+void append_bad_call(std::string& out, ::Ctx* gctx) {
+    uint64_t target = 0;
+    if (!gctx || !last_bad_call(&target)) return;
+    appendf(out, "bad call target 0x%llx, returning to 0x%llx; object in x0 and its first word (vtable of a virtual call):\n",
+            static_cast<unsigned long long>(target), static_cast<unsigned long long>(lr(gctx)));
+    const uint64_t obj = reg(gctx, 0);
+    if (obj < 0x10000) {
+        appendf(out, "  x0 0x%llx: NULL (for a virtual call, its vtable read was answered with zeros by [memory] unmapped_access)\n",
+                static_cast<unsigned long long>(obj));
+        return;
+    }
+    append_bytes(out, "x0", obj, 64);
+    uint64_t vt = 0;
+    if (read_u64(obj, &vt)) append_bytes(out, "vtable", vt, 256);
+}
+
 // Builds the whole report text for an exception raised on thread `tid`.
 std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD tid) {
     g_reports.fetch_add(1, std::memory_order_relaxed);
@@ -204,6 +272,8 @@ std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD t
 
     // A Vulkan call that failed before the exception (gpu_diag.cpp): an out-of-memory error or a lost device can be what led here.
     out += diag_vk_failure_text();
+    // Off-by-default features a player turned on (the Experimental tabs): a crash with one on is reported with it named.
+    out += experimental_report_text();
 
     // Last guest function: the lifted function whose host code contains the faulting instruction.
     if (const uint64_t g = guest_function_of(rip))
@@ -224,6 +294,10 @@ std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD t
         appendf(out, "  sp %016llx   tpidr %016llx   tpidrro %016llx\n", static_cast<unsigned long long>(sp(gctx)),
                 static_cast<unsigned long long>(tpidr_el0(gctx)), static_cast<unsigned long long>(tpidrro_el0(gctx)));
     }
+
+    if (rec->ExceptionCode == kTrapCode) append_bad_call(out, gctx);
+    if (const uint64_t ipc = interp_current_pc())
+        appendf(out, "guest interpreter ([mods] interp_fallback) was at guest pc 0x%llx on this thread\n", static_cast<unsigned long long>(ipc));
 
     // Guest frame chain: lr of the Ctx, then the return address of every frame reachable through x29.
     if (!gctx) {
@@ -281,6 +355,8 @@ std::string build_report(const EXCEPTION_RECORD* rec, const CONTEXT* cx, DWORD t
 
     // The last 30 s of frame times: what the game was doing before it went wrong.
     out += frame_times_summary(30.0);
+    // [diag] event_ring: the run record's last events (loads, hitches, scenes, saves, errors) before the crash
+    out += runlog_ring_text();
     return out;
 }
 
@@ -320,6 +396,9 @@ void emit(const std::string& report) {
     std::fwrite(text.data(), 1, text.size(), stderr);
     std::fflush(stderr);
     if (g_on_report) g_on_report(text.c_str(), g_user);
+    // the run record's exit summary (only if its file is free: another thread may hold it)
+    const size_t nl = report.find('\n');
+    runlog_end("crash", static_cast<int>(g_exit_code), false, report.substr(0, nl == std::string::npos ? report.size() : nl));
 }
 
 [[noreturn]] void second_exception() {
@@ -354,6 +433,7 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     emit(build_report(ep->ExceptionRecord, ep->ContextRecord, GetCurrentThreadId()));
+    write_minidump(ep->ExceptionRecord, ep->ContextRecord, GetCurrentThreadId());
     if (g_terminate) TerminateProcess(GetCurrentProcess(), g_exit_code);
     leave_handler();
     return EXCEPTION_CONTINUE_SEARCH;
@@ -361,6 +441,7 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
 
 DWORD WINAPI overflow_thread(LPVOID) {
     emit(build_report(&g_ov_rec, &g_ov_ctx, g_ov_tid));
+    write_minidump(&g_ov_rec, &g_ov_ctx, g_ov_tid);
     if (g_terminate) TerminateProcess(GetCurrentProcess(), g_exit_code);
     return 0;
 }
@@ -423,6 +504,8 @@ LONG heap_corruption(EXCEPTION_POINTERS* ep) {
     const std::string path = g_path_given ? g_path : default_report_path();
     if (!path.empty()) write_file(path, text);
     emit(text);
+    // no minidump here: dbghelp allocates on the damaged process heap, and the text report is what this path must get out
+    if (g_dump_base[0]) NXLOG_E("crash", "minidump: skipped (heap corruption: writing one would use the damaged heap); the report above is all there is");
     if (g_terminate) TerminateProcess(GetCurrentProcess(), g_exit_code);
     leave_handler();
     return EXCEPTION_CONTINUE_SEARCH;
@@ -438,6 +521,7 @@ void report_runtime_failure(const char* what, DWORD code) {
     enter_handler();
     g_failure_what = what;
     emit(build_report(&rec, &cx, GetCurrentThreadId()));
+    write_minidump(&rec, &cx, GetCurrentThreadId());
     if (g_terminate) TerminateProcess(GetCurrentProcess(), g_exit_code);
     g_failure_what = nullptr;
     leave_handler();
@@ -524,6 +608,9 @@ void crash_install(const CrashOptions& opt) {
     {
         const std::string p = g_path_given ? g_path : default_report_path();
         std::snprintf(g_raw_path, sizeof g_raw_path, "%s", p.size() < sizeof g_raw_path ? p.c_str() : "");
+        // [diag] minidump: beside the report (<report without extension>.dmp), or <exe>_crash.dmp when there is no report file
+        const std::string d = minidump_enabled() ? minidump_base(p, "_crash") : std::string();
+        std::snprintf(g_dump_base, sizeof g_dump_base, "%s", d.size() < sizeof g_dump_base ? d.c_str() : "");
     }
     if (g_installed) return;
     if (g_terminate && !g_heap_watch_event) {
