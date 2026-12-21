@@ -227,6 +227,11 @@ void hook_projection(::Ctx* c, uint64_t, void*) {
 }
 
 // The pane's name (nn::ui2d keeps it inline, at most 24 characters), compared with a C string.
+void pane_name(uint64_t pane, char (&nm)[25]) {
+    std::memset(nm, 0, sizeof nm);
+    if (guest_ptr(pane)) std::memcpy(nm, reinterpret_cast<const char*>(pane + kPaneName), 24);
+}
+
 bool pane_named(uint64_t pane, const char* name) {
     if (!pane) return false;
     const char* n = reinterpret_cast<const char*>(pane + kPaneName);
@@ -655,14 +660,15 @@ const char* const kHudLayouts[] = {"Battle_UnitInfoSimple", "Battle_TerrainInfo"
 // and objects, placed by the widened world-to-screen (moving them pulled them off their owners); the hub's party panel and quest tracker
 // are its other root children.
 const char* const kHudKeep[] = {"N_AccessPoint"};
-// Layouts of which only the named root children may move: exploration's Battle_CmdBtl_UI holds the party panel (L_Corps, bottom left)
-// and the destination bar and quest tracker at the top, which stay with the 3D view (Kai); its footer (Battle_CmdBtl_Footer) the clash
-// buttons under the party panel (IO, L_Next) and a backdrop wider than the screen (L_Bg) that stays.
-struct HudOnly {
+// Root children held in place in one layout only: exploration's Battle_CmdBtl_UI keeps its destination bar (and the quest tracker by it)
+// with the 3D view (Kai) and the clash's enemy panel (N_Enemy, its leader line points at the enemy in the 3D view), while the party panel
+// and the other clash pieces move; its footer (Battle_CmdBtl_Footer) moves its key help buttons (L_KeyHelp*, Auto-Battle and Skip to
+// Conclusion) and keeps its backdrop, wider than the screen.
+struct HudHold {
     const char* layout;
     const char* pane;
 };
-constexpr HudOnly kHudOnly[] = {{"Battle_CmdBtl_UI", "L_Corps"}, {"Battle_CmdBtl_Footer", "IO"}, {"Battle_CmdBtl_Footer", "L_Next"}};
+constexpr HudHold kHudHold[] = {{"Battle_CmdBtl_UI", "N_DestinationBar"}, {"Battle_CmdBtl_UI", "N_Enemy"}, {"Battle_CmdBtl_Footer", "L_Bg"}};
 // HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
 // scissor that reaches across the centre, so its pieces must not be judged one by one.
 const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
@@ -700,7 +706,7 @@ struct Hud {
         uint64_t root = 0;
         bool zoom = false;
         bool whole = false;                       // moved as one piece (kWholeLayouts)
-        const char* only = nullptr;               // kHudOnly: the layout's name there (only its listed root children may move)
+        const char* only = nullptr;               // kHudHold: the layout's name there (some root children are held)
         float root_game = 0.0f, root_ours = 0.0f; // its root's translate x, the game's and ours
         bool root_set = false;
         bool census = false;                      // not on a list: logged once, then dropped
@@ -774,7 +780,7 @@ void hook_hud_setup(::Ctx* c, uint64_t, void*) {
     for (const auto& p : H.pending)
         if (p.layout == layout) return;
     const char* only = nullptr;
-    for (const auto& h : kHudOnly)
+    for (const auto& h : kHudHold)
         if (listed && std::strcmp(h.layout, buf) == 0) only = h.layout;
     H.pending.push_back(Hud::Pending{layout, zoom, census, whole, backdrop, only});
 }
@@ -804,11 +810,15 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
             if (depth == 0) {
                 for (const char* k : kHudKeep)
                     if (pane_named(pane, k)) c.side = 3;
-                if (o.only) {
-                    bool allowed = false;
-                    for (const auto& h : kHudOnly) allowed = allowed || (std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane));
-                    if (!allowed) c.side = 3;
-                }
+                if (o.only)
+                    for (const auto& h : kHudHold)
+                        if (std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane)) c.side = 3;
+            }
+            if (depth == 0 && hud_log()) {
+                char nm[25];
+                pane_name(pane, nm);
+                NXLOG_I(kTag, "ultrawide_hud: root child '%s' of layout 0x%llx %s", nm, static_cast<unsigned long long>(o.layout),
+                        c.side == 3 ? "held in place" : "to be judged");
             }
             o.cands.push_back(c);
         }
@@ -893,11 +903,6 @@ void hud_box(uint64_t pane, int depth, Box& b, int& budget) {
     for (int n = 0; node && node != head && n < 256; ++n, node = rdv<uint64_t>(node + 8)) hud_box(node - 8, depth + 1, b, budget);
 }
 
-void pane_name(uint64_t pane, char (&nm)[25]) {
-    std::memset(nm, 0, sizeof nm);
-    if (guest_ptr(pane)) std::memcpy(nm, reinterpret_cast<const char*>(pane + kPaneName), 24);
-}
-
 // Sides are decided where the pieces really are on screen, not from the authored tree: the game and its animations place many of them
 // at run time (the hub minimap's root children are all at x 0 after Build). Every 15 frames each root child not yet decided gets the box
 // its visible subtree was drawn in: wholly left of the centre and reaching past -480 is left, the mirror right; a box across the centre
@@ -912,7 +917,15 @@ void hud_classify(Hud& H, Hud::Owned& o) {
         Box b;
         int budget = 512;
         hud_box(c0.pane, 0, b, budget);
-        if (!b.n) continue;
+        if (!b.n) {
+            if (c0.depth == 0 && o.frames % 600 == 2 && hud_log()) {   // a root child still waiting: why (hidden, or nothing drawable)
+                char nm[25];
+                pane_name(c0.pane, nm);
+                NXLOG_I(kTag, "ultrawide_hud: '%s' (layout 0x%llx) not drawn yet (visible %d)", nm, static_cast<unsigned long long>(o.layout),
+                        rdv<uint8_t>(c0.pane + kPaneFlags) & 1);
+            }
+            continue;
+        }
         const float shift = (c0.set ? c0.ours - c0.game : 0.0f) + (o.root_set ? o.root_ours - o.root_game : 0.0f);
         b.l -= shift;
         b.r -= shift;
