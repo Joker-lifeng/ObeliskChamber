@@ -237,22 +237,19 @@ void init_locked() {
         // thread keeps the pool. In the 4K crowd (Dec 20 runs) main stops 5-10 ms in waits on its own workers about twice a run, 2-3x as
         // often as in the street, while about one worker of four is busy: one late or slow job piece, which an E-core runs 1.5-2x slower.
         // `[sched] pool = fast` moved every guest thread (one batch a gain, one noise, Dec 7-8) and never counted those stalls. Same gate as
-        // pool = fast: unchanged on CPUs whose cores share one class, or with fewer than 2 * cores + 2 fast processors or kPoolFastMinCores fast
-        // cores besides processor 0's (8 P-cores with SMT measured; P-cores without SMT, Core Ultra 200, keep the pool until measured).
+        // pool = fast: unchanged on CPUs whose cores share one class, or with fewer than kPoolFastMinCores fast cores besides processor 0's.
         std::string jp = config_get_str("sched", "job_pools", "all");
         for (char& ch : jp) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (jp != "all" && jp != "fast") {
             NXLOG_W("sched", "[sched] job_pools = %s is not all or fast: all", jp.c_str());
         } else if (jp == "fast") {
             const uint64_t fast = fastest_class_mask(usable) & ~cpu0_core_mask();
-            const int keep = __builtin_popcountll(fast);
             const int keep_cores = static_cast<int>(cores_fastest_first(fast).size());
             if (!fast || fast == usable)
-                NXLOG_I("sched", "[sched] job_pools = fast: the pool %llx has only the fastest cores already (pool = fast, or one core class): no change",
-                        (unsigned long long)usable);
-            else if (keep < 2 * nc + 2 || keep_cores < kPoolFastMinCores)
-                NXLOG_I("sched", "[sched] job_pools = fast: only %d processors on %d cores of the fastest class besides processor 0's core (needs %d and %d): no change",
-                        keep, keep_cores, 2 * nc + 2, kPoolFastMinCores);
+                NXLOG_I("sched", "[sched] job_pools = fast: the pool %llx is all of the fastest class: no change", (unsigned long long)usable);
+            else if (keep_cores < kPoolFastMinCores)
+                NXLOG_I("sched", "[sched] job_pools = fast: only %d cores of the fastest class besides processor 0's core (needs %d): no change", keep_cores,
+                        kPoolFastMinCores);
             else {
                 g_info.job_pool = fast;
                 NXLOG_I("sched", "[sched] job_pools = fast on: the game's job workers run on processors %llx (the fastest cores), other guest threads on %llx",

@@ -766,14 +766,14 @@ NXTEST(core_mask_0x3_stays_on_cores_0_and_1) {
 }
 
 // [sched] job_pools = fast: a thread marked as a game job worker (thread_diag.cpp marks them by name) gets SchedInfo::job_pool as its
-// affinity, a plain guest thread the pool. Only on a hybrid CPU with enough fast cores (else job_pool stays 0 and the case skips). The
-// mark is set here directly: the name match in the SetThreadName wrapper needs the game's nn::os symbols, which this test has not.
+// affinity, a plain guest thread the pool. Only on a hybrid CPU with enough fast cores (else job_pool stays 0 and the case skips).
 NXTEST(job_pools_fast_affinity) {
     begin();
     nxrt::config_set("sched", "affinity", "soft");
     nxrt::config_set("sched", "job_pools", "fast");
     k::sched_reset_for_tests();
     const k::SchedInfo si = k::sched_info();
+    nxrt::config_set("sched", "job_pools", "");
     if (!si.active || !si.job_pool) {
         k::sched_reset_for_tests();
         nxtest::skip("[sched] job_pools = fast makes no change on this machine (not hybrid, or too few fast cores)");
