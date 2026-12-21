@@ -74,6 +74,7 @@ struct BuildTable {
         uint64_t kFxScissor1;
         uint64_t kFxScissor2;
         uint64_t kFxEnd;
+        uint64_t kFxWorldRet;        // the return address of 0xb76680's call from gfxa::MainPassEffect::Setup3DPass (effects drawn with the 3D scene)
         uint64_t kStatGraph;
         uint64_t kDotsStart;
         uint64_t kDotsEnd;

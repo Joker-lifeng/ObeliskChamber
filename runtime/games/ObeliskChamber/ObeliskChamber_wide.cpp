@@ -29,7 +29,10 @@
 //                segment (0x13834b0) get x moved toward the centre by 1/k for their compares (#156).
 //   2D effects   the effect draw (0xb76680) builds its own ortho from the effect's screen size: a 16:9 one gets 1/k, and the two full-
 //                target scissors of the call are cut to the centred 16:9 part (particles off the 16:9 screen stay hidden, as on the
-//                console); the scissor is put back to the whole target at its end.
+//                console); the scissor is put back to the whole target at its end. The draw has three callers: the 3D pass's
+//                (gfxa::MainPassEffect::Setup3DPass, its return address at sp + 0xf8 is kFxWorldRet) draws effects that belong to the
+//                world, over units and map spots, and they keep the whole target so they show in the side bands too; the 2D pass's two
+//                (gfxa::MainPass2D::SetupEffectPass, the UI's effects) stay cut to the centred 16:9 area with the UI they decorate.
 //   stat chart   the unit screen's radar polygons (0x17d8e80) are built by the game from the layout's Locator panes in 1920x1080 layout pixels
 //                and drawn in its own 2D primitive buffer over the whole output, not through a pane: their x gets 960 + (x - 960) / k.
 //   map routes   the world / quest map's location dots (0x16bb860) and route lines (0x16bd660) are pushed into the same buffer in
@@ -130,11 +133,11 @@ constexpr uint32_t kInv540 = 0x3af2b9d6;          // 1/540: 1080 high
 constexpr uint32_t kOne = 0x3f800000;
 
 enum Counter { kCCamera, kCUi, kCBackdrop, kCScissor, kCMarker, kCEdge, kCFxOrtho, kCFxScissor, kCMovie, kCStatGraph, kCMapRoutes, kCSpot,
-               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCHud, kCPopup, kCSpotInfo, kCCount };
+               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCHud, kCPopup, kCSpotInfo, kCFxWorld, kCCount };
 constexpr const char* kCounterNames[kCCount] = {"camera",     "UI projection", "full-width pane",   "list scissor", "world marker",
                                                "off-screen marker", "2D effect", "2D effect scissor", "movie", "stat chart",
                                                "map batch", "map spot", "minimap icon", "world map effect", "unit info",
-                                               "small-object cull", "HUD layout", "battle popup", "spot info"};
+                                               "small-object cull", "HUD layout", "battle popup", "spot info", "world 2D effect"};
 static_assert(kCCount == WideInfo::kCounters, "ObeliskChamber_game.h WideInfo::kCounters");
 
 struct Wide {
@@ -800,8 +803,10 @@ struct FxCall {
     uint64_t cmd = 0;       // the command wrapper the scissor went to
     int32_t w = 0, h = 0;   // its target, for the scissor at the end
     bool clipped = false;
+    bool world = false;     // the 3D pass's call: its effects reach the output's edges
 };
 thread_local FxCall t_fx;
+bool g_fx_world = false;    // [fefw] ultrawide_skip without fxworld, and the build knows the 3D pass's call
 
 void hook_fx_ortho(::Ctx* c, uint64_t, void*) {
     Wide& w = ws();
@@ -812,6 +817,7 @@ void hook_fx_ortho(::Ctx* c, uint64_t, void*) {
     if (rdv<float>(m) != 2.0f / static_cast<float>(sw) || (rdv<uint32_t>(m + 0xc) & 0x7fffffff) != 0 || rdv<uint32_t>(m + 0x3c) != kOne) return;
     wrv<float>(m, rdv<float>(m) * w.inv_k);
     t_fx.sp = sp;
+    t_fx.world = g_fx_world && rdv<uint64_t>(sp + 0xf8) == w.base + g_build.wide.kFxWorldRet;
     if (first(kCFxOrtho)) NXLOG_I(kTag, "ultrawide: 2D effect screen %dx%d: x scale /%.4f", sw, sh, w.k);
 }
 
@@ -820,6 +826,10 @@ void hook_fx_scissor(::Ctx* c, uint64_t, void*) {
     const int32_t x = static_cast<int32_t>(c->x[1]), y = static_cast<int32_t>(c->x[2]), tw = static_cast<int32_t>(c->x[3]),
                   th = static_cast<int32_t>(c->x[4]);
     if (x != 0 || y != 0 || tw <= 0 || th <= 0) return;
+    if (t_fx.world) {
+        if (first(kCFxWorld)) NXLOG_I(kTag, "ultrawide: 2D effects of the 3D pass drawn to the output's edges (%dx%d target)", tw, th);
+        return;
+    }
     int32_t cx = 0, cw = tw;
     centred(tw, ws().inv_k, &cx, &cw);
     c->x[1] = static_cast<uint32_t>(cx);
@@ -1230,7 +1240,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     w.cam_aspect_num = static_cast<float>(9.0 * out_w / out_h);
     w.active = true;
     // [fefw] ultrawide_skip (debug): a comma-separated list of hook groups to leave out: camera, ui, backdrop, scissor, markers, fx, fxclip,
-    // movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
+    // fxworld, movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
     std::string skip = "," + config_get_str("fefw", "ultrawide_skip", "") + ",";
     skip.erase(std::remove(skip.begin(), skip.end(), ' '), skip.end());
     auto on = [&](const char* g) { return skip.find(std::string(",") + g + ",") == std::string::npos; };
@@ -1259,6 +1269,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
         add(kLinesEnd, &hook_lines_end);
     }
     if (on("fx")) add(kFxOrtho, &hook_fx_ortho);
+    g_fx_world = on("fxworld") && g_build.wide.kFxWorldRet != 0;
     if (on("fx") && on("fxclip")) {
         add(kFxScissor1, &hook_fx_scissor);
         add(kFxScissor2, &hook_fx_scissor);

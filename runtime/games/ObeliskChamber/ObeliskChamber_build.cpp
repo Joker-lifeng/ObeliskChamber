@@ -95,6 +95,7 @@ constexpr BuildTable k131072 = {
             .kFxScissor1 = 0xb76bb0,
             .kFxScissor2 = 0xb76cfc,
             .kFxEnd = 0xb76d9c,
+            .kFxWorldRet = 0xba98e4,
             .kStatGraph = 0x17d90b0,
             .kDotsStart = 0x16bbe98,
             .kDotsEnd = 0x16bcef8,
