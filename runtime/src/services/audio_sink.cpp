@@ -107,10 +107,9 @@ std::shared_ptr<AudioSink> sink() {
         } else if (want == "xaudio2" || want == "auto") {
             // The real open comes with the first frames; the probe below finds out whether a device is there. It asks for the channel
             // count the renderer will use (audio.cpp configured_channels) and stays open, so the first real open at that format keeps
-            // it: one device open at start (two opens can be heard as a click; [audio] single_open, on by default). This was part of
-            // [audio] gap_fades (PR 352) before.
+            // it: one device open at start (two opens can be heard as a click). This was part of [audio] gap_fades (PR 352) before.
             const bool spatial = config_get_bool("audio", "spatial", false);
-            const bool keep = !spatial && config_get_bool("audio", "single_open", true);   // [audio] single_open = false: two opens, as before
+            const bool keep = !spatial;
             const uint32_t probe_channels = keep && config_get_int("audio", "channels", 2) == 6 ? 6u : 2u;
             chosen = make_xaudio2_sink();
             if (!chosen) {
