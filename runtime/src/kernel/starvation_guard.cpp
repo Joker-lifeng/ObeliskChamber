@@ -256,7 +256,7 @@ void loop(Guard* g, int poll_ms, int need_polls, bool lean, int idle_poll_ms) {
             } else if (s.ready_polls >= need_polls) {
                 const std::string where = placement(*t);
                 const SchedInfo si = sched_info();
-                if (si.active && si.pool) {                     // strict: any idle processor of the pool; soft: already the pool
+                if (si.active && si.pool) {                     // strict: any idle processor of the pool; soft: already the pool, or the job pool of a [sched] job_pools worker
                     SetThreadAffinityMask(h, static_cast<DWORD_PTR>(si.pool));
                     t->host_affinity.store(si.pool, std::memory_order_relaxed);
                 }

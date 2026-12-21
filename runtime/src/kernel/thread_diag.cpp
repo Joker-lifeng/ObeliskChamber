@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -199,7 +200,11 @@ void thread_diag_note_created(uint32_t handle) {
 void install_thread_diag() {
     g_log = config_get_bool("kernel", "thread_log", false);
     g_names = kernel_names_wanted();
-    g_job_pools = sched_info().job_pool != 0;   // [sched] job_pools = fast in effect: the workers are found by their names
+    {   // [sched] job_pools = fast in effect: the workers are found by their names. The scheduler starts here only when the key asks for it.
+        std::string jp = config_get_str("sched", "job_pools", "all");
+        for (char& ch : jp) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        g_job_pools = jp == "fast" && sched_info().job_pool != 0;
+    }
     install_occupancy();
     const std::string at = config_get_str("sched", "core_number_at", "");
     if (!at.empty()) {
