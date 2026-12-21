@@ -1088,7 +1088,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     for lp, e in sorted(resume):
         first.setdefault(lp, e)
     resume = sorted(first.items())
-    catchers = sorted(a for a in env.catchers if a in set(all_funcs))
+    listed_set = set(all_funcs)
+    catchers = sorted(a for a in env.catchers if a in listed_set)   # one set, not one per catcher
     write_module_files(env, outdir, all_funcs, resume, catchers)
     keep = set(files) | {'funcs.h', 'module_%s.cpp' % img.name}
     for n in os.listdir(outdir):
