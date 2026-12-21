@@ -31,6 +31,15 @@ pub fn write_lock() -> MutexGuard<'static, ()> {
     WRITE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The same lock, or None while someone holds it.
+pub fn try_write_lock() -> Option<MutexGuard<'static, ()>> {
+    match WRITE.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 #[derive(Serialize, Clone, Default)]
 pub struct ModEntry {
     /// The path below mods/ with `/` between folders: what the game logs and sorts by.
