@@ -806,7 +806,7 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
                     if (pane_named(pane, k)) c.side = 3;
                 if (o.only) {
                     bool allowed = false;
-                    for (const auto& h : kHudOnly) allowed = allowed || (h.layout == o.only && pane_named(pane, h.pane));
+                    for (const auto& h : kHudOnly) allowed = allowed || (std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane));
                     if (!allowed) c.side = 3;
                 }
             }
