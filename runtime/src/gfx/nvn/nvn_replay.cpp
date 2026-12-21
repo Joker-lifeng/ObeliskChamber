@@ -4514,11 +4514,11 @@ void census_dump(int64_t frame) {
 
 // ---- [prof] draw_cost_sec = N: every N seconds, what each draw of one frame costs the GPU -----------------------------------------------
 // Measurement only. In the chosen frame every draw gets a timestamp before and after it (both at ALL_COMMANDS, so the GPU finishes the work
-// before each draw first: the draws run one at a time and each one's time is its own, without overlap with its neighbours; the frame
-// itself gets slower) and, where the device has pipeline statistics queries and no game counter window of that type is open, a pipeline
+// before each draw first on NVIDIA: the draws run one at a time and each one's time is its own; Vulkan does not promise that stall, and
+// AMD/Intel drivers may let a draw overlap its neighbour, so their per-draw times can come out low; the frame itself gets slower) and, where the device has pipeline statistics queries and no game counter window of that type is open, a pipeline
 // statistics query: input vertices, vertex shader invocations, primitives out of clipping, fragment shader invocations (pixels shaded,
-// overdraw and helper lanes included). The results are read a few presents later (never waiting) and logged as one nvn.drawcost block:
-// per render pass and per (pass, vertex shader, fragment shader) group, the heaviest first. [prof] draw_cost_csv = path also appends one
+// overdraw included; whether helper lanes count is up to the driver). The results are read a few presents later (never waiting) and logged as one nvn.drawcost block:
+// per render pass and per (target, vertex shader, fragment shader) group, the heaviest first. [prof] draw_cost_csv = path also appends one
 // line per draw. For questions such as "what does each character draw cost against the field geometry".
 namespace dcost {
 constexpr uint32_t kMax = 8192;
@@ -4532,7 +4532,7 @@ struct Row {
 VkQueryPool g_ts = VK_NULL_HANDLE, g_ps = VK_NULL_HANDLE;
 bool g_tried = false, g_on = false, g_stats_ok = false;
 int64_t g_frame = -1, g_read_from = -1;
-uint32_t g_n = 0, g_pass = 0, g_open = ~0u;
+uint32_t g_n = 0, g_pass = 0, g_open = ~0u, g_dropped = 0;
 bool g_open_stats = false;
 std::vector<Row> g_rows;
 std::string g_csv;
@@ -4564,7 +4564,8 @@ bool ready() {
 
 // Before a draw's vkCmdDraw*: opens its timestamp pair and statistics query (in the chosen frame).
 void begin() {
-    if (!g_on || !F || g_n >= kMax || g_open != ~0u) return;
+    if (!g_on || !F || g_open != ~0u) return;
+    if (g_n >= kMax) { ++g_dropped; return; }
     const uint32_t i = g_n++;
     Row r{};
     r.pass = g_pass;
@@ -4598,6 +4599,7 @@ void on_pass_end() { if (g_on) ++g_pass; }
 struct Scope {
     uint32_t count = 0, instances = 1;
     Scope() { begin(); }
+    void close() { end(count, instances); }
     ~Scope() { end(count, instances); }
 };
 
@@ -4613,6 +4615,7 @@ void dump() {
     std::map<std::string, Agg> by_pass, by_group;
     uint64_t total_ns = 0, missing = 0;
     std::FILE* csv = g_csv.empty() ? nullptr : std::fopen(g_csv.c_str(), "ab");
+    if (csv) std::fseek(csv, 0, SEEK_END);   // "ab" reports 0 until the first write
     if (csv && std::ftell(csv) == 0) std::fprintf(csv, "frame,draw,pass,target,vs,fs,count,instances,gpu_us,ia_vertices,vs_invocations,clip_primitives,fs_invocations\n");
     for (uint32_t i = 0; i < n && i < g_rows.size(); ++i) {
         const Row& r = g_rows[i];
@@ -4623,7 +4626,7 @@ void dump() {
         const uint64_t ia = s_ok ? st[i * 5] : 0, vsi = s_ok ? st[i * 5 + 1] : 0, pr = s_ok ? st[i * 5 + 2] : 0, px = s_ok ? st[i * 5 + 3] : 0;
         total_ns += ns;
         char pk[64], gk[96];
-        std::snprintf(pk, sizeof pk, "%03u %s", r.pass, r.label);
+        std::snprintf(pk, sizeof pk, "%05u %s", r.pass, r.label);
         std::snprintf(gk, sizeof gk, "%s | vs %s fs %s", r.label, r.vs, r.fs);
         for (Agg* g : {&by_pass[pk], &by_group[gk]}) {
             ++g->draws; g->ns += ns; g->ia += ia; g->vsi += vsi; g->prims += pr; g->px += px;
@@ -4635,8 +4638,8 @@ void dump() {
                          static_cast<unsigned long long>(px));
     }
     if (csv) std::fclose(csv);
-    NXLOG_I("nvn.drawcost", "---- frame %lld: %u draws timed one at a time, %.3f ms in all (serialised: more than the frame's real GPU time)%s ----",
-            static_cast<long long>(g_frame), n, static_cast<double>(total_ns) / 1e6, missing ? " (some results not ready: left out)" : "");
+    NXLOG_I("nvn.drawcost", "---- frame %lld: %u draws timed one at a time, %.3f ms in all (serialised: more than the frame's real GPU time); %llu not ready (left out), %u past the %u limit (not timed) ----",
+            static_cast<long long>(g_frame), n, static_cast<double>(total_ns) / 1e6, static_cast<unsigned long long>(missing), g_dropped, kMax);
     auto line = [](const char* what, const std::string& k, const Agg& g) {
         NXLOG_I("nvn.drawcost", "  %s %s: %llu draws, %.1f us, %llu vertices in, %llu vs runs, %llu primitives, %llu px shaded", what, k.c_str(),
                 static_cast<unsigned long long>(g.draws), static_cast<double>(g.ns) / 1000.0, static_cast<unsigned long long>(g.ia), static_cast<unsigned long long>(g.vsi),
@@ -4660,6 +4663,7 @@ void on_submit(int64_t pnow) {
     }
     if (g_read_from >= 0 && pnow >= g_read_from) {
         dump();
+        next_at = std::max(next_at, std::chrono::steady_clock::now() + std::chrono::seconds(every));   // pools are reset only a whole interval after a read
         g_read_from = -1;
         g_frame = -1;
         g_rows.clear();
@@ -4673,6 +4677,7 @@ void on_submit(int64_t pnow) {
         g_rows.reserve(kMax);
         g_n = 0;
         g_pass = 0;
+        g_dropped = 0;
     }
     g_on = g_frame >= 0 && pnow == g_frame && g_read_from < 0;
 }
@@ -4717,6 +4722,7 @@ void do_draw_arrays(const P_DrawArrays& p) {
     counters().draws.fetch_add(1, std::memory_order_relaxed);
     g_pass_draws++;
     g_pass_verts += static_cast<uint64_t>(p.count) * std::max<uint32_t>(1, p.instance_count);
+    dcs.close();   // before a trace snap, which may end the pass
     trace_snap_after_draw();
 }
 
@@ -4815,6 +4821,7 @@ void do_draw_elements(const P_DrawElements& p) {
     counters().draws.fetch_add(1, std::memory_order_relaxed);
     g_pass_draws++;
     g_pass_verts += static_cast<uint64_t>(p.count) * std::max<uint32_t>(1, p.instance_count);
+    dcs.close();   // before a trace snap, which may end the pass
     trace_snap_after_draw();
 }
 
@@ -4895,6 +4902,7 @@ void draw_indirect_cpu(const P_DrawIndirect& p, PrimConversion conv, uint32_t is
     } else {
         counters().draws_skipped.fetch_add(1);
     }
+    dcost::end(0, 1);   // [prof] draw_cost_sec: before a trace snap, which may end the pass
     trace_snap_after_draw();
 }
 
@@ -4937,6 +4945,7 @@ void do_draw_indirect(const P_DrawIndirect& p) {
     rs_mark(kRsCall);
     counters().draws.fetch_add(1, std::memory_order_relaxed);
     g_pass_draws++;
+    dcs.close();   // before a trace snap, which may end the pass
     trace_snap_after_draw();
 }
 
@@ -4970,6 +4979,7 @@ void do_draw_xfb(const P_DrawXfb& p) {
     rs_mark(kRsCall);
     counters().draws.fetch_add(1, std::memory_order_relaxed);
     g_pass_draws++;
+    dcs.close();   // before a trace snap, which may end the pass
     trace_snap_after_draw();
 }
 
