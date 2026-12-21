@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Texture content override hook (nxrt/tex_override.h): storage of the hook, the call from the upload path, the re-upload request.
+// Texture content override hook (nxrt/tex_override.h): storage of the hook, the call from the upload path, the re-upload request. Also the
+// texture block edit hooks (nxrt/tex_block_edit.h).
 #include <atomic>
 #include <mutex>
 #include <vector>
 
+#include <nxrt/tex_block_edit.h>
 #include <nxrt/tex_override.h>
 
 #include "astc2bc7.h"
@@ -16,7 +18,15 @@ std::mutex g_mu;
 TexOverrideFn g_fn = nullptr;
 void* g_user = nullptr;
 std::atomic<bool> g_set{false};
+TexBlockEditHooks g_block{};
+std::atomic<bool> g_block_set{false};
 }  // namespace
+
+void set_texture_block_edit(const TexBlockEditHooks* hooks) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_block = hooks && hooks->match && hooks->edit ? *hooks : TexBlockEditHooks{};
+    g_block_set.store(g_block.match != nullptr);
+}
 
 void set_texture_override(TexOverrideFn fn, void* user) {
     {
@@ -57,6 +67,31 @@ bool texture_override_apply(const Texture& t, uint32_t w, uint32_t h, std::vecto
     opt.threads = 1;
     opt.allow_opaque_mode6 = 0;
     return a2b_encode_bc7(w, h, rgba.data(), &opt, bc7.data(), bc7.size(), nullptr) == A2B_OK;
+}
+
+bool texture_block_edit_active() { return gfx::g_block_set.load(std::memory_order_relaxed); }
+
+namespace {
+gfx::TexBlockEditHooks block_hooks() {
+    std::lock_guard<std::mutex> lk(gfx::g_mu);
+    return gfx::g_block;
+}
+}  // namespace
+
+bool texture_block_edit_match(VkFormat format, uint32_t w, uint32_t h) {
+    const gfx::TexBlockEditHooks hk = block_hooks();
+    if (!hk.match) return false;
+    gfx::TexBlockReq req;
+    req.width = w, req.height = h, req.vk_format = static_cast<int>(format);
+    return hk.match(req, hk.user);
+}
+
+bool texture_block_edit_apply(VkFormat format, uint32_t w, uint32_t h, std::vector<uint8_t>& blocks) {
+    const gfx::TexBlockEditHooks hk = block_hooks();
+    if (!hk.match) return false;
+    gfx::TexBlockReq req;
+    req.width = w, req.height = h, req.vk_format = static_cast<int>(format);
+    return hk.match(req, hk.user) && hk.edit(req, blocks.data(), blocks.size(), hk.user);
 }
 
 }  // namespace nxrt::nvn::be
