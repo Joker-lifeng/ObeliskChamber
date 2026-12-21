@@ -206,13 +206,26 @@ def edit_probes(src):
               and not re.search(r'\b(?:image(?:Store|Atomic)|atomic)\w*\(', t), f"a line of the probe loop is not a plain assignment or test: {t[:60]}")
         if m:
             set_here.add(m.group(1))
-    # skipped lines set nothing the rest of the shader uses, before (the next round of the loop) or after, apart from the accumulators
+    # apart from the accumulators, skipped lines set nothing that is read outside them: not later, not in the next round of the loop
     set_here -= set(news)
-    # (the box test's value is set anew by the copy at `start`, which stays, so only what that line reads counts)
-    copy = src[start].split(' = ', 1)[1]
-    rest = '\n'.join([copy] + [l for l in src[:start] + src[b + 1:] if not _PROBE_VAR.fullmatch(l.strip())])
-    outside = (set(re.findall(r'\b_\d+\b', rest)) | set(olds)) & set_here
-    _need(not outside, f"values set in the probe loop are used outside it: {', '.join(sorted(outside))}")
+    names = lambda l: set(re.findall(r'\b_\d+\b', l))
+    outside = {weight} | set(olds)
+    for l in src[b + 1:]:
+        if not _PROBE_VAR.fullmatch(l.strip()):
+            outside |= names(l)
+    # before the block, setting such a value is fine when it is done anew each round: in the block's own scope (the box test's
+    # values). Set only further out, the block could read what its last round left.
+    scope = next((i for i in range(start, -1, -1) if src[i].strip() and indent(src[i]) < indent(src[a])), 0)
+    set_out, set_anew = set(), set()
+    for i, l in enumerate(src[:a]):
+        m = _PROBE_SET.fullmatch(l.strip())
+        if m:
+            (set_anew if i > scope and indent(l) == indent(src[a]) else set_out).add(m.group(1))
+            outside |= names(l.split(' = ', 1)[1])
+        elif not _PROBE_VAR.fullmatch(l.strip()):
+            outside |= names(l)
+    bad = set_here & (outside | (set_out - set_anew))
+    _need(not bad, f"values set in the probe loop are used outside it: {', '.join(sorted(bad))}")
     ind = src[a][:len(src[a]) - len(src[a].lstrip())]
     decls, real = _hoist(body, ind)
     skip = [f"{ind}    {new} = {old};" for new, old in zip(news, olds)]
@@ -594,6 +607,18 @@ def self_test():
         try:
             edit_probes(["void main()", "{", "    float _78 = _77;"] + body[:6] + ["        " + bad] + body[6:] + ["}"])
             raise AssertionError(f"the edit skips `{bad}`")
+        except Skip:
+            pass
+    # the box test sets three values, all given a start value each round before it: edited. Given one only before the loop, or read
+    # by the next round: refused
+    three = [body[0], "    float _2226 = _4;", "    float _2228 = _5;"] + body[1:6] + ["        _2226 = _6;", "        _2228 = _7;"] + body[6:7] \
+        + ["    vec2 _2266 = vec2(_2226, _2228);"] + body[7:]
+    loop = lambda before, lines: ["void main()", "{", "    float _1 = 0.5;"] + before + ["    for (;;)", "    {"] + ["    " + l for l in lines] + ["    }", "}"]
+    assert any('if (_2220 > 0.0)' in l for l in edit_probes(loop([], three))[0])
+    for ls in (loop([three[1]], three[:1] + three[2:]), loop([], three[:1] + ["    float _79 = _2226;"] + three[1:])):
+        try:
+            edit_probes(ls)
+            raise AssertionError("a value kept from the last round of the loop, and the edit was made")
         except Skip:
             pass
     # an earlier copy + test before the weight's last sum, and a second group of six sums after the loop, change nothing
