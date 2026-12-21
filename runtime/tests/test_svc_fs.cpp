@@ -434,6 +434,23 @@ NXTEST(save_open_missing_then_create_open_write_commit) {
     CHECK_EQ(w.call(1, Args().u32(0).pad(4).i64(20).i64(8).buf_a(buf, 8)).result, kNoAppend);
 }
 
+// A save whose .meta can't be written does not exist (save_exists needs it): creating it fails instead of reporting success.
+NXTEST(save_create_fails_when_its_meta_cannot_be_written) {
+    Fixture f;
+    Session s = open_fsp();
+    const stdfs::path meta = f.save / "account" / "07000000000000000800000000000000.meta";
+    const stdfs::path tmp = meta.string() + ".tmp";
+    stdfs::create_directories(tmp);                                  // a folder where the .meta is written first: the write fails
+    Fixture::write(tmp / "held", "x");
+    CHECK(!create_save(s, attr(1, 7, 8), 4 << 20, 1 << 20).ok());
+    CHECK(!stdfs::exists(meta));
+    CHECK_EQ(open_save(s, attr(1, 7, 8)).result, kTargetNotFound);
+    std::error_code ec;
+    stdfs::remove_all(tmp, ec);
+    CHECK(create_save(s, attr(1, 7, 8), 4 << 20, 1 << 20).ok());     // once it can: made as usual
+    CHECK(stdfs::is_regular_file(meta));
+}
+
 NXTEST(save_disk_layout_is_a_folder_under_save_dir) {
     Fixture f;
     Session s = open_fsp();
