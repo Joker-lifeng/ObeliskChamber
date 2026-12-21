@@ -665,13 +665,17 @@ const char* const kHudKeep[] = {"N_AccessPoint"};
 // and the other clash pieces move; its footer (Battle_CmdBtl_Footer) moves its key help buttons (L_KeyHelp*, Auto-Battle and Skip to
 // Conclusion) and keeps its backdrop, wider than the screen. The title menu (Title_TopMenu) moves its menu, cursor and help (IO) and
 // keeps its backdrop part (L_Bg: the dark panel, already widened to the left edge, and its circles); the title screen (Title) moves its
-// version text (T_Version, right-aligned at 920) to the right edge, its centred logo and prompts stay.
+// version text (T_Version, right-aligned at 920) to the right edge, its centred logo and prompts stay: Title's one root child (N_IO) is
+// opened by name and its centred pieces held by name, so whichever of them is drawn first (an In animation) cannot carry the rest along.
+// An entry names a pane at any depth under the layout; `open` opens it (its children decide) instead of holding it.
 struct HudHold {
     const char* layout;
     const char* pane;
+    bool open = false;
 };
 constexpr HudHold kHudHold[] = {{"Battle_CmdBtl_UI", "N_DestinationBar"}, {"Battle_CmdBtl_UI", "N_Enemy"}, {"Battle_CmdBtl_Footer", "L_Bg"},
-                                {"Title_TopMenu", "L_Bg"}};
+                                {"Title_TopMenu", "L_Bg"},
+                                {"Title", "N_IO", true}, {"Title", "N_TitleLogo"}, {"Title", "N_KeyHelp"}, {"Title", "T_Previlefe"}};
 // HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
 // scissor that reaches across the centre, so its pieces must not be judged one by one.
 const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
@@ -709,7 +713,7 @@ struct Hud {
         uint64_t root = 0;
         bool zoom = false;
         bool whole = false;                       // moved as one piece (kWholeLayouts)
-        const char* only = nullptr;               // kHudHold: the layout's name there (some root children are held)
+        const char* only = nullptr;               // kHudHold: the layout's name there (some panes are held or opened)
         float root_game = 0.0f, root_ours = 0.0f; // its root's translate x, the game's and ours
         bool root_set = false;
         bool census = false;                      // not on a list: logged once, then dropped
@@ -829,20 +833,21 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
         if (!known) {
             Hud::Cand c{pane, depth};
             c.parent = parent;
-            if (depth == 0) {
+            bool open = false;
+            if (depth == 0)
                 for (const char* k : kHudKeep)
                     if (pane_named(pane, k)) c.side = 3;
-                if (o.only)
-                    for (const auto& h : kHudHold)
-                        if (std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane)) c.side = 3;
-            }
+            if (o.only)
+                for (const auto& h : kHudHold)
+                    if (std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane)) c.side = h.open ? 2 : 3, open = h.open;
             if (depth == 0 && hud_log()) {
                 char nm[25];
                 pane_name(pane, nm);
                 NXLOG_I(kTag, "ultrawide_hud: root child '%s' of layout 0x%llx %s", nm, static_cast<unsigned long long>(o.layout),
-                        c.side == 3 ? "held in place" : "to be judged");
+                        c.side == 3 ? "held in place" : open ? "opened by name" : "to be judged");
             }
             o.cands.push_back(c);
+            if (open && depth < 3) hud_add_children(o, pane, depth + 1);
         }
     }
 }
