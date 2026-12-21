@@ -46,7 +46,9 @@ still here: see [what Goldoire's fefw-recomp gives players](CREDITS.md#the-origi
 ### Modding
 - Emulator-style **code patches** (`.ips`, IPS32, `.pchtxt`, including code caves) are built into the game at Set up.
 - **DLL mods** can add hook sites of their own, give the game functions to call, edit data files as they load, and show list
-  screens and panels in the game's style. The mod interface (version 6) is shared with EmblemWeave, so a mod's panel works in both.
+  screens and panels in the game's style. The mod interface (version 7) is shared with EmblemWeave and Trinity's plugin layer, so a
+  mod's panel works in both games' ports. Code mods can also show short on-screen messages, take the controls for their own
+  screen, save a screenshot and set the picture controls.
 - The launcher's mod installer keeps every file a mod brings, and offers a mod's optional variants.
 
 ### Launcher

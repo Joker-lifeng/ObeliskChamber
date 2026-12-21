@@ -167,17 +167,44 @@ void set_picture_live(const PictureSettings& in) {
     g_pic_active.store(!p.neutral(), std::memory_order_release);
 }
 
+// A code mod's picture controls (nxp.render set_grade, services/mod_nxp_render.cpp): while set they take the place of the player's
+// contrast, saturation, black level and gamma; the colour-blind filter stays the player's.
+std::mutex g_mod_pic_mu;
+bool g_mod_pic_active = false;
+std::atomic<bool> g_mod_pic_any{false};   // g_mod_pic_active without the lock: picture_live() runs every frame
+float g_mod_pic[4] = {1, 1, 0, 1};   // contrast, saturation, black, gamma
+
+void set_mod_picture(bool active, float contrast, float saturation, float black, float gamma) {
+    std::lock_guard<std::mutex> lk(g_mod_pic_mu);
+    g_mod_pic_active = active;
+    g_mod_pic_any.store(active, std::memory_order_release);
+    g_mod_pic[0] = contrast;
+    g_mod_pic[1] = saturation;
+    g_mod_pic[2] = black;
+    g_mod_pic[3] = gamma;
+}
+
 PictureLive picture_live() {
     upscale_mode();      // reads the settings once
     PictureLive l;
     l.active = g_pic_active.load(std::memory_order_acquire);
-    if (!l.active) return l;
-    l.contrast = g_pic_contrast.load(std::memory_order_relaxed);
-    l.saturation = g_pic_saturation.load(std::memory_order_relaxed);
-    l.black = g_pic_black.load(std::memory_order_relaxed);
-    l.gamma = g_pic_gamma.load(std::memory_order_relaxed);
-    l.colour_blind = g_pic_cb.load(std::memory_order_relaxed);
-    l.colour_blind_strength = g_pic_cb_strength.load(std::memory_order_relaxed);
+    if (l.active) {
+        l.contrast = g_pic_contrast.load(std::memory_order_relaxed);
+        l.saturation = g_pic_saturation.load(std::memory_order_relaxed);
+        l.black = g_pic_black.load(std::memory_order_relaxed);
+        l.gamma = g_pic_gamma.load(std::memory_order_relaxed);
+        l.colour_blind = g_pic_cb.load(std::memory_order_relaxed);
+        l.colour_blind_strength = g_pic_cb_strength.load(std::memory_order_relaxed);
+    }
+    if (!g_mod_pic_any.load(std::memory_order_acquire)) return l;   // no mod grade: the player's picture as before, no lock
+    std::lock_guard<std::mutex> lk(g_mod_pic_mu);
+    if (g_mod_pic_active) {
+        l.contrast = g_mod_pic[0];
+        l.saturation = g_mod_pic[1];
+        l.black = g_mod_pic[2];
+        l.gamma = g_mod_pic[3];
+        l.active = true;
+    }
     return l;
 }
 

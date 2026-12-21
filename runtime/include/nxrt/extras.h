@@ -170,6 +170,9 @@ struct PictureLive {
 };
 PictureLive picture_live();
 void set_picture_live(const PictureSettings& p);   // only the live copy; set_settings() also sets it
+// A code mod's picture controls (nxp.render): while active they replace the player's contrast, saturation, black level and gamma in
+// picture_live() (the colour-blind filter stays the player's); inactive gives the player's back. Any thread.
+void set_mod_picture(bool active, float contrast, float saturation, float black, float gamma);
 
 // ---- HDR runtime state ---------------------------------------------------------------------------------------------------------
 enum class OutputKind : uint8_t { Sdr8 = 0, Hdr10, ScRgb };
