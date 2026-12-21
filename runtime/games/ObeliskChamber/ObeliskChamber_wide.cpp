@@ -649,9 +649,11 @@ void hook_spot_info_fade(::Ctx* c, uint64_t, void*) {
 // (each layout built, each root child's name, rect, origin bits and side).
 const char* const kHudLayouts[] = {"Battle_UnitInfoSimple", "Battle_TerrainInfo", "Common_MiniMap",  "Battle_MiniMap_Base",
                                    "Battle_BlazeGaugeInfo", "Common_MouseGuide",  "Common_Footer",   "Hub_MiniMap",
-                                   "Common_Schedule",       "Common_FirstSpotInfo"};
-// (Hub_UI is not on it: its root holds the access point and name popups over people and objects, placed by the widened world-to-screen;
-// moving them pulled them off their owners.)
+                                   "Common_Schedule",       "Common_FirstSpotInfo", "Hub_UI"};
+// Root children never moved nor opened, whatever their side: Hub_UI's N_AccessPoint holds the access point and name popups over people
+// and objects, placed by the widened world-to-screen (moving them pulled them off their owners); the hub's party panel and quest tracker
+// are its other root children.
+const char* const kHudKeep[] = {"N_AccessPoint"};
 // HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
 // scissor that reaches across the centre, so its pieces must not be judged one by one.
 const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
@@ -785,6 +787,9 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
         if (!known) {
             Hud::Cand c{pane, depth};
             c.parent = parent;
+            if (depth == 0)
+                for (const char* k : kHudKeep)
+                    if (pane_named(pane, k)) c.side = 3;
             o.cands.push_back(c);
         }
     }
@@ -926,8 +931,8 @@ void hud_census_walk(uint64_t pane, int depth, int& budget) {
     uint64_t node = rdv<uint64_t>(head + 8);
     for (int n = 0; node && node != head && n < 256; ++n, node = rdv<uint64_t>(node + 8)) hud_census_walk(node - 8, depth + 1, budget);
 }
-bool hud_census(Hud::Owned& o) {                  // true: done
-    if (o.frames < 30) return false;
+bool hud_census(Hud::Owned& o) {                  // true: done (logged at its 30th frame and again at its 600th: pieces come later)
+    if (o.frames != 30 && o.frames != 600) return false;
     const uint64_t head = o.root + kPaneChildHead;
     uint64_t node = rdv<uint64_t>(head + 8);
     for (int n = 0; node && node != head && n < 64; ++n, node = rdv<uint64_t>(node + 8)) {
@@ -943,7 +948,7 @@ bool hud_census(Hud::Owned& o) {                  // true: done
     }
     int budget = 1024;
     hud_census_walk(o.root, 0, budget);
-    return true;
+    return o.frames >= 600;
 }
 
 void hud_apply_zoom(Hud& H, Hud::Owned& o) {
