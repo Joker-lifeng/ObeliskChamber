@@ -53,10 +53,13 @@ TARGETS = {
     "6385c299b541c5be": ("sun_shadows", "probes"),
 }
 
-# SHA-256 of the translated modules (shader_cache/spirv/<hash>.spv) the edits were measured on
+# SHA-256 of the translated modules (shader_cache/spirv/<hash>.spv) the edits were measured on or reviewed for
 TESTED = {
     "6385c299b541c5be": {
-        "46d146908da5b40a570c9651fee963b532a94733724a86ce572919d5d6257ebd",
+        "46d146908da5b40a570c9651fee963b532a94733724a86ce572919d5d6257ebd",   # translator 5
+        # translator 6 (rounding modes): the three shadow filters are the same code line for line, and both edits on it give the same
+        # output as both edits on translator 5's (verifier, 2 seeds, finite); probes alone against the plain module: 8 seeds
+        "6b918beff3213e126b6a1036f5428c4109e96483fc5770e660e716b157994e04",
     },
 }
 
@@ -263,6 +266,7 @@ _FAKE_LOOPS = (
     ('} while ((_896 || _894) || _892);', 0),            # second cascade switch
     ('} while ((_1484 || _1482) || _1480);', 1),         # light type switch, inside the light loop
 )
+_FAKE_LOOPS_SHA = "46d146908da5b40a570c9651fee963b532a94733724a86ce572919d5d6257ebd"   # the one module those ids were read from
 _LOOP_HEAD = re.compile(r'^(do|for \(.*\)|while \(.*\)|switch \(.*\))$')
 
 
@@ -543,6 +547,8 @@ def edit_one(h, spirv_dir, out_dir, cross, glslang, allow_untested, keep, edits=
     data = open(path, 'rb').read()
     sha = hashlib.sha256(data).hexdigest()
     tested = sha in TESTED.get(h, ())
+    if 'fake_loops' in edits and tested and sha != _FAKE_LOOPS_SHA and not allow_untested:
+        return f"{h}: left alone (fake_loops was read off another translation of this shader); the game uses the translated shader as before."
     checked = ''
     tmp = tempfile.mkdtemp(prefix='lighting_edit_')
     try:
