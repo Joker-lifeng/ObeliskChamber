@@ -133,6 +133,16 @@ pub fn bundled(launcher_dir: &Path) -> Option<Bundled> {
 /// Puts the bundled copy in mods/ when none is installed (and none was removed by the player since the launcher last installed one)
 /// or the installed one is older. Ok(Some(message)) when it changed something. Skips quietly while an online update runs.
 pub fn ensure_installed(launcher_dir: &Path, mods: &Path) -> Result<Option<String>, String> {
+    ensure_installed_with(launcher_dir, mods, crate::mods::try_write_lock)
+}
+
+/// ensure_installed with the way the mods lock is taken: Play never waits for it (try_write_lock); the tests wait (other tests
+/// hold the same process-wide lock while they run, which would make a try fail by chance).
+fn ensure_installed_with(
+    launcher_dir: &Path,
+    mods: &Path,
+    lock: fn() -> Option<std::sync::MutexGuard<'static, ()>>,
+) -> Result<Option<String>, String> {
     let Some(b) = bundled(launcher_dir) else { return Ok(None) };
     if updating() {
         return Ok(None);
@@ -148,7 +158,7 @@ pub fn ensure_installed(launcher_dir: &Path, mods: &Path) -> Result<Option<Strin
         return Ok(None);
     }
     // the Mods page holds this lock through a whole mod unpack: Play doesn't wait for it, the install waits for the next Play
-    let Some(_g) = crate::mods::try_write_lock() else { return Ok(None) };
+    let Some(_g) = lock() else { return Ok(None) };
     if !due() {
         return Ok(None);
     }
@@ -424,6 +434,23 @@ pub fn install_release(rel: &Release, mods: &Path, work: &Path) -> Result<String
 mod tests {
     use super::*;
 
+    fn ensure_installed_waiting(launcher_dir: &Path, mods: &Path) -> Result<Option<String>, String> {
+        ensure_installed_with(launcher_dir, mods, || Some(crate::mods::write_lock()))
+    }
+
+    #[test]
+    fn play_does_not_wait_while_the_mods_page_holds_the_lock() {
+        let root = tmp("busy");
+        let (launcher, mods) = (root.join("launcher"), root.join("mods"));
+        bundle(&launcher, "0.3.0", b"dll030");
+        install(&mods, FOLDER, "0.2.0", b"dll020");
+        let held = crate::mods::write_lock();
+        assert!(ensure_installed(&launcher, &mods).unwrap().is_none());   // busy: left for the next Play
+        drop(held);
+        assert_eq!(find_installed(&mods).unwrap().version.as_deref(), Some("0.2.0"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("oc_trinity_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -465,12 +492,12 @@ mod tests {
         let root = tmp("fresh");
         let (launcher, mods) = (root.join("launcher"), root.join("mods"));
         bundle(&launcher, "0.3.0", b"dll030");
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_some());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_some());
         assert_eq!(fs::read(mods.join(FOLDER).join("exefs").join(DLL)).unwrap(), b"dll030");
         let i = find_installed(&mods).unwrap();
         assert_eq!((i.enabled, i.version.as_deref()), (true, Some("0.3.0")));
         // a second run changes nothing
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_none());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_none());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -480,7 +507,7 @@ mod tests {
         let (launcher, mods) = (root.join("launcher"), root.join("mods"));
         bundle(&launcher, "0.3.0", b"dll030");
         install(&mods, FOLDER, "0.4.1", b"dll041");
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_none());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_none());
         assert_eq!(fs::read(mods.join(FOLDER).join("exefs").join(DLL)).unwrap(), b"dll041");
         let _ = fs::remove_dir_all(&root);
     }
@@ -492,7 +519,7 @@ mod tests {
         bundle(&launcher, "0.3.0", b"dll030");
         install(&mods, "-TrinityCore", "0.2.0", b"dll020");
         fs::write(mods.join("-TrinityCore").join(SETTINGS), "x=1").unwrap();
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_some());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_some());
         assert!(!mods.join(FOLDER).exists(), "no second, enabled copy");
         assert_eq!(fs::read(mods.join("-TrinityCore").join("exefs").join(DLL)).unwrap(), b"dll030");
         assert_eq!(fs::read_to_string(mods.join("-TrinityCore").join(SETTINGS)).unwrap(), "x=1");
@@ -507,7 +534,7 @@ mod tests {
         bundle(&launcher, "0.3.0", b"dll030");
         fs::create_dir_all(mods.join(FOLDER).join("exefs")).unwrap();
         fs::write(mods.join(FOLDER).join("exefs").join(DLL), b"mine").unwrap();
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_none());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_none());
         assert_eq!(fs::read(mods.join(FOLDER).join("exefs").join(DLL)).unwrap(), b"mine");
         let _ = fs::remove_dir_all(&root);
     }
@@ -517,9 +544,9 @@ mod tests {
         let root = tmp("deleted");
         let (launcher, mods) = (root.join("launcher"), root.join("mods"));
         bundle(&launcher, "0.3.0", b"dll030");
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_some());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_some());
         fs::remove_dir_all(mods.join(FOLDER)).unwrap();
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_none());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_none());
         assert!(!mods.join(FOLDER).exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -531,7 +558,7 @@ mod tests {
         bundle(&launcher, "0.3.0", b"dll030");
         fs::create_dir_all(mods.join(FOLDER)).unwrap();
         fs::write(mods.join(FOLDER).join("plugin.json"), manifest("0.4.0")).unwrap();
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_none());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_none());
         assert!(!mods.join(FOLDER).join("exefs").join(DLL).exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -544,7 +571,7 @@ mod tests {
         install(&mods, FOLDER, "0.2.0", b"dll020");
         fs::write(mods.join(FOLDER).join("mod.ini"), "romfs = on\nexefs = off\n").unwrap();
         assert!(!find_installed(&mods).unwrap().enabled);
-        assert!(ensure_installed(&launcher, &mods).unwrap().is_some());
+        assert!(ensure_installed_waiting(&launcher, &mods).unwrap().is_some());
         let i = find_installed(&mods).unwrap();
         assert_eq!((i.enabled, i.version.as_deref()), (false, Some("0.3.0")));
         let _ = fs::remove_dir_all(&root);
@@ -553,7 +580,7 @@ mod tests {
     #[test]
     fn no_bundle_means_nothing_happens() {
         let root = tmp("none");
-        assert!(ensure_installed(&root.join("launcher"), &root.join("mods")).unwrap().is_none());
+        assert!(ensure_installed_waiting(&root.join("launcher"), &root.join("mods")).unwrap().is_none());
         assert!(!root.join("mods").exists());
         let _ = fs::remove_dir_all(&root);
     }
