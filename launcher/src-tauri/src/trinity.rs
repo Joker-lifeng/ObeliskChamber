@@ -130,16 +130,6 @@ pub fn bundled(launcher_dir: &Path) -> Option<Bundled> {
     Some(Bundled { version: m.version, dll, dir })
 }
 
-/// Writes `bytes` to `to` through a temporary file beside it, so a failed write leaves the old file whole.
-fn write_file(to: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = to.with_extension("trinity-tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, to).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("cannot write {}: {e}", to.display())
-    })
-}
-
 /// Puts the bundled copy in mods/ when none is installed (and none was removed by the player since the launcher last installed one)
 /// or the installed one is older. Ok(Some(message)) when it changed something. Skips quietly while an online update runs.
 pub fn ensure_installed(launcher_dir: &Path, mods: &Path) -> Result<Option<String>, String> {
@@ -147,18 +137,20 @@ pub fn ensure_installed(launcher_dir: &Path, mods: &Path) -> Result<Option<Strin
     if updating() {
         return Ok(None);
     }
-    let _g = crate::mods::write_lock();
     let want = version_of(&b.version).unwrap();
-    match find_installed(mods) {
+    let due = || match find_installed(mods) {
         // installed once and since deleted by the player: theirs to bring back (the Trinity page's Install)
-        None if mods.join(MARKER).exists() => return Ok(None),
-        None => {}
-        Some(i) => match i.version.as_deref().and_then(version_of) {
-            // no readable manifest: put there by hand, not ours to replace
-            None => return Ok(None),
-            Some(have) if have >= want => return Ok(None),
-            Some(_) => {}
-        },
+        None => !mods.join(MARKER).exists(),
+        // no readable manifest (put there by hand, not ours to replace), or as new as the bundled copy
+        Some(i) => i.version.as_deref().and_then(version_of).is_some_and(|have| have < want),
+    };
+    if !due() {
+        return Ok(None);
+    }
+    // the Mods page holds this lock through a whole mod unpack: Play doesn't wait for it, the install waits for the next Play
+    let Some(_g) = crate::mods::try_write_lock() else { return Ok(None) };
+    if !due() {
+        return Ok(None);
     }
     // a complete folder first, then one swap (as an online update)
     let work = mods.parent().unwrap_or(mods).join("trinity-update");
