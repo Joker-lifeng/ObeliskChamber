@@ -464,6 +464,30 @@ class Combine(unittest.TestCase):
         self.assertEqual(testrun.combine_batches([self.b('too few runs'), self.b('gain')])[0], 'too few runs')
         self.assertEqual(testrun.combine_batches([self.b('no runs'), self.b('gain')])[0], 'invalid batch')
 
+    def test_unchecked_pictures_and_identity(self):
+        import testrun
+        a = self.b('gain')
+        a[0]['head']['pictures'] = 'NOT CHECKED: no screenshots from either side'
+        self.assertEqual(testrun.combine_batches([a, self.b('gain', 'desktop')])[0], 'pictures not checked')
+        c, d = self.b('gain'), self.b('gain')
+        c[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '2'}
+        d[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '3'}
+        self.assertEqual(testrun.combine_batches([c, d])[0], 'unlike batches')   # same PC, another exe
+        e, f = self.b('gain', 'desktop'), self.b('gain', 'laptop')
+        e[0]['head']['identity'] = {'exe_a_sha': '1', 'exe_b_sha': '2'}
+        f[0]['head']['identity'] = {'exe_a_sha': '5', 'exe_b_sha': '6'}   # each PC builds its own exe
+        self.assertEqual(testrun.combine_batches([e, f])[0], 'merges on a clear gain')
+        g = self.b('noise')
+        g[0]['head']['pictures'] = 'NOT CHECKED: x'
+        self.assertEqual(testrun.combine_batches([g, self.b('noise', 'desktop')])[0], 'no merge')
+        h = self.b('gain')
+        h[0]['head']['truncated_scenes'] = ['on walk']
+        self.assertEqual(testrun.combine_batches([h, self.b('gain', 'desktop')])[0], 'scene truncated')
+
+    def test_verdict_names_unchecked_pictures(self):
+        word, reasons = abstats.verdict([], None, 'neither side has screenshots')
+        self.assertTrue(any('PICTURES NOT CHECKED' in r for r in reasons))
+
     def test_sandbox_controls_copy(self):
         import tempfile
         from testlib import sandbox

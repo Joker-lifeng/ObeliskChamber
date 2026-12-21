@@ -75,7 +75,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `prepare.rs` (366) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (658) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
 - `settings.rs` (406) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
-- `setup.rs` (1620) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
+- `setup.rs` (1626) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `update.rs` (767) Updates of the release package from inside the launcher: asks GitHub for the latest release, downloads its package for this platform (the -win64.zip, or the -linux-x64.tar.gz) w...
 
@@ -116,7 +116,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `jumptables.py` (287) Jump-table resolution for `br xN`. recomp/THIRD_PARTY.md): the backward search for the `add anchor, entry << shift` that computes the target, the table read, and the bound from ...
 - `nso.py` (104) Switch NSO reading (LZ4 segments) and NSO->ELF conversion;
 - `opt.py` (577) Function-level optimisation of the lifter's C++ (program.lift_function output): guest registers and NZCV in locals.
-- `program.py` (1246) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
+- `program.py` (1247) The program level of the lifter: function discovery -> one C++ function per guest function -> sharded sources.
 
 ## recomp/nxrecomp/lift
 
@@ -156,12 +156,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `entry_patch.h` (36) Entry patches: send calls of a lifted function to a new copy of it (a mod patch build's DLL) by overwriting the 5-byte no-op that a build with build_options.json "patch_entry" p...
 - `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
-- `extras.h` (229) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
+- `extras.h` (232) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
 - `frame_limiter.h` (96) Frame limiter for the low-latency design: begin_frame() waits for the frame's scheduled start BEFORE the caller samples input, so input is read as late as possible and the displ...
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
 - `gauge.h` (159) Gauges for long-session monitoring (S34).
-- `gfx.h` (456) Vulkan 1.3 device layer of the graphics shell (S4b).
+- `gfx.h` (470) Vulkan 1.3 device layer of the graphics shell (S4b).
 - `gfx_tuning.h` (26) Display tuning that the NVN back end reads on the render thread (S10): texture filtering overrides.
 - `gpu_capture.h` (35) [gfx] renderdoc: one-frame GPU captures through RenderDoc's in-application API (src/gfx/gpu_capture.cpp).
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
@@ -178,8 +178,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `memguard.h` (42) Memory guard: a background thread polls the process's private commit (PrivateUsage);
 - `memory.h` (132) Guest address space on the host. Guest pointers are host pointers (identity map): the loader reserves each module's image at the address it was lifted for;
 - `menu_i18n.h` (15) Runtime menu translation (F1 overlay). Load a key = value table once and translate strings through nxrt::gfx::tr().
-- `mod_api.h` (279) Code mods as DLLs: the interface between the runtime and a mod (services/mods_dll.cpp loads them).
+- `mod_api.h` (295) Code mods as DLLs: the interface between the runtime and a mod (services/mods_dll.cpp loads them).
 - `mod_interfaces.h` (77) Named interface tables for code mods (NxModApi version 6, nxrt/mod_api.h).
+- `mod_notice.h` (82) Host-owned player notifications (NxModApi v7 `notice`).
+- `mod_nxp.h` (389) The optional NXP v1 host interfaces this runtime answers through get_interface (NxModApi 7): nxp.host, nxp.input, nxp.capture, nxp.render, nxp.notice and nxp.graphics (Trinity i...
 - `mod_panels.h` (34) The code mods' panels (mod API version 5, nxrt/mod_api.h add_panel;
 - `module.h` (155) Module loader and linker: maps an AArch64 ELF64 image (what nx2elf produces from an NSO, or any ET_DYN/ET_EXEC AArch64 ELF) at its base address, applies its dynamic relocations,...
 - `movie.h` (41) Host implementation of Nintendo's multimedia library (the `movie::` API of the SDK, a port of Android's stagefright) on Windows Media Foundation.
@@ -197,7 +199,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `runtime.h` (32) One-call bring-up of the runtime skeleton: config, log, symbols, crash handler, memory map, SVC table, watchdog, memory guard.
 - `scene.h` (79) The graphics shell's test scene and the frame loop that drives it (S4b).
 - `services.h` (174) Horizon system services at IPC level (S3c): what the recompiled SDK's own service client code (nn::fs, nn::oe, nn::account, nn::time, nn::hid, nn::audio, nn::vi, ...) gets back ...
-- `services_api.h` (101) Cross-service and host-facing entry points of the service library (S3c): what one service asks of another, and what the PC layers (window focus, settings UI) call to change cons...
+- `services_api.h` (108) Cross-service and host-facing entry points of the service library (S3c): what one service asks of another, and what the PC layers (window focus, settings UI) call to change cons...
 - `svc.h` (62) SVC dispatch table. Calling convention of every handler (Switchbrew "SVC" page, AArch64 column): inputs in x0..x7, the result code in w0 (x0 upper half zero) and further outputs...
 - `symbols.h` (35) Host-code symbolisation from the MSVC-format linker map (link.exe /MAP) that sits next to the exe.
 - `sync.h` (49) Guest-address-keyed synchronisation objects (the smo "side table" model, used where nn::os is answered by the host instead of by recompiled SDK code): the guest's MutexType / Co...
@@ -251,7 +253,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `fault_watch.cpp` (218) [diag] fault_watch: where the process' page faults land and which code takes them (declared in nxrt/gauge.h).
 - `fn_record.cpp` (333) Call recorder for the lifter's whole-function tests (recomp/oracle/fncheck, [diag] fn_record;
 - `ftrace.cpp` (300) Frame trace recorder (include/nxrt/ftrace.h).
-- `gauge.cpp` (1030) Gauges and the soak sampler (declared in nxrt/gauge.h).
+- `gauge.cpp` (1040) Gauges and the soak sampler (declared in nxrt/gauge.h).
 - `gpu_diag.cpp` (271) GPU failure diagnostics (declared in nxrt/diag.h), from metrist38's fefw-recomp #100: - the first unexpected Vulkan result, and apart from it the first VK_ERROR_DEVICE_LOST, so ...
 - `ini_merge.cpp` (245) Writing a player's ini back without losing what they wrote (nxrt/config.h ini_merge;
 - `log.cpp` (471)
@@ -284,7 +286,9 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `haptic.cpp` (831) Haptic feedback (declarations in include/nxrt/haptic.h).
 - `input.cpp` (157) Input event queue, raw mouse accumulator and gamepad info table (declarations in include/nxrt/input.h).
 - `menu_i18n.cpp` (186) The F1 menu's translation table (declarations in include/nxrt/menu_i18n.h).
-- `overlay.cpp` (1447) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
+- `nxp_capture_sink.cpp` (85) Binds nxp.capture (nxrt/mod_nxp.h) to the renderer's presented-frame PNG path.
+- `nxp_render_sink.cpp` (30) Binds the renderer to nxp.graphics (nxrt/mod_nxp.h): the output size and kind a plugin reads.
+- `overlay.cpp` (1613) Dear ImGui overlay (declarations in include/nxrt/overlay.h).
 - `pad_diag.cpp` (139) Controller diagnostics for the log (declarations in pad_diag.h).
 - `pad_diag.h` (17) What the log says about controllers beyond the pads that were opened, for "no controller connected" reports.
 - `platform.cpp` (765) SDL3 platform layer (declarations in include/nxrt/platform.h): window, fullscreen, raw relative mouse, gamepad hot-plug, Vulkan surface, and the translation of SDL events into n...
@@ -300,12 +304,12 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `vk_gauges.h` (47) Live-object gauges of the Vulkan layer (leak monitor, see nxrt/gauge.h).
 - `vk_layer_filter.cpp` (275) Overwolf installs Vulkan layers (VK_LAYER_OW_*, ow-graphics-vulkan.dll, ow-graphics-hook64.dll) in the registry.
 - `vk_layer_filter.h` (24) Process-local exclusion of Overwolf's Vulkan layers (see vk_layer_filter.cpp).
-- `vk_renderer.cpp` (1315) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
+- `vk_renderer.cpp` (1387) Renderer (declarations in include/nxrt/gfx.h): swapchain or offscreen image ring, present modes, frames in flight, GPU timestamps, resize and minimise handling, screenshots, ove...
 - `vma_impl.cpp` (9) The one translation unit that holds the VulkanMemoryAllocator implementation (MIT, pinned in cmake/gfx_deps.cmake).
 
 ## runtime/src/gfx/extras
 
-- `extras_state.cpp` (348) Settings and runtime state of the display extras (include/nxrt/extras.h).
+- `extras_state.cpp` (375) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
 - `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
 - `framegen.cpp` (745) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
@@ -436,7 +440,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1586) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1615) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
 - `play_config.cpp` (1160) Play mode: factory settings and the settings file (reader and writer).
@@ -539,8 +543,14 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `input_source.cpp` (46) The input source the hid service reads (include/nxrt/input_source.h), and the vibration sink the hid service forwards to.
 - `logfault.cpp` (474) Log and fatal services (S3c): lm (ILogService / ILogger), fatal:u (fatal service) and fatal:p (private fatal service).
 - `misc.cpp` (999) Small Horizon services of the title's Service Access Control list (S3c): csrng, ldr:ro, mm:u, hwopus, aoc:u, caps:u, caps:su, mii:u, irs, nfc:user, nfc:mf:u, nfp:user, ectx:aw, ...
-- `mod_interfaces.cpp` (106) Named interface tables for NxModApi version 6: contract in nxrt/mod_interfaces.h, rules in docs/MOD_INTERFACES.md.
-- `mods_dll.cpp` (834) Code mods as DLLs (nxrt/mod_api.h): every *.dll in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
+- `mod_interfaces.cpp` (123) Named interface tables for NxModApi version 6: contract in nxrt/mod_interfaces.h, rules in docs/MOD_INTERFACES.md.
+- `mod_notice.cpp` (458) Host-owned notification queue behind NxModApi::notice and nxp.notice.
+- `mod_nxp_capture.cpp` (212) nxp.capture v1: request ids, path validation and status around the renderer's existing presented-frame PNG writer.
+- `mod_nxp_graphics.cpp` (198) nxp.graphics v1: read-only graphics capability, presentation state and frame timing.
+- `mod_nxp_host.cpp` (103) nxp.host version 1: this runtime's identity as a versioned interface (NxModApi get_interface).
+- `mod_nxp_input.cpp` (160) nxp.input v1: exclusive, idempotent, recoverable ownership of player input.
+- `mod_nxp_render.cpp` (162) nxp.render v1: host-owned frame effects. A plugin sets parameters;
+- `mods_dll.cpp` (843) Code mods as DLLs (nxrt/mod_api.h): every *.dll in the exefs/ folder of an installed mod (installed_mods(), common.cpp) is loaded when play mode starts;
 - `network.cpp` (1312) Offline network services (S3c): nifm, bsd, bsdcfg, ssl, nim:eca, friend, prepo, pctl, bcat, ldn, nsd, sfdnsres, ntc, ngct, ngc, notif.
 - `pl.cpp` (324) nn::pl:u and pl:s (S3c): the six shared system fonts in the 0x1100000-byte shared memory.
 - `power.cpp` (255) Power services (S3c): apm (IManager), apm:am (IManager, 8.0+), apm:p (IManagerPrivileged, 1.0-7.0.1), apm:sys (ISystemManager), psm (IPsmServer) with its IPsmSession, and the ap...
@@ -816,7 +826,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pgo_stamp.py` (48) Records which runtime source a runtime profile (rt.profdata) was trained on, next to it, so make-release.ps1 can warn when the runtime has changed since (docs/PGO.md, "A release...
 - `prof_hitch.py` (167) Per slow frame stacks from the sampling profiler in slow-frame mode (`[prof] hitch_ms`), joined with the hitch lines of the log.
 - `record_to_route.py` (154) Turns a recording of your own play into a route script with host-time waits (docs/PERF_ROUTES.md, "Record your own route").
-- `shot_diff.py` (149) Compares the screenshots of an A/B run (tools/perf/ab_run.ps1) picture by picture.
+- `shot_diff.py` (161) Compares the screenshots of an A/B run (tools/perf/ab_run.ps1) picture by picture.
 - `submit_timeline.py` (275)
 - `sync_route.py` (103) Makes a recorded route (record_to_route.py) start its gameplay when the save has finished loading, not at a fixed time from launch.
 
@@ -1042,8 +1052,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test
 
 - `run_suite.ps1` (20) Runs tools/test/testrun.py with the repository's Python (tools\.venv when it exists, else py -3 / python), passing every argument on.
-- `test_testlib.py` (584) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
-- `testrun.py` (682) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
+- `test_testlib.py` (608) Unit tests of the test runner's own pieces that need no game: the A/B statistics and the route and reference screenshot checks.
+- `testrun.py` (728) One command for the game's test suites, A/B runs and the overnight queue (docs/TESTING.md).
 
 ## tools/test/routes
 
@@ -1052,15 +1062,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## tools/test/testlib
 
 - `__init__.py` (2) The test runner's parts (docs/TESTING.md).
-- `abstats.py` (265) A against B from run records: per-scene medians and ranges, the merge rule's verdict (CLAUDE.md section 1), and early stopping.
-- `builds.py` (77) A cache of built game folders by commit, so an A/B of two builds never rebuilds the release or run folder (Kai, Dec 2).
+- `abstats.py` (269) A against B from run records: per-scene medians and ranges, the merge rule's verdict (CLAUDE.md section 1), and early stopping.
+- `builds.py` (90) A cache of built game folders by commit, so an A/B of two builds never rebuilds the release or run folder (Kai, Dec 2).
 - `checks.py` (411) The checks a case can ask for (its "expect" block, docs/TESTING.md).
 - `history.py` (83) work/tests/history.jsonl: one line per case run, so a run can be read against the last good run of the same case on the same PC.
 - `launch.py` (221) Starts the game for one run and waits for it, with everything a run needs set through the environment.
 - `machine.py` (82) The PC's own settings for test runs: work/tests/machine.json (not in the repo;
 - `preflight.py` (95) The check before each run: refuse to start a run whose numbers would be doubtful, instead of finding out hours later.
 - `queue.py` (67) An overnight queue: work/tests/queue/*.json, run in name order, each moved to done/ (or failed/) with its report's folder noted.
-- `report.py` (73) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
+- `report.py` (80) The report of one suite run or A/B: report.md to read, summary.json for tools, both in the run's output folder.
 - `routelint.py` (65) Finds route timing that only works on a warm boot (docs/TESTING.md, check `route_waits_for_load`).
 - `runfacts.py` (128) What a run really ran with and where it got to, read from its log and run record, so a comparison can't silently mix unlike runs.
 - `runrecord.py` (86) Reads a run record (runtime/include/nxrt/runlog.h): the JSON-lines file of one run.
