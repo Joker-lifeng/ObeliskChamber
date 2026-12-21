@@ -1038,7 +1038,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // (r and s are neighbours). t = (s - r) + e1 is a sum of floats, so 0 or at least the smallest float: when it is 0 the error
         // is pe's (its sign from the scaled form, which cannot underflow), else t + pe has the right sign unless pe was rounded into
         // cancelling t exactly. CPU model against exact rounding, 40,000 random triples x 3 modes (cancellation and huge/tiny mixes):
-        // 7 differ, each a product under ~2^-200 or a product that overflows to infinity before c brings it back.
+        // 7 differ, each a product under ~2^-200 or a product that overflows to infinity before c brings it back. A product or result
+        // near the smallest normal float (up to about 2^-121) can also be one unit off, as pe is rounded there.
         static IrOperand FmaError(EmitterContext ctx, IrOperand a, IrOperand b, IrOperand c, IrOperand r)
         {
             IrOperand p = ctx.FPMultiply(a, b);

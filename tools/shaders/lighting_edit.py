@@ -162,6 +162,10 @@ def edit_sun_shadows(src, probes=SUN_PROBES):
 # shape: six accumulators  new = fma(weight, log2(colour), old)  with one weight, after two cube map reads.
 _PROBE_ACC = re.compile(r'(?:float )?(_\d+) = fma\((_\d+), log2\(.*\), (_\d+)\);')
 
+# lines the edit may skip: `type _1 = ...;` or `_1 = ...;`, and a declaration alone
+_PROBE_SET = re.compile(r'(?:(?:precise )?\w+ )?(_\d+) = [^;]*;')
+_PROBE_VAR = re.compile(r'(?:precise )?\w+ _\d+;')
+
 
 def edit_probes(src):
     """In the probe loop, the lines between the weight and the accumulators run only when the weight is above 0."""
@@ -193,11 +197,22 @@ def edit_probes(src):
     _need(len(set(news)) == 6 and len(set(olds)) == 6 and not set(news) & set(olds), "the probe accumulators are not six separate values")
     a, b = start + 1, acc[-1][0]
     body = src[a:b + 1]
-    _need(not any(re.search(r'\._m\d+\[.*\] = ', l) for l in body), "the probe loop writes to a buffer")
-    # skipped lines set nothing the shader reads later, apart from the accumulators
-    set_here = {m.group(1) for l in body if (m := re.match(r'(?:\w+ )*(_\d+)(?:\.\w+)? = ', l.strip()))} - set(news)
-    later = set(re.findall(r'\b_\d+\b', '\n'.join(src[b + 1:]))) & set_here
-    _need(not later, f"values set in the probe loop are read after it: {', '.join(sorted(later))}")
+    # only tests and assignments to whole values: no output, buffer or image writes, loops, break or discard
+    set_here = set()
+    for l in body:
+        t = l.strip()
+        m = _PROBE_SET.fullmatch(t)
+        _need((m or t in ('', '{', '}', 'else') or re.fullmatch(r'(?:else )?if \(.*\)', t) or _PROBE_VAR.fullmatch(t))
+              and not re.search(r'\b(?:image(?:Store|Atomic)|atomic)\w*\(', t), f"a line of the probe loop is not a plain assignment or test: {t[:60]}")
+        if m:
+            set_here.add(m.group(1))
+    # skipped lines set nothing the rest of the shader uses, before (the next round of the loop) or after, apart from the accumulators
+    set_here -= set(news)
+    # (the box test's value is set anew by the copy at `start`, which stays, so only what that line reads counts)
+    copy = src[start].split(' = ', 1)[1]
+    rest = '\n'.join([copy] + [l for l in src[:start] + src[b + 1:] if not _PROBE_VAR.fullmatch(l.strip())])
+    outside = (set(re.findall(r'\b_\d+\b', rest)) | set(olds)) & set_here
+    _need(not outside, f"values set in the probe loop are used outside it: {', '.join(sorted(outside))}")
     ind = src[a][:len(src[a]) - len(src[a].lstrip())]
     decls, real = _hoist(body, ind)
     skip = [f"{ind}    {new} = {old};" for new, old in zip(news, olds)]
@@ -573,6 +588,14 @@ def self_test():
         raise AssertionError("a value the skipped lines set is read later, and the edit was made")
     except Skip:
         pass
+    # lines that may not be skipped: control flow, writes outside the block, partial writes, a value the next round reads
+    for bad in ("break;", "discard;", "fp_out0.x = _1;", "imageStore(img, ivec2(0), vec4(_1));", "_77 = imageAtomicAdd(img, ivec2(0), 1);",
+                "fp_s0._m0[1] = 2u;", "_77[0] = _3;", "_77.x = _3;", "_77 += _3;", "_77_copy = _3;", "_77 = _3;", "_2220 = _3;", "_2140 = _3;"):
+        try:
+            edit_probes(["void main()", "{", "    float _78 = _77;"] + body[:6] + ["        " + bad] + body[6:] + ["}"])
+            raise AssertionError(f"the edit skips `{bad}`")
+        except Skip:
+            pass
     # an earlier copy + test before the weight's last sum, and a second group of six sums after the loop, change nothing
     pre = ["    float _2100 = _1;", "    if (_4)", "    {", "        _2100 = _5;", "    }"]
     more = [f"    float _24{k}0 = fma(_2346, log2(_7), _25{k}0);" for k in range(6)]
