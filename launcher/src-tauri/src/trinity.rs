@@ -41,7 +41,7 @@ static UPDATING: AtomicBool = AtomicBool::new(false);
 pub fn updating() -> bool {
     UPDATING.load(Ordering::SeqCst)
 }
-/// Limits on what an archive may unpack to (the 0.3.0 archive is 17 files and about 200 KB).
+/// Limits on what an archive may unpack to (the 0.3.0 archive is 17 files and about 200 KB, 0.4.0 is 23 files and about 750 KB).
 const MAX_ENTRIES: usize = 256;
 const MAX_ENTRY_BYTES: u64 = 32 << 20;
 const MAX_TOTAL_BYTES: u64 = 128 << 20;
@@ -596,6 +596,35 @@ mod tests {
         let removed: Vec<_> = fs::read_dir(root.join("mods-removed")).unwrap().flatten().collect();
         assert_eq!(removed.len(), 1);
         assert!(removed[0].path().join("exefs").join(DLL).is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_release_shaped_like_0_4_0_installs_with_its_example_outside_exefs() {
+        // Trinity 0.4.0's archive also carries a notice demo plugin with its own plugin.json under examples/; the runtime loads only
+        // exefs/*.dll, so it is installed but never loaded, and the top plugin.json is the one checked
+        let root = tmp("v040");
+        let mods = root.join("mods");
+        let zip_path = root.join("t.zip");
+        let m = manifest("0.4.0");
+        let demo = br#"{"schema":1,"id":"org.trinity.notice-demo","version":"0.2.0","hosts":["obelisk-chamber"]}"#;
+        write_zip(&zip_path, &[
+            ("TrinityCore/LICENSE", b"MIT"),
+            ("TrinityCore/examples/notice_demo/NxpNoticeDemo.dll", b"demo"),
+            ("TrinityCore/examples/notice_demo/plugin.json", demo),
+            ("TrinityCore/exefs/Trinity.dll", b"dll040"),
+            ("TrinityCore/include/nxp/nxp.h", b"h"),
+            ("TrinityCore/plugin.json", m.as_bytes()),
+        ]);
+        let stage = root.join("work").join(FOLDER);
+        assert_eq!(unpack(&zip_path, &stage).unwrap(), "0.4.0");
+        fs::create_dir_all(&mods).unwrap(); // install_release makes it
+        swap_in(&mods, &stage, "0.4.0").unwrap();
+        let d = mods.join(FOLDER);
+        assert_eq!(fs::read(d.join("exefs").join(DLL)).unwrap(), b"dll040");
+        let in_exefs: Vec<_> = fs::read_dir(d.join("exefs")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(in_exefs, vec![std::ffi::OsString::from(DLL)]);
+        assert_eq!(find_installed(&mods).unwrap().version.as_deref(), Some("0.4.0"));
         let _ = fs::remove_dir_all(&root);
     }
 

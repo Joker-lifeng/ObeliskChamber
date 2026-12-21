@@ -14,12 +14,13 @@ What we own and change here:
 - the Trinity Core card in `../pages/trinity.js` (installed and bundled versions, a check for the latest release and its
   install, through `src-tauri/src/trinity.rs`).
 
-What stays Trinity's, copied as is: `catalog.json` and `prefixes.json` (from Trinity commit 4c1cf19, 2026-11-30) and the
-validator `prefix-core.mjs` (aa1f627). Refresh them from a newer Trinity commit, by Trinity's
+What stays Trinity's, copied as is: `catalog.json`, `prefixes.json` and the validator `prefix-core.mjs`, from Trinity
+v0.4.0 (commit 869f78e, 2026-12-21). Refresh them from a newer Trinity commit, by Trinity's
 `integrations/sync-trinity.ps1` or by hand, and copy only these three files; the sync script's other files would overwrite
 our page. The listings, launcher cards and capabilities come from this data and read in English, as Trinity publishes them.
 
 The release package also carries Trinity Core itself (pinned in `game-build/release/trinity.json`, see `make-release.ps1`); the
-launcher installs it into the game's `mods/TrinityCore` at Play and when this page opens, if none is installed or the installed
+launcher installs it into the game's `mods/TrinityCore` (the mods folder of the game update that plays: `mods` or
+`mods-131072`) at Play and when this page opens, if none is installed or the installed
 one is older. It leaves alone a copy without a readable `plugin.json`, and does not put back a copy the player deleted (the
 `.trinity-bundled` marker in the mods folder records that it installed one).
