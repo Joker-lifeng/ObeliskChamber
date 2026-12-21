@@ -104,6 +104,8 @@ struct BuildTable {
         uint64_t kHelpBalloon[4];    // left test, left push, right test, right push
         uint64_t kHelpCursor;
         uint64_t kMouseClamp[2];     // the game pointer's x clamp in 0x19c6ea0: before the add, after the store
+        uint64_t kSliceCalcEnd;      // [fefw] ultrawide_images: Picture::Calculate's end (x19 = the pane, x20 = the draw info)
+        uint64_t kSliceDraw;         // ... Pane::Draw's `blr` to DrawSelf (x0 = the pane, x1 = the draw info, x2 = the command buffer, x8 = DrawSelf)
     } wide;
     struct Res {   // ObeliskChamber_res.cpp (main offsets)
         uint64_t kConfigs;

@@ -208,6 +208,11 @@ inline 0x71018e2ee4
 # (x19 = the pointer manager, x at +0xdc); with the HUD at the edges the pointer reaches the moved pieces
 inline 0x71019c71a0
 inline 0x71019c71bc
+# the Perch quiz frame in three slices ([fefw] ultrawide_images = fill; this port's own): nn::ui2d Picture::Calculate's end, `ldp x20, x19`
+# after the constant block is written (x19 = the pane, x20 = the draw info); Pane::Draw's `blr x8` to the pane's DrawSelf (vtable + 0xe0;
+# x0 = the pane, x1 = the draw info, x2 = the command buffer)
+inline 0x7100595b38
+inline 0x710058f4b8
 # hub NPCs (runtime games/ObeliskChamber/ObeliskChamber_crowd.cpp, [fefw] npc_distance; moistman7, fefw-recomp #76): the crowd update
 # (map::zv crowd, 0x1041880). model limit: before `str w8, [x19, #16]`, w8 = the game parameter "hub character model hash limit" (how many
 # distinct NPC models the crowd keeps loaded; at the limit an NPC whose model is not loaded yet is not shown, even close by)

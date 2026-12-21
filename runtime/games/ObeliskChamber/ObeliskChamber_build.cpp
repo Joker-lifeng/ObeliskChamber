@@ -124,6 +124,8 @@ constexpr BuildTable k131072 = {
             .kHelpBalloon = {0x18d9c54, 0x18d9c60, 0x18d9c7c, 0x18d9c84},
             .kHelpCursor = 0x18e2ee4,
             .kMouseClamp = {0x19c71a0, 0x19c71bc},
+            .kSliceCalcEnd = 0x595b38,
+            .kSliceDraw = 0x58f4b8,
         },
     .res =
         {
