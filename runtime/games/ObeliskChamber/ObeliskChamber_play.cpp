@@ -314,10 +314,9 @@ void play_install(uint64_t base, play::GameHost*, const play::Settings&) {
     res_install(base);
     crowd_install(base);
     camera_install(base);
-    shake_hooks(base);   // [fefw] camera_shake: script and cutscene shake (ObeliskChamber_shake.cpp)
+    shake_install(base);   // [fefw] camera_shake (ObeliskChamber_shake.cpp)
     filecache_install(base);
     detail_install();   // before the game's file system is set up: the graphics settings files are edited as the RomFS is laid out
-    shake_install();    // the same: the combat settings file's camera shake ([fefw] camera_shake)
     msg_install();      // the same: our messages in the dialogs' message files (the System menu's Quit Game)
     twprobe_start(base);
     atkprobe_start(base);

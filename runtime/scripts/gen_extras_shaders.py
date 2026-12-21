@@ -420,6 +420,7 @@ layout(set = 0, binding = 1, std430) buffer FlashState {
     float above;     // 1 while the last frame was over the area limit (events count on the way up)
     float pad;
     float m[144];    // per tile: recent minimum of the light (relative: 1.0 = full SDR white / paper white)
+    float r[144];    // per tile: recent minimum of the saturated red (see red_of)
 } st;
 layout(push_constant) uniform PushConstants {
     vec4 crop;   // the source crop in texels: origin xy, size zw
@@ -427,6 +428,7 @@ layout(push_constant) uniform PushConstants {
     vec4 p;      // x: seconds since the last update, y: paper white nits (PQ source), z: event count that starts limiting, w: 1 = restart (keep the gain), 2 = first
 } pc;
 shared float s_l[144];
+shared float s_r[144];
 
 vec3 eotf_srgb(vec3 x) {
     x = clamp(x, 0.0, 1.0);
@@ -441,6 +443,16 @@ vec3 eotf_pq(vec3 e) {
     return 10000.0 * pow(max(q - vec3(c1), vec3(0.0)) / (vec3(c2) - c3 * q), vec3(1.0 / m1));
 }
 
+// How much saturated red a linear BT.709 colour holds: R - G - B where red is 80% of the colour or more, else 0
+float red_of(vec3 c) {
+    float s = c.r + c.g + c.b;
+    return s > 0.0 && c.r >= 0.8 * s ? max(c.r - c.g - c.b, 0.0) : 0.0;
+}
+// Linear BT.2020 to BT.709 (a PQ source), for the red test only
+vec3 to_709(vec3 c) {
+    return max(vec3(dot(c, vec3(1.6605, -0.5876, -0.0728)), dot(c, vec3(-0.1246, 1.1329, -0.0083)), dot(c, vec3(-0.0182, -0.1006, 1.1187))), vec3(0.0));
+}
+
 void main() {
     uint i = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
     int mode = int(pc.src.z + 0.5);
@@ -448,7 +460,7 @@ void main() {
     vec2 tile = pc.crop.zw / vec2(16.0, 9.0);
     vec2 o = pc.crop.xy + vec2(gl_LocalInvocationID.xy) * tile;
     vec3 w = pq ? vec3(0.2627, 0.6780, 0.0593) : vec3(0.2126, 0.7152, 0.0722);   // luminance weights: BT.2020 for PQ, else BT.709
-    float sum = 0.0;
+    float sum = 0.0, red = 0.0;
     for (int y = 0; y < 8; ++y) {
         for (int x = 0; x < 8; ++x) {
             vec2 t = o + (vec2(x, y) + 0.5) * tile / 8.0;
@@ -460,37 +472,43 @@ void main() {
             float y = dot(l, w);
             if (isnan(y) || isinf(y) || y < 0.0) y = isinf(y) && y > 0.0 ? 4.0 : 0.0;   // a NaN or inf in a float source: no NaN in the state
             sum += min(y, 4.0);
+            float q = red_of(pq ? to_709(l) : l);
+            red += isnan(q) || isinf(q) ? 0.0 : min(q, 4.0);
         }
     }
     s_l[i] = sum / 64.0;
+    s_r[i] = red / 64.0;
     barrier();
     if (i != 0u) return;
 
     float dt = clamp(pc.p.x, 0.0, 0.25);
     bool fresh = pc.p.w > 1.5 || !(st.gain >= 0.0 && st.gain <= 1.0);   // first frame (the buffer holds nothing yet)
     if (fresh || pc.p.w > 0.5) {   // also a new source or a pause: measure from this frame; a dimmed picture keeps its gain and comes back slowly
-        for (int k = 0; k < 144; ++k) st.m[k] = s_l[k];
+        for (int k = 0; k < 144; ++k) { st.m[k] = s_l[k]; st.r[k] = s_r[k]; }
         st.gain = fresh ? 1.0 : min(1.0, st.gain + 0.5 * dt);
         st.count = 0.0;
         st.above = 0.0;
         return;
     }
-    // a flash event: 20% of the tiles (29 of 144) 0.1 or more above their recent minimum, the darker side below 0.8
+    // a flash event: 20% of the tiles (29 of 144) 0.1 or more above their recent minimum, the darker side below 0.8; or saturated red
+    // 1/16 or more above its recent minimum, at any light level
     int risen = 0;
     for (int k = 0; k < 144; ++k)
-        if (s_l[k] - st.m[k] >= 0.1 && st.m[k] < 0.8) ++risen;
+        if ((s_l[k] - st.m[k] >= 0.1 && st.m[k] < 0.8) || s_r[k] - st.r[k] >= 0.0625) ++risen;
     bool over = risen >= 29;
     float count = st.count * exp(-dt);
     if (over && st.above < 0.5) count += 1.0;
     st.above = over ? 1.0 : 0.0;
     st.count = count;
-    // limiting: the gain that keeps all but 20% of the tiles at or under m + 0.08, i.e. the 29th smallest per-tile gain
+    // limiting: the gain that keeps all but 20% of the tiles at or under m + 0.08 and r + 0.05, i.e. the 29th smallest per-tile gain
     float target = 1.0;
     if (count >= pc.p.z) {
         float g[144];
         for (int k = 0; k < 144; ++k) {
             float allowed = st.m[k] + 0.08;
             g[k] = (st.m[k] >= 0.8 || s_l[k] <= allowed) ? 1.0 : allowed / s_l[k];
+            float red_allowed = st.r[k] + 0.05;
+            if (s_r[k] > red_allowed) g[k] = min(g[k], red_allowed / s_r[k]);
         }
         for (int a = 1; a < 144; ++a) {   // insertion sort of 144 values, once a frame
             float v = g[a];
@@ -501,7 +519,10 @@ void main() {
         target = clamp(g[28], 0.05, 1.0);
     }
     st.gain = min(target, st.gain + 0.5 * dt);   // down at once, up at 0.5 a second
-    for (int k = 0; k < 144; ++k) st.m[k] = min(s_l[k], st.m[k] + dt);   // recent minimum: falls at once, rises at 1.0 a second
+    for (int k = 0; k < 144; ++k) {   // recent minimum: falls at once, rises at 1.0 a second
+        st.m[k] = min(s_l[k], st.m[k] + dt);
+        st.r[k] = min(s_r[k], st.r[k] + dt);
+    }
 }
 """
 
@@ -599,7 +620,7 @@ HEADER = """// GENERATED by scripts/gen_extras_shaders.py: do not edit
 //   (one invocation per screen tile). Reads the same source as kOutEncodeFrag and updates the state buffer kOutEncodeFrag reads;
 //   record it before that frame's encode, with a compute-write to fragment-read barrier on the buffer.
 //   Descriptors: set 0, binding 0, COMBINED_IMAGE_SAMPLER (sampler2D u_src), compute stage. Clamp-to-edge.
-//   set 0, binding 1, STORAGE_BUFFER (4 + 144 floats: gain, count, above, pad, per-tile minimum), compute stage.
+//   set 0, binding 1, STORAGE_BUFFER (4 + 288 floats: gain, count, above, pad, per-tile minimum of light, then of saturated red), compute stage.
 //   Push constants: 48 bytes, VK_SHADER_STAGE_COMPUTE_BIT.
 //     offset 0   vec4 crop  the source crop in texels: origin xy, size zw
 //     offset 16  vec4 src   xy: the whole source size, z: mode as in kOutEncodeFrag, w: 1 = PQ source

@@ -105,11 +105,10 @@ struct BuildTable {
         uint64_t kAtReturn;
         uint64_t kMouseTop;
     } camera;
-    struct Shake {   // ObeliskChamber_shake.cpp (main offsets); zero in a build not mapped yet (only battle shake follows the setting there)
-        uint64_t kQuakeOnce;
-        uint64_t kQuakeFade;
-        uint64_t kQuakeLoop;
-        uint64_t kDemoFade;
+    struct Shake {   // ObeliskChamber_shake.cpp (main offsets)
+        uint64_t kCombat;
+        uint64_t kShared[3];
+        uint64_t kDemo;
     } shake;
     struct Filecache {   // ObeliskChamber_filecache.cpp (main offsets)
         uint64_t kFileBudget;

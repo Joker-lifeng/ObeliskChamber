@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fire Emblem: Fortune's Weave: camera shake strength ([fefw] camera_shake, 0 to 1, 1 = the game's own; accessibility, Recomp Options >
-// Accessibility). Battle shake applies at the next start; script and cutscene shake at once.
+// Accessibility). Applies at once.
 //
-// Battle hit shake: the combat camera reads its shake from GameData/Combat/CombatSettings.bprop, a property file of hashed keys. Its key
-// table holds (value offset, key hash) pairs of 32-bit words; the key hash is FNV-1 (32-bit) of the property's name, and a value lies at
-// 0x20 + its offset. CameraShake_t.Magnitude (1.2 in the game's file) is scaled by camera_shake as the game's file system is set up
-// (services/mods_dll.cpp add_runtime_edit, like ObeliskChamber_detail.cpp); 0 leaves no battle shake. The file keeps its size and
-// layout. A file where the key is not found once, at a 4-byte aligned place, with a float value between 0 and 100, is left as it is.
+// Each of the game's camera shake systems makes an offset per frame and adds it to the camera. The hooks scale that finished offset, so
+// every way to start a shake is covered, the shakes' own timing and state stay the game's, and nothing but the camera moves differently
+// (controller rumble is started elsewhere and is left alone):
+//   combat    the combat camera's shake step (hits, armour steps): v0 = the offset, just before it is stored and added to the camera
+//   shared    the quake manager behind the scripts' Quake functions, Gambits and events: its three update functions add up the frame's
+//             offset at +0xa0 of the camera controller (cleared every frame), and three controllers then add that to the camera's position
+//             and target. The hook is at the instruction after the last update in each (the controller in x20, x19, x20)
+//   cutscene  the cutscene camera's update: v1 = the shake's x and y offset, just loaded from +0xf0 to be added to position and target.
+//             The offset kept in the object is not changed: one kind of shake feeds it back into the next frame
 //
-// Event and map shake: the game's scripts shake the camera through three script functions (QuakeOnce: s0 power, s1 seconds; QuakeFade:
-// s0 seconds, s1 power, s2 noise speed; QuakeLoopStart: s0 power, s1 noise). Entry hooks (recomp/games/fefw/builds/<build>/main.sites) scale the power
-// and let the function run. Cutscene shake: the cutscene camera's shake step loads its fade weight (s4, [x19 + 0xd0]) and multiplies the
-// shake's x and y offsets by it; an inline hook right after that load scales s4. The sites are mapped for 131072 only so far
-// (ObeliskChamber_build.cpp; zero for 1.2.0) and each site's code word is checked first; on another build nothing is hooked and a
-// warning is logged. The sites come from a Set up with this version: on a game build from an
-// older Set up the hooks are attached but never called (only battle shake changes); the first call of each kind is logged. These two
-// parts read the factor each call, so a menu change applies at once. Not covered: a shake the game starts by other means (none found in the battle, script or cutscene code read for this).
+// The sites are in recomp/games/fefw/builds/<build>/main.sites and, per build, in ObeliskChamber_build.cpp. The code words around each site
+// are checked first; if one differs nothing is hooked and a warning is logged. The sites come from a Set up with this version: on a game
+// build from an older Set up the hooks are attached but never called. The first call of each kind is logged. The hooks read the factor
+// each call, so a menu change applies at once.
 #include "ObeliskChamber_game.h"
 #include "ObeliskChamber_build.h"
 
@@ -24,70 +24,63 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <string>
-#include <vector>
 
 #include "nxrt/config.h"
 #include "nxrt/hooks.h"
 #include "nxrt/log.h"
 #include "nxrt/memory.h"
-#include "nxrt/mod_api.h"
-#include "nxrt/services_api.h"
 
 namespace nxrt::games::ObeliskChamber {
 namespace {
 
 constexpr const char* kTag = "fefw";
-constexpr uint32_t kValueBase = 0x20;   // a bprop value offset counts from here
+constexpr uint64_t kSharedOffset = 0xa0;   // the camera controller's shake offset of this frame (xyz, w = 0)
 
-uint32_t fnv1(const char* s) {
-    uint32_t h = 0x811c9dc5u;
-    for (; *s; ++s) h = (h * 0x01000193u) ^ static_cast<uint8_t>(*s);
-    return h;
-}
+std::atomic<float> g_live{1.0f};   // read each call
+std::atomic<bool> g_seen_combat{false}, g_seen_shared{false}, g_seen_demo{false};   // first shake of each kind logged
 
-double g_scale = 1.0;              // at start: the battle edit's factor
-std::atomic<float> g_live{1.0f};   // script and cutscene hooks: read each call
-std::atomic<bool> g_seen_script{false}, g_seen_demo{false};   // first call of each kind logged
+const auto& kCombat = g_build.shake.kCombat;    // `str q0, [x20, #0x30]`
+const auto& kShared = g_build.shake.kShared;    // `ldr x8, [xN, #0x60]`, after the call of the last update
+const auto& kDemo = g_build.shake.kDemo;        // after `ldr d1, [x19, #0xf0]`
+uint32_t g_ids[5] = {};
 
-// Hook sites (offsets from the main module) and the code word each holds in the supported game build.
-const auto& kQuakeOnce = g_build.shake.kQuakeOnce;   // script functions: `pacibsp`
-const auto& kQuakeFade = g_build.shake.kQuakeFade;
-const auto& kQuakeLoop = g_build.shake.kQuakeLoop;
-const auto& kDemoFade = g_build.shake.kDemoFade;     // cutscene shake: after `ldr s4, [x19, #0xd0]`
-struct Word {
-    uint64_t off;
-    uint32_t word;
-};
-uint32_t g_ids[4] = {};
-
-float live() { return g_live.load(std::memory_order_relaxed); }
-void first_call(std::atomic<bool>& seen, const char* what) {
-    if (!seen.exchange(true, std::memory_order_relaxed)) NXLOG_I(kTag, "camera shake: first %s shake, scaled by %.2f", what, static_cast<double>(live()));
+// Scales n floats of a shake offset. A zero offset (no shake now) is left alone and not logged as a shake.
+void scale(float* f, int n, std::atomic<bool>& seen, const char* what) {
+    bool any = false;
+    for (int i = 0; i < n; ++i) any = any || f[i] != 0.0f;
+    if (!any) return;
+    const float k = g_live.load(std::memory_order_relaxed);
+    if (!seen.load(std::memory_order_relaxed) && !seen.exchange(true, std::memory_order_relaxed))
+        NXLOG_I(kTag, "camera shake: first %s shake, scaled by %.2f", what, static_cast<double>(k));
+    if (k == 1.0f) return;
+    for (int i = 0; i < n; ++i) f[i] *= k;
 }
-int scale_s0(::Ctx* c, uint64_t, void*) {
-    first_call(g_seen_script, "script");
-    const float k = live();
-    if (k != 1.0f) c->v[0].f[0] *= k;
-    return 0;   // the game's function goes on with the scaled power
+void hook_combat(::Ctx* c, uint64_t, void*) { scale(c->v[0].f, 3, g_seen_combat, "combat"); }
+void hook_demo(::Ctx* c, uint64_t, void*) { scale(c->v[1].f, 2, g_seen_demo, "cutscene"); }
+void shared(uint64_t controller) {
+    float f[3];
+    void* const at = reinterpret_cast<void*>(controller + kSharedOffset);   // the game's code reads it right after this
+    std::memcpy(f, at, sizeof f);
+    scale(f, 3, g_seen_shared, "script or event");
+    std::memcpy(at, f, sizeof f);
 }
-int scale_s1(::Ctx* c, uint64_t, void*) {
-    first_call(g_seen_script, "script");
-    const float k = live();
-    if (k != 1.0f) c->v[1].f[0] *= k;
-    return 0;
-}
-void scale_s4(::Ctx* c, uint64_t, void*) {
-    first_call(g_seen_demo, "cutscene");
-    const float k = live();
-    if (k != 1.0f) c->v[4].f[0] *= k;
-}
+void hook_shared_x20(::Ctx* c, uint64_t, void*) { shared(c->x[20]); }
+void hook_shared_x19(::Ctx* c, uint64_t, void*) { shared(c->x[19]); }
 
 bool build_matches(uint64_t base) {
-    if (!kQuakeOnce || !kQuakeFade || !kQuakeLoop || !kDemoFade) return false;   // not mapped for this build
-    const Word kWords[] = {{kQuakeOnce, 0xd503237fu},     {kQuakeOnce + 4, 0x6dbd23e9u}, {kQuakeFade, 0xd503237fu},
-                           {kQuakeFade + 4, 0xfc1d0feau}, {kQuakeLoop, 0xd503237fu},     {kQuakeLoop + 4, 0x6dbd23e9u},
-                           {kDemoFade - 4, 0xbd40d264u},  {kDemoFade, 0xbd012a62u}};
+    if (!kCombat || !kShared[0] || !kShared[1] || !kShared[2] || !kDemo) return false;   // not mapped for this build
+    struct Word {
+        uint64_t off;
+        uint32_t word;
+    };
+    const Word kWords[] = {
+        {kCombat, 0x3d800e80u}, {kCombat + 4, 0xd2804022u},   // str q0, [x20, #0x30]; mov x2, #0x201
+        // mov x0, xN (bl); ldr x8, [xN, #0x60]; ... ldr q0, [x8, #0x20]; ldr q1, [xN, #0xa0]
+        {kShared[0] - 8, 0xaa1403e0u}, {kShared[0], 0xf9403288u}, {kShared[0] + 12, 0x3dc00900u}, {kShared[0] + 16, 0x3dc02a81u},
+        {kShared[1] - 8, 0xaa1303e0u}, {kShared[1], 0xf9403268u}, {kShared[1] + 12, 0x3dc00900u}, {kShared[1] + 16, 0x3dc02a61u},
+        {kShared[2] - 8, 0xaa1403e0u}, {kShared[2], 0xf9403288u}, {kShared[2] + 12, 0x3dc00900u}, {kShared[2] + 16, 0x3dc02a81u},
+        {kDemo - 4, 0xfd407a61u}, {kDemo, 0x4f819000u},       // ldr d1, [x19, #0xf0]; fmul v0.4s, v0.4s, v1.s[0]
+    };
     for (const Word& w : kWords) {
         const uint64_t a = base + w.off;
         uint32_t have = 0;
@@ -98,78 +91,35 @@ bool build_matches(uint64_t base) {
     return true;
 }
 
-float clamp_scale(double v) { return static_cast<float>(std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 1.0); }
-
-uint32_t rd32(const std::vector<uint8_t>& b, size_t at) {
-    uint32_t v;
-    std::memcpy(&v, b.data() + at, 4);
-    return v;
-}
-
-// The value offset of a key: the one aligned (offset, hash) pair whose value is a plausible float. ~0u when not found or not unique.
-uint32_t find_value(const std::vector<uint8_t>& b, uint32_t hash) {
-    uint32_t found = ~0u;
-    int hits = 0;
-    for (size_t at = 4; at + 4 <= b.size(); at += 4) {
-        if (rd32(b, at) != hash) continue;
-        const uint32_t off = rd32(b, at - 4);
-        const size_t v = static_cast<size_t>(kValueBase) + off;
-        if ((v & 3) != 0 || v + 4 > b.size()) continue;
-        float f;
-        std::memcpy(&f, b.data() + v, 4);
-        if (!(f > 0.0f && f < 100.0f)) continue;
-        found = static_cast<uint32_t>(v);
-        ++hits;
-    }
-    return hits == 1 ? found : ~0u;
-}
-
-bool match_combat(const std::string& key) { return key == "/gamedata/combat/combatsettings.bprop"; }
-
-void edit_combat(const NxModFile* file, void*) {
-    std::vector<uint8_t> b(file->data, file->data + file->size);
-    const uint32_t at = find_value(b, fnv1("CameraShake_t.Magnitude"));
-    if (at == ~0u) {
-        NXLOG_W(kTag, "camera shake: CameraShake_t.Magnitude not found in %s: battle shake left as it is", file->path);
-        return;
-    }
-    float f;
-    std::memcpy(&f, b.data() + at, 4);
-    const float scaled = static_cast<float>(f * g_scale);
-    std::memcpy(b.data() + at, &scaled, 4);
-    NXLOG_I(kTag, "camera shake: battle shake magnitude %.3g -> %.3g", static_cast<double>(f), static_cast<double>(scaled));
-    file->replace(file, b.data(), b.size());
+float setting() {
+    const double v = config_get_double("fefw", "camera_shake", 1.0);
+    return static_cast<float>(std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 1.0);
 }
 
 }  // namespace
 
-void shake_install() {
-    g_scale = clamp_scale(config_get_double("fefw", "camera_shake", 1.0));
-    g_live.store(static_cast<float>(g_scale));
-    if (!(g_scale < 1.0)) return;
-    const bool ok = services::modapi::add_runtime_edit("camera shake", &match_combat, &edit_combat, nullptr);
-    NXLOG_I(kTag, "camera shake: %.0f%% of the game's%s", g_scale * 100.0,
-            ok ? " (battle shake edited as the combat settings file loads)" : ": too late to edit the combat settings file, applies at the next start");
-}
-
-// The script and cutscene hooks, always attached on the supported build (they only multiply by the live factor).
-void shake_hooks(uint64_t base) {
+// Always attached on a supported build, so the menu can change the strength at any time.
+void shake_install(uint64_t base) {
     if (g_ids[0]) return;
+    g_live.store(setting(), std::memory_order_relaxed);
     if (!build_matches(base)) {
-        NXLOG_W(kTag, "camera shake: script and cutscene shake are not mapped for this build of the game (%s), or its code differs: only battle shake follows the setting",
+        NXLOG_W(kTag, "camera shake: not mapped for this build of the game (%s), or its code differs: [fefw] camera_shake does nothing",
                 g_build.version ? g_build.version : "unknown");
         return;
     }
-    g_ids[0] = hook_add_entry(base + kQuakeOnce, &scale_s0);
-    g_ids[1] = hook_add_entry(base + kQuakeFade, &scale_s1);
-    g_ids[2] = hook_add_entry(base + kQuakeLoop, &scale_s0);
-    g_ids[3] = hook_add_inline(base + kDemoFade, &scale_s4);
+    g_ids[0] = hook_add_inline(base + kCombat, &hook_combat);
+    g_ids[1] = hook_add_inline(base + kShared[0], &hook_shared_x20);
+    g_ids[2] = hook_add_inline(base + kShared[1], &hook_shared_x19);
+    g_ids[3] = hook_add_inline(base + kShared[2], &hook_shared_x20);
+    g_ids[4] = hook_add_inline(base + kDemo, &hook_demo);
+    if (g_live.load(std::memory_order_relaxed) != 1.0f)
+        NXLOG_I(kTag, "camera shake: %.0f%% of the game's", static_cast<double>(g_live.load(std::memory_order_relaxed)) * 100.0);
 }
 
 void shake_live() {
-    const float k = clamp_scale(config_get_double("fefw", "camera_shake", 1.0));
-    if (k == g_live.exchange(k)) return;
-    NXLOG_I(kTag, "camera shake now %.0f%% for script and cutscene shake (battle shake at the next start)", static_cast<double>(k) * 100.0);
+    const float k = setting();
+    if (k == g_live.exchange(k, std::memory_order_relaxed)) return;
+    NXLOG_I(kTag, "camera shake now %.0f%%", static_cast<double>(k) * 100.0);
 }
 
 void shake_remove() {

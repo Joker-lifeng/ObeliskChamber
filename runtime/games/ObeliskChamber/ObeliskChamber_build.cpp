@@ -131,10 +131,9 @@ constexpr BuildTable k131072 = {
         },
     .shake =
         {
-            .kQuakeOnce = 0xe2b0b0,
-            .kQuakeFade = 0xe2b190,
-            .kQuakeLoop = 0xe2b280,
-            .kDemoFade = 0x11eb018,
+            .kCombat = 0x10cb498,
+            .kShared = {0xd3589c, 0xe7518c, 0xe9be00},
+            .kDemo = 0x11eb59c,
         },
     .filecache =
         {
@@ -412,7 +411,12 @@ constexpr BuildTable k120 = {
             .kAtReturn = 0xd4638c,
             .kMouseTop = 0xd46300,
         },
-    // .shake: not mapped for 1.2.0 yet (zero: the script and cutscene shake hooks are not installed; battle shake still follows the setting)
+    .shake =
+        {
+            .kCombat = 0x10d3b38,
+            .kShared = {0xd3c4bc, 0xe7c1cc, 0xea2f20},
+            .kDemo = 0x11f417c,
+        },
     .filecache =
         {
             .kFileBudget = 0x21e67a8,
