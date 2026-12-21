@@ -334,7 +334,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `lowlat.cpp` (465) Low-latency modes (include/nxrt/lowlat.h): NVIDIA Reflex (VK_NV_low_latency2) and AMD Anti-Lag 2 (VK_AMD_anti_lag).
 - `nis_spatial.cpp` (196) NVIDIA Image Scaling spatial upscaler (nis_spatial.h).
 - `nis_spatial.h` (48) NVIDIA Image Scaling (NIS v1.0.3, MIT) spatial upscaler: one compute pass (scale + sharpen) into a float16 image the size of the output.
-- `output_pass.cpp` (485) Output pass (output_pass.h).
+- `output_pass.cpp` (486) Output pass (output_pass.h).
 - `output_pass.h` (109) Output pass (S14): draws the game's final picture into the swapchain (or the headless frame image) like the present pass of the NVN back end, but able to encode it for HDR and t...
 - `overlay_composite.cpp` (285) HDR overlay composite (overlay_composite.h).
 - `overlay_composite.h` (60) HDR overlay composite (overlay.cpp draws ImGui here when the swapchain is HDR).

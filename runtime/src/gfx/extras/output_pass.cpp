@@ -29,7 +29,7 @@ static_assert(sizeof(EncodePush) <= 128, "push constants: 128 bytes is the minim
 struct FlashPush {
     float crop[4];   // source crop in texels: x, y, w, h
     float src[4];    // whole source size, z = mode, w = 1: PQ source
-    float p[4];      // x = seconds since the last update, y = paper white nits, z = event count that starts limiting, w = 1: reset
+    float p[4];      // x = seconds since the last update, y = paper white nits, z = event count that starts limiting, w = 1: restart (the gain kept), 2: first
 };
 constexpr VkDeviceSize kFlashStateBytes = (4 + 2 * 144) * sizeof(float);   // kFlashLimitComp's FlashState
 VkShaderModule make_module(VkDevice d, const uint32_t* code, size_t bytes) {
@@ -443,6 +443,7 @@ int OutputPass::record(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_fo
     const float* pic = p.picture && !pq_copy ? p.pic : nullptr;
     // the colour-blind filter works on light, so it also runs on the game's own PQ picture (decoded in the shader, cb.z)
     const int colour_blind = p.picture ? p.colour_blind : 0;
+    if (p.flash_reduce <= 0) flash_last_ns_ = 0;   // switched off: the next use starts afresh, not from the gain it was left at
     const bool flash = p.picture && p.flash_reduce > 0 &&
                        flash_limit(cb, p.src, p.src_extent, p.crop, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mode, pq_copy, p.paper_white_nits, p.flash_reduce,
                                    p.flash_update);

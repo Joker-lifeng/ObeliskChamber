@@ -408,9 +408,10 @@ void main() {
 # changes of 10% or more of full-white luminance (darker side below 0.8) over at least about 20% of the screen; more than three a
 # second fails. Per tile the state keeps m, the recent minimum of its light (it falls at once and rises at 1.0 a second). A frame
 # where 20% of the tiles sit 0.1 or more above their m starts a flash event (counted once, on the way up); the count decays with a
-# 1 s time constant. Once the count reaches the limit (push p.z: 1.5 for "on", so a second event within about a second; 0 for
+# 1 s time constant. Once the count reaches the limit (push p.z: 1.5 for "on", so a second event within about 0.7 s; 0 for
 # "strong", which always limits), the gain is chosen so that no more than 20% of the tiles show more than m + 0.08 (under the 0.1
-# of a flash). The gain falls at once and recovers at 0.5 a second, so the recovery is never a flash of its own.
+# of a flash). Saturated red is tracked the same way (r; a rise of 1/16 counts, limited to r + 0.05): the red flash test of WCAG 2.0,
+# red 80% of the colour or more and a change of more than 20 in (R - G - B) x 320. The gain falls at once and recovers at 0.5 a second, so the recovery is never a flash of its own.
 FLASH_LIMIT_COMP = r"""#version 450
 layout(local_size_x = 16, local_size_y = 9) in;
 layout(set = 0, binding = 0) uniform sampler2D u_src;
