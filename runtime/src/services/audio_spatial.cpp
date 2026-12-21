@@ -45,6 +45,7 @@
 #include <thread>
 #include <vector>
 
+#include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
 #include "nxrt/log.h"
@@ -222,6 +223,10 @@ class SpatialSink : public AudioSink {
         if (!fallback_) return false;
         const bool ok = fallback_->open(want_rate_, want_channels_);
         fallback_open_.store(ok);
+        if (ok) {   // the fallback set its status line: say why spatial isn't playing
+            const std::string why = mono() ? std::string("Mono Audio is on") : last_why_;
+            if (!why.empty()) set_output_status(output_status() + "; spatial off: " + why);
+        }
         next_try_ms_ = GetTickCount64() + 5000;
         return ok;
     }
@@ -238,6 +243,8 @@ class SpatialSink : public AudioSink {
             }
             failed_id_.clear();
             last_why_.clear();
+            set_output_status(objects_count_ == 12 ? "Windows spatial audio, 7.1.4 bed (positional)"
+                                                    : want_channels_ == 6 ? "Windows spatial audio, 5.1" : "Windows spatial audio, stereo");
             NXLOG_I("audio", "spatial: opened %u Hz, %u channels as %u bed objects (Windows spatial audio)%s", want_rate_, want_channels_,
                     objects_count_, objects_count_ == 12 ? ", with the positional bus on the 7.1.4 bed" : "");
             return true;
@@ -357,7 +364,9 @@ class SpatialSink : public AudioSink {
         static constexpr AudioObjectType types6[6] = {AudioObjectType_FrontLeft, AudioObjectType_FrontRight, AudioObjectType_FrontCenter,
                                                       AudioObjectType_LowFrequency, AudioObjectType_SideLeft, AudioObjectType_SideRight};
         static constexpr uint32_t on12[6] = {0, 1, 2, 3, 6, 7};
+        static constexpr Speaker roles6[6] = {Speaker::FL, Speaker::FR, Speaker::FC, Speaker::LFE, Speaker::SL, Speaker::SR};
         const AudioObjectType* types = count == 12 ? kTypes12 : types6;
+        for (uint32_t c = 0; c < count; c++) object_role_[c] = count == 12 ? static_cast<Speaker>(c) : roles6[c];   // kTypes12 is Speaker's order
         UINT32 mask = 0;
         for (uint32_t c = 0; c < count; c++) mask |= types[c];
         for (uint32_t c = 0; c < 6; c++) game_object_[c] = count == 12 ? on12[c] : c;
@@ -403,6 +412,7 @@ class SpatialSink : public AudioSink {
             starved_ = false;
         }
         boost_ = BoostLimiter{};
+        post_ = PostState{};
         lost_.store(false);
         stop_.store(false);
         hr = stream_->Start();
@@ -441,6 +451,7 @@ class SpatialSink : public AudioSink {
         else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         std::vector<int16_t> chunk;
         std::vector<float> bus;  // [audio] positional: the bus frames for this chunk (12 per frame)
+        std::vector<float> mix;  // with audio_post options on: every object's frames, interleaved
         int timeouts = 0;
         while (!stop_.load()) {
             if (WaitForSingleObject(event_, 200) != WAIT_OBJECT_0) {
@@ -481,18 +492,39 @@ class SpatialSink : public AudioSink {
             const float v = effective_volume();
             if (v > 1.0f && have > 0) apply_boost(chunk.data(), have, channels_, v, kRate, boost_);
             const float gain = std::min(v, 1.0f) / 32768.0f;
-            for (uint32_t o = 0; o < objects_count_; o++) {
-                BYTE* buf = nullptr;
-                UINT32 len = 0;
-                if (FAILED(objects_[o]->GetBuffer(&buf, &len)) || !buf) continue;
-                float* out = reinterpret_cast<float*>(buf);
-                const uint32_t n = std::min<uint32_t>(frames, len / sizeof(float));
-                for (uint32_t s = 0; s < n; s++) out[s] = 0.0f;
-                for (uint32_t c = 0; c < channels_; c++)  // the game's channels on their objects
-                    if (game_object_[c] == o)
-                        for (uint32_t s = 0; s < n && s < have; s++) out[s] = chunk[static_cast<size_t>(s) * channels_ + c] * gain;
-                if (objects_count_ == 12)  // [audio] positional: the bus on all twelve
-                    for (uint32_t s = 0; s < n && s < have; s++) out[s] += bus[static_cast<size_t>(s) * 12 + o] * gain;
+            if (post_active()) {   // balance, levels, night mode, speaker test (audio_post.h): all objects together, in 16-bit scale
+                const uint32_t no = objects_count_;
+                mix.assign(static_cast<size_t>(frames) * no, 0.0f);
+                const float g16 = std::min(v, 1.0f);
+                for (uint32_t s = 0; s < have && s < frames; s++) {
+                    float* m = mix.data() + static_cast<size_t>(s) * no;
+                    for (uint32_t c = 0; c < channels_; c++) m[game_object_[c]] = chunk[static_cast<size_t>(s) * channels_ + c] * g16;
+                    if (no == 12)
+                        for (uint32_t o = 0; o < 12; o++) m[o] += bus[static_cast<size_t>(s) * 12 + o] * g16;
+                }
+                apply_post(mix.data(), frames, no, object_role_, kRate, post_);
+                for (uint32_t o = 0; o < no; o++) {
+                    BYTE* buf = nullptr;
+                    UINT32 len = 0;
+                    if (FAILED(objects_[o]->GetBuffer(&buf, &len)) || !buf) continue;
+                    float* out = reinterpret_cast<float*>(buf);
+                    const uint32_t n = std::min<uint32_t>(frames, len / sizeof(float));
+                    for (uint32_t s = 0; s < n; s++) out[s] = mix[static_cast<size_t>(s) * no + o] / 32768.0f;
+                }
+            } else {
+                for (uint32_t o = 0; o < objects_count_; o++) {
+                    BYTE* buf = nullptr;
+                    UINT32 len = 0;
+                    if (FAILED(objects_[o]->GetBuffer(&buf, &len)) || !buf) continue;
+                    float* out = reinterpret_cast<float*>(buf);
+                    const uint32_t n = std::min<uint32_t>(frames, len / sizeof(float));
+                    for (uint32_t s = 0; s < n; s++) out[s] = 0.0f;
+                    for (uint32_t c = 0; c < channels_; c++)  // the game's channels on their objects
+                        if (game_object_[c] == o)
+                            for (uint32_t s = 0; s < n && s < have; s++) out[s] = chunk[static_cast<size_t>(s) * channels_ + c] * gain;
+                    if (objects_count_ == 12)  // [audio] positional: the bus on all twelve
+                        for (uint32_t s = 0; s < n && s < have; s++) out[s] += bus[static_cast<size_t>(s) * 12 + o] * gain;
+                }
             }
             hr = stream_->EndUpdatingAudioObjects();
             if (FAILED(hr)) {
@@ -529,6 +561,8 @@ class SpatialSink : public AudioSink {
     std::thread thread_;
     std::atomic<bool> stop_{false}, lost_{false};
     BoostLimiter boost_;  // render thread only
+    PostState post_;      // render thread only
+    Speaker object_role_[12] = {};   // what each open object plays (audio_post)
 
     std::mutex mu_;  // the queue and the counters below
     std::deque<int16_t> queue_;  // interleaved frames written and not yet played

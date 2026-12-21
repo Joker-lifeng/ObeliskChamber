@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/extras.h"
 #include "extras/temporal.h"
@@ -90,7 +91,7 @@ struct Page {
     bool notice_warn = false;              // the notice is a warning (drawn in orange), not information
     std::vector<std::string> monitors;     // Display page: "1: name (w x h @ hz)", refreshed every couple of seconds while the page is open
     double monitors_at = -1e9;
-    std::vector<std::string> audio_devices;   // Audio page: output device names, read when the page opens and by its Refresh button
+    std::vector<std::pair<std::string, std::string>> audio_devices;   // Audio page: output devices (endpoint id, shown name), read when the page opens and by its Refresh button
     bool audio_loaded = false;
 };
 
@@ -1083,9 +1084,15 @@ void graphics_page(Page& p) {
 // ---- Audio --------------------------------------------------------------------------------------------------------------------------
 
 void load_audio_devices(Page& p) {
+    // Stored by endpoint id (two devices with one name stay apart); a repeated name gets " (2)".
     p.audio_devices.clear();
-    for (const audio::OutputDevice& d : audio::list_output_devices())
-        if (!d.name.empty()) p.audio_devices.push_back(d.name);
+    std::vector<std::string> names;
+    for (const audio::OutputDevice& d : audio::list_output_devices()) {
+        if (d.id_utf8.empty()) continue;
+        const int same = 1 + static_cast<int>(std::count(names.begin(), names.end(), d.name));
+        names.push_back(d.name);
+        p.audio_devices.emplace_back(d.id_utf8, same > 1 ? d.name + " (" + std::to_string(same) + ")" : d.name);
+    }
     p.audio_loaded = true;
 }
 
@@ -1103,15 +1110,19 @@ void audio_page(Page& p) {
     ImGui::SeparatorText("Output");
     if (!p.audio_loaded) load_audio_devices(p);
     const bool is_default = a.device.empty() || a.device == "default";
-    const char* preview = is_default ? "System default" : a.device.c_str();
+    const auto stored = std::find_if(p.audio_devices.begin(), p.audio_devices.end(),
+                                     [&](const auto& d) { return d.first == a.device || d.second == a.device; });   // id, or an older name
+    const bool connected = is_default || stored != p.audio_devices.end();
+    const char* preview = is_default ? "System default" : connected ? stored->second.c_str() : a.device.c_str();
     if (ImGui::BeginCombo("Output device", preview)) {
         if (ImGui::Selectable("System default", is_default) && !is_default) {
             a.device = "default";
             mark(p);
         }
-        for (const std::string& name : p.audio_devices) {
-            if (ImGui::Selectable(name.c_str(), !is_default && a.device == name) && a.device != name) {
-                a.device = name;
+        for (const auto& [id, name] : p.audio_devices) {
+            const bool chosen = !is_default && stored != p.audio_devices.end() && stored->first == id;
+            if (ImGui::Selectable(name.c_str(), chosen) && a.device != id) {
+                a.device = id;
                 mark(p);
             }
         }
@@ -1138,8 +1149,9 @@ void audio_page(Page& p) {
     if (ImGui::Button("Refresh the device list")) load_audio_devices(p);
     ImGui::SameLine();
     ImGui::TextDisabled("%d devices", static_cast<int>(p.audio_devices.size()));
-    if (!is_default && std::find(p.audio_devices.begin(), p.audio_devices.end(), a.device) == p.audio_devices.end())
-        ImGui::TextColored(kOrange, "'%s' is not connected: the system default is used.", a.device.c_str());
+    if (!connected) ImGui::TextColored(kOrange, "The chosen device is not connected: the system default is used.");
+    const std::string status = audio::output_status();
+    if (!status.empty()) ImGui::TextDisabled("Playing: %s", status.c_str());
 }
 
 void display_page(UiHost& host, const LiveStatus& live, Page& p) {

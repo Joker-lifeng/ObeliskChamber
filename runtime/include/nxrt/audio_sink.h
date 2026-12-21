@@ -165,12 +165,22 @@ void start_periodic_stats();
 
 // One line with the counters of the active sink, e.g. "sink xaudio2: written 4800, accepted 4800, ...".
 std::string stats_report();
+// The output now, for the overlay: queued milliseconds (-1: the sink has no clock or no sink yet) and the sink's counters. Never
+// creates the sink.
+struct OutputLive {
+    int queued_ms = -1;
+    SinkStats stats;
+    std::string name;
+};
+OutputLive output_live();
+
 // The same line for one sink, given its name and counters. Each sink's close() logs this.
 std::string format_stats(const char* sink_name, const SinkStats& s);
 
 // An active render endpoint. `id` is the endpoint id (what [audio] device accepts as an exact value); `name` is the friendly name.
 struct OutputDevice {
     std::wstring id;
+    std::string id_utf8;   // the same id in UTF-8 (what Recomp Options stores in [audio] device)
     std::string name;   // UTF-8
     bool is_default = false;
 };
