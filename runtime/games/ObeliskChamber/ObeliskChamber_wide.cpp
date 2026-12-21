@@ -795,6 +795,12 @@ bool hud_still_child(uint64_t parent, uint64_t pane) {
     return false;
 }
 
+// The game's UI fade (0x159dca0 with no pane name, used by the exploration UI and its footer) puts every root child of a layout under a
+// pane named "__NewRoot__" it adds to the root (the loop at 0x159e6cc), drives that pane's translate, scale and alpha every frame
+// (0x159da88), and at the end moves the children back to the root (0x159db40), leaving "__NewRoot__" there empty.
+constexpr char kFadeRoot[] = "__NewRoot__";
+bool hud_fade_root(const Hud::Owned& o, uint64_t pane) { return rdv<uint64_t>(pane + kPaneParent) == o.root && pane_named(pane, kFadeRoot); }
+
 void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
     const uint64_t head = parent + kPaneChildHead;
     if (!mem::is_mapped(head, 0x10)) return;
@@ -802,6 +808,19 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
     for (int n = 0; node && node != head && n < 256; ++n, node = rdv<uint64_t>(node + 8)) {
         const uint64_t pane = node - 8;
         if (!guest_ptr(pane) || !mem::is_mapped(pane, 0xd0)) return;
+        if (depth == 0 && parent == o.root && hud_fade_root(o, pane)) {   // the fade's pane: never moved nor opened; its children are root pieces
+            bool held = false;
+            for (auto& c : o.cands)
+                if (c.pane == pane) held = true, c.side = 3;   // also an entry left by a destroyed piece at the same address
+            if (!held) {
+                Hud::Cand c{pane, 0};
+                c.parent = parent;
+                c.side = 3;
+                o.cands.push_back(c);
+            }
+            hud_add_children(o, pane, 0);
+            continue;
+        }
         bool known = false;
         for (const auto& c : o.cands) known = known || c.pane == pane;
         if (!known) {
@@ -907,13 +926,20 @@ void hud_box(uint64_t pane, int depth, Box& b, int& budget) {
 // at run time (the hub minimap's root children are all at x 0 after Build). Every 15 frames each root child not yet decided gets the box
 // its visible subtree was drawn in: wholly left of the centre and reaching past -480 is left, the mirror right; a box across the centre
 // opens the pane (its children decide, three levels); anything else stays; nothing drawn waits. Children added to the root later join;
-// a moved pane that leaves its parent (destroyed) is dropped.
+// a moved pane that leaves its parent (destroyed) is dropped, except a root piece the game's fade moves into its "__NewRoot__" and
+// back, which is followed (hook_hud_calc). A piece under that pane waits while the fade has it moved or scaled.
 void hud_classify(Hud& H, Hud::Owned& o) {
     hud_add_children(o, o.root, 0);
     const size_t count = o.cands.size();
     for (size_t i = 0; i < count; ++i) {
         if (o.cands[i].side != 0) continue;
         const Hud::Cand c0 = o.cands[i];          // a copy: hud_add_children may grow the vector
+        if (c0.depth == 0 && guest_ptr(c0.pane)) {   // under the fade's "__NewRoot__" while it is moved or scaled: not where it rests
+            const uint64_t up = rdv<uint64_t>(c0.pane + kPaneParent);
+            if (up != o.root && guest_ptr(up) && hud_fade_root(o, up) &&
+                (rdv<float>(up + kPaneTranslate) != 0.0f || rdv<float>(up + kPaneScale) != 1.0f))
+                continue;
+        }
         Box b;
         int budget = 512;
         hud_box(c0.pane, 0, b, budget);
@@ -1041,9 +1067,17 @@ void hook_hud_calc(::Ctx* c, uint64_t, void*) {
         }
         for (auto& m : o.cands) {
             if (m.side != -1 && m.side != 1) continue;
-            if (!hud_still_child(m.parent, m.pane)) {   // the game destroyed it: never write into it again
-                m.side = 3;
-                continue;
+            if (!hud_still_child(m.parent, m.pane)) {
+                // A root piece the fade moved between the root and its "__NewRoot__" is followed; anything else the game destroyed or
+                // moved elsewhere is never written again.
+                const uint64_t now = guest_ptr(m.pane) && mem::is_mapped(m.pane, 0xd0) ? rdv<uint64_t>(m.pane + kPaneParent) : 0;
+                const bool followed = m.depth == 0 && guest_ptr(now) && mem::is_mapped(now, 0xd0) &&
+                                      (now == o.root || hud_fade_root(o, now)) && hud_still_child(now, m.pane);
+                if (!followed) {
+                    m.side = 3;
+                    continue;
+                }
+                m.parent = now;
             }
             const float cur = rdv<float>(m.pane + kPaneTranslate);
             if (!(m.set && cur == m.ours)) m.game = cur;
