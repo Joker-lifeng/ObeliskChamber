@@ -357,8 +357,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
                         IrOperand zeroFactor = Fmz(ctx, i) ? FmzZero(ctx, a, b) : null;
                         IrOperand r = ctx.FPMultiply(a, b);
-                        // the product's rounding error, exact (a fused multiply-add rounds once); scaling by a power of 2 after it is exact
-                        if (Directed(i)) r = RoundDirected(ctx, i, r, ProductError(ctx, a, b, r).scaled);
+                        // the product's rounding error, exact (a fused multiply-add rounds once). The scale after it is exact too, except
+                        // for .D2/.D4/.D8 results below the smallest normal float, which it rounds to nearest (.FTZ flushes those).
+                        if (Directed(i))
+                        {
+                            Operation product = (Operation)r.AsgOp;
+                            r = RoundDirected(ctx, i, r, ProductError(ctx, a, b, r).scaled);
+                            product.RoundedResult = (Operation)r.AsgOp;   // see Optimizer.RemovePerspectiveDivideRoundTrip
+                        }
                         float scale = Has(i, "M2") ? 2 : Has(i, "M4") ? 4 : Has(i, "M8") ? 8 : Has(i, "D2") ? 0.5f : Has(i, "D4") ? 0.25f : Has(i, "D8") ? 0.125f : 1;
                         if (scale != 1)
                         {
@@ -1031,7 +1037,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         // r, stepped by the mode for an exact result r + err (only err's sign is used). A NaN err never steps (FMUL: the error of an
         // infinite input is NaN; of an infinite product of finite inputs it is -inf, which steps to the largest finite float as the
-        // mode wants). FMUL and FADD in the CPU model (FmaError): exact in every case.
+        // mode wants). FMUL and FADD in the CPU model (FmaError): exact in every case with a normal result.
         static IrOperand RoundDirected(EmitterContext ctx, SassInst i, IrOperand r, IrOperand err)
         {
             IrOperand errPos = ctx.FPCompareLess(ConstF(0), err), errNeg = ctx.FPCompareLess(err, ConstF(0));
@@ -1071,7 +1077,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IrOperand h = ctx.BitwiseAnd(ctx.PackHalf2x16(x, ConstF(0)), Const(0xffff));
             IrOperand back = ctx.UnpackHalf2x16Low(h);
             IrOperand err = ctx.FPSubtract(x, back);
-            return StepBits(ctx, i, h, ctx.FPCompareLess(ConstF(0), back), ctx.FPCompareLess(back, ConstF(0)),
+            // the sign is x's: a value too small for a half gives a zero half, which .RP (above 0) and .RM (below 0) step to the smallest
+            return StepBits(ctx, i, h, ctx.FPCompareLess(ConstF(0), x), ctx.FPCompareLess(x, ConstF(0)),
                             ctx.FPCompareLess(ConstF(0), err), ctx.FPCompareLess(err, ConstF(0)));
         }
 

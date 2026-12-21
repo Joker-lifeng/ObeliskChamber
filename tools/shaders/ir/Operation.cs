@@ -18,6 +18,12 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
 
         public bool ForcePrecise { get; set; }
 
+        /// <summary>
+        /// For a multiply with a directed rounding mode (.RZ/.RM/.RP): the operation that gives its rounded result, computed from this
+        /// one's nearest result (AmpereEmit, FMUL). A pass that replaces the product by an exact value must replace that one too.
+        /// </summary>
+        public Operation RoundedResult { get; set; }
+
         private Operand[] _dests;
 
         public Operand Dest

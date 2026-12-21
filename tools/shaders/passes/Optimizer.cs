@@ -248,7 +248,9 @@ namespace Nx.Shaders.Passes
         }
 
         /// <summary>
-        /// "(input * gl_FragCoord.w) * (1.0 / gl_FragCoord.w)" (perspective correction undone) becomes the input.
+        /// "(input * gl_FragCoord.w) * (1.0 / gl_FragCoord.w)" (perspective correction undone), in either order, becomes the input. With
+        /// a rounding mode (the game's compiler writes FMUL.RZ) the rounded result becomes the input as well: the product stands for
+        /// the console's own interpolation, and there is no rounding error left to correct.
         /// </summary>
         private static void RemovePerspectiveDivideRoundTrip(BasicBlock block)
         {
@@ -259,33 +261,42 @@ namespace Nx.Shaders.Passes
                     continue;
                 }
 
-                if (operation.GetSource(0).AsgOp is not Operation { Inst: IrOp.FP32 | IrOp.Multiply } inputTimesW)
+                Operand input = PerspectiveRoundTripInput(operation.GetSource(0), operation.GetSource(1)) ??
+                                PerspectiveRoundTripInput(operation.GetSource(1), operation.GetSource(0));
+
+                if (input == null)
                 {
                     continue;
                 }
 
-                Operand input = inputTimesW.GetSource(0);
-
-                if (!IrUtil.IsInputLoad(input.AsgOp) || !IrUtil.IsInputLoad(inputTimesW.GetSource(1).AsgOp, IoVariable.FragmentCoord, 3))
+                // unused: an earlier sweep may have unlinked it already
+                if (operation.RoundedResult is Operation rounded && !DestHasNoUses(rounded))
                 {
-                    continue;
-                }
-
-                if (operation.GetSource(1).AsgOp is not Operation { Inst: IrOp.FP32 | IrOp.Divide } reciprocal)
-                {
-                    continue;
-                }
-
-                Operand one = reciprocal.GetSource(0);
-
-                if (one.Type != OperandType.Constant || one.AsFloat() != 1.0f ||
-                    !IrUtil.IsInputLoad(reciprocal.GetSource(1).AsgOp, IoVariable.FragmentCoord, 3))
-                {
-                    continue;
+                    rounded.TurnIntoCopy(input);
                 }
 
                 operation.TurnIntoCopy(input);
             }
+        }
+
+        /// <summary>The input, when the factors are "input * gl_FragCoord.w" and "1.0 / gl_FragCoord.w"; otherwise null.</summary>
+        private static Operand PerspectiveRoundTripInput(Operand product, Operand inverse)
+        {
+            if (product.AsgOp is not Operation { Inst: IrOp.FP32 | IrOp.Multiply } inputTimesW ||
+                inverse.AsgOp is not Operation { Inst: IrOp.FP32 | IrOp.Divide } reciprocal)
+            {
+                return null;
+            }
+
+            Operand input = inputTimesW.GetSource(0);
+            Operand one = reciprocal.GetSource(0);
+
+            return IrUtil.IsInputLoad(input.AsgOp) &&
+                   IrUtil.IsInputLoad(inputTimesW.GetSource(1).AsgOp, IoVariable.FragmentCoord, 3) &&
+                   one.Type == OperandType.Constant && one.AsFloat() == 1.0f &&
+                   IrUtil.IsInputLoad(reciprocal.GetSource(1).AsgOp, IoVariable.FragmentCoord, 3)
+                ? input
+                : null;
         }
 
         /// <summary>Unlinks the node from its block and clears its sources; source nodes left without uses lose their use-list

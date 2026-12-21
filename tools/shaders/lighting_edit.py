@@ -158,35 +158,42 @@ def edit_sun_shadows(src, probes=SUN_PROBES):
 # ---------------------------------------------------------------------------------------------------------------------
 # edit: reflection probe loop
 
-# Names in the decompiled text are the module's own result ids, so they are the same wherever the translator made the same
-# module (TESTED). weight; the accumulators' new values; their old values, in the same order.
-_PROBE_WEIGHT = '_2220'
-_PROBE_NEW = ('_2302', '_2304', '_2306', '_2308', '_2310', '_2312')
-_PROBE_OLD = ('_2140', '_2142', '_2144', '_2146', '_2148', '_2150')
+# Names in the decompiled text are the module's own result ids, which any translator change can move, so the loop is found by its
+# shape: six accumulators  new = fma(weight, log2(colour), old)  with one weight, after two cube map reads.
+_PROBE_ACC = re.compile(r'(?:float )?(_\d+) = fma\((_\d+), log2\(.*\), (_\d+)\);')
 
 
 def edit_probes(src):
     """In the probe loop, the lines between the weight and the accumulators run only when the weight is above 0."""
-    starts = [i for i, l in enumerate(src) if l.strip() == 'float _2232 = _2224;']
-    _need(len(starts) == 1, "the probe loop's start was not found")
+    by_weight = {}
+    for i, l in enumerate(src):
+        m = _PROBE_ACC.fullmatch(l.strip())
+        if m:
+            by_weight.setdefault(m.group(2), []).append((i, m.group(1), m.group(3)))
+    loops = [(w, acc) for w, acc in by_weight.items() if len(acc) == 6]
+    _need(len(loops) == 1, f"{len(loops)} groups of six weighted log2 accumulators instead of the probe loop's one")
+    weight, acc = loops[0]
+    news, olds = [n for _, n, _ in acc], [o for _, _, o in acc]
+    _need(len(set(news)) == 6 and len(set(olds)) == 6 and not set(news) & set(olds), "the probe accumulators are not six separate values")
+    b = acc[-1][0]
+    indent = lambda l: len(l) - len(l.lstrip())
+
+    def starts_here(i):
+        """Line i is the copy before the box test, and what follows, up to the last accumulator, is one block with two cube reads."""
+        body = src[i + 1:b + 1]
+        return (re.fullmatch(r'float _\d+ = _\d+;', src[i].strip()) and body[0].strip().startswith('if (') and indent(src[i]) == indent(body[0]) == indent(src[b])
+                and sum(l.count('{') - l.count('}') for l in body) == 0
+                and sum('textureLod(' in l and 'samplerCube' in l for l in body) == 2)
+    starts = [i for i in range(max(0, b - 140), acc[0][0]) if starts_here(i)]
+    _need(len(starts) == 1, f"the probe loop's start was not found ({len(starts)} candidates)")
     a = starts[0] + 1
-    ends = [i for i in range(a, min(a + 140, len(src))) if src[i].strip().startswith(f'float {_PROBE_NEW[-1]} = fma({_PROBE_WEIGHT},')]
-    _need(len(ends) == 1, "the probe loop's end was not found")
-    b = ends[0]
     body = src[a:b + 1]
-    _need(src[a].strip().startswith('if ('), "the probe loop does not start with the box test")
-    _need(any(l.strip().startswith(f'float {_PROBE_WEIGHT} = ') for l in src[:a]), "the probe weight is not set before the reads")
-    _need(sum(l.count('{') - l.count('}') for l in body) == 0, "the probe reads are not one block")
-    _need(sum('textureLod(' in l and 'samplerCube' in l for l in body) == 2, "the probe loop does not read two cube maps")
+    _need(any(l.strip().startswith(f'float {weight} = ') for l in src[:a]), "the probe weight is not set before the reads")
     _need(not any(re.search(r'\._m\d+\[.*\] = ', l) for l in body), "the probe loop writes to a buffer")
-    joined = '\n'.join(body)
-    for new, old in zip(_PROBE_NEW, _PROBE_OLD):
-        # every accumulator is  new = fma(weight, log2(...), old)
-        _need(re.search(rf'{new} = fma\({_PROBE_WEIGHT}, log2\(.*\), {old}\);', joined), f"accumulator {new} is not weight * log2(colour) + {old}")
     ind = src[a][:len(src[a]) - len(src[a].lstrip())]
     decls, real = _hoist(body, ind)
-    skip = [f"{ind}    {new} = {old};" for new, old in zip(_PROBE_NEW, _PROBE_OLD)]
-    new_body = decls + [f"{ind}if ({_PROBE_WEIGHT} > 0.0)", f"{ind}{{"] + real + [f"{ind}}}", f"{ind}else", f"{ind}{{"] + skip + [f"{ind}}}"]
+    skip = [f"{ind}    {new} = {old};" for new, old in zip(news, olds)]
+    new_body = decls + [f"{ind}if ({weight} > 0.0)", f"{ind}{{"] + real + [f"{ind}}}", f"{ind}else", f"{ind}{{"] + skip + [f"{ind}}}"]
     return src[:a] + new_body + src[b + 1:], "probes with weight 0 skipped"
 
 
@@ -544,7 +551,7 @@ def self_test():
     assert text.index('int _600;') < text.index('if (sh1_mixed)')          # declarations moved out of the branch
     assert sum(l.count('{') - l.count('}') for l in out) == 0
 
-    w, new, old = _PROBE_WEIGHT, _PROBE_NEW, _PROBE_OLD
+    w, new, old = '_2220', ('_2302', '_2304', '_2306', '_2308', '_2310', '_2312'), ('_2140', '_2142', '_2144', '_2146', '_2148', '_2150')
     body = ["    float _2220 = _1;", "    float _2224 = _2;", "    float _2232 = _2224;", "    if (!(!_2198))", "    {", "        _2232 = _3;", "    }",
             "    vec3 _2286 = textureLod(samplerCube(a, s), vec3(_2232), 0.0).xyz;", "    vec3 _2294 = textureLod(samplerCube(b, s), vec3(_2232), 1.0).xyz;"]
     for k, (n_, o_) in enumerate(zip(new, old)):
@@ -553,6 +560,9 @@ def self_test():
     text = '\n'.join(out)
     assert 'if (_2220 > 0.0)' in text and '_2312 = _2150;' in text and text.count('textureLod(') == 2
     assert text.index('vec3 _2286;') < text.index('if (_2220 > 0.0)')
+    # the same shader with every id moved gives the same edit with the ids moved
+    move = lambda ls: [re.sub(r'\b_(\d{4})\b', lambda m: f"_{int(m.group(1)) + 320}", l) for l in ls]
+    assert edit_probes(move(["void main()", "{"] + body + ["}"]))[0] == move(out)
     try:
         edit_probes(["void main()", "{", "}"])
         raise AssertionError("an unknown shader was edited")

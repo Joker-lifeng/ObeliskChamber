@@ -234,6 +234,8 @@ namespace SpirvHarness
             // IPA.PASS of a perspective input times 1 / w (Volta's attr/w) is the input again
             Op("perspective_roundtrip", b => { b.A("IPA", "PASS", R(16), A(0x7c)); b.A("IPA", "PASS", R(15), A(0x90)); b.A("MUFU", "RCP", R(16), R(16)); b.A("FMUL", "", R(0), R(15), R(16)); b.A("FMUL", "", R(1), R(16), R(15));
                 b.A("IPA", "PASS", R(17), A(0x78)); b.A("MUFU", "RCP", R(17), R(17)); b.A("FMUL", "", R(2), R(15), R(17)); b.A("FMUL", "", R(3), R(15), R(5)); b.A("FMUL", "", R(3), R(3), R(16)); });
+            // the same with the rounding mode the game's compiler writes: no rounding code may stay behind, in either operand order
+            Op("perspective_roundtrip_rz", b => { b.A("IPA", "PASS", R(16), A(0x7c)); b.A("IPA", "PASS", R(15), A(0x90)); b.A("MUFU", "RCP", R(16), R(16)); b.A("FMUL", "FTZ.RZ", R(0), R(16), R(15)); b.A("FMUL", "RZ", R(1), R(15), R(16)); });
             Op("cmp_of_cmp", b => { b.A("FSETP", "GT.AND", P(1), PT, R(5), R(6), PT); b.A("ISETP", "NE.U32.AND", P(2), PT, P(1), RZr(), PT); b.A("ISETP", "NE.AND", P(3), PT, RZr(), P(1), PT);
                 b.A("VOTE", "ALL", P(4), P(0)); b.A("ISETP", "NE.AND", P(5), PT, P(4), I(0), PT); for (int p = 2; p <= 5; p++) b.A("SEL", "", R(p - 2), I(1), I(0), P(p)); });
             Op("perspective_other", b => { b.A("IPA", "CONSTANT", R(15), A(0x90)); b.A("FMUL", "", R(16), R(15), R(5)); b.A("IPA", "PASS", R(17), A(0x7c)); b.A("MUFU", "RCP", R(17), R(17)); b.A("FMUL", "", R(0), R(16), R(17)); });
