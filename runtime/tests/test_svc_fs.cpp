@@ -11,6 +11,7 @@
 #include <iterator>
 
 #include "nxrt/config.h"
+#include "nxrt/services.h"
 #include "nxrt/services_api.h"
 #include "svc_test_util.h"
 
@@ -515,4 +516,34 @@ NXTEST(multi_commit_manager_opens) {
     // (Add / Commit are exercised through the file system's own Commit: the manager only forwards)
     CHECK(fsys.call(10).ok());
     CHECK(stdfs::is_directory(f.save / "account" / "03000000000000000400000000000000" / "d"));
+}
+
+// A mod's mod.ini switches as the game reads them (common.cpp read_mod_state, through mods_list), on the cases the launcher's Mods page
+// (mods.rs read_state) and Set up (fefw_build.py mod_exefs_on) are tested against too: tests/data/mod_ini_switches.txt, one mod.ini
+// line per case and the romfs / exefs switches it gives.
+NXTEST(mod_ini_switches_shared_cases) {
+    Fixture f;
+    std::ifstream cases(NXRT_TEST_DATA_DIR "/mod_ini_switches.txt");
+    REQUIRE(cases.good());
+    const stdfs::path mods = f.dir / "mods_switches";
+    std::error_code ec;
+    stdfs::create_directories(mods / "m" / "romfs", ec);
+    stdfs::create_directories(mods / "m" / "exefs", ec);
+    nxrt::config_set("fs", "mods", mods.string().c_str());
+    int n = 0;
+    std::string line;
+    while (std::getline(cases, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+        REQUIRE(t2 != std::string::npos);
+        const bool romfs = line.compare(0, t1, "on") == 0, exefs = line.compare(t1 + 1, t2 - t1 - 1, "on") == 0;
+        Fixture::write(mods / "m" / "mod.ini", line.substr(t2 + 1) + "\n");
+        const std::vector<nxrt::services::ModInfo> list = nxrt::services::mods_list();
+        REQUIRE(list.size() == 1);
+        CHECK_MSG(list[0].romfs_on == romfs, "romfs, mod.ini line: " + line.substr(t2 + 1));
+        CHECK_MSG(list[0].exefs_on == exefs, "exefs, mod.ini line: " + line.substr(t2 + 1));
+        n++;
+    }
+    CHECK(n >= 10);
 }
