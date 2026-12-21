@@ -184,7 +184,8 @@ fn ensure_installed_with(
     result?;
     let _ = fs::write(mods.join(MARKER), &b.version);
     let folder = find_installed(mods).map(|i| i.folder).unwrap_or_else(|| FOLDER.into());
-    Ok(Some(format!("Trinity Core {} installed in mods/{folder}", b.version)))
+    let dir = mods.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mods".into());
+    Ok(Some(format!("Trinity Core {} installed in {dir}/{folder}", b.version)))
 }
 
 // ---- the online path ----
@@ -371,7 +372,7 @@ pub fn swap_in(mods: &Path, stage: &Path, version: &str) -> Result<String, Strin
         fs::create_dir_all(&removed).map_err(|e| format!("cannot create {}: {e}", removed.display()))?;
         let old = installed.as_ref().and_then(|i| i.version.as_deref()).and_then(version_of).map(|(a, b, c)| format!("{a}.{b}.{c}")).unwrap_or_else(|| "unknown".into());
         let b = removed.join(format!("{FOLDER}-{old}-{}", now()));
-        fs::rename(&target, &b).map_err(|e| format!("cannot move the old Trinity Core aside (the game may be running, or mods/ is on another drive than the folder beside it): {e}"))?;
+        fs::rename(&target, &b).map_err(|e| format!("cannot move the old Trinity Core aside (the game may be running, or {} is on another drive than the folder beside it): {e}", mods.display()))?;
         backup = Some(b);
     }
     if let Err(e) = fs::rename(stage, &target) {

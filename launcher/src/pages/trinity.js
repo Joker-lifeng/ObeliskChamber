@@ -21,7 +21,7 @@ export async function render(view, ctx) {
     const i = status.installed;
     if (!i) return status.bundled ? t('trinity.notInstalledBundled', { version: status.bundled }) : t('trinity.notInstalled');
     const v = i.version || t('trinity.unknownVersion');
-    return t(i.enabled ? 'trinity.installed' : 'trinity.installedOff', { version: v, folder: i.folder });
+    return t(i.enabled ? 'trinity.installed' : 'trinity.installedOff', { version: v, folder: `${status.mods_dir || 'mods'}/${i.folder}` });   // the update's own mods folder
   }
 
   function newer() {

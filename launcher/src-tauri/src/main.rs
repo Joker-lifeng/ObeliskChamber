@@ -985,6 +985,8 @@ struct TrinityStatus {
     message: Option<String>,
     /// false until Set up has finished: nothing is installed before that
     ready: bool,
+    /// the mods folder's own name (mods, mods-131072: one per game update), for the page's "in <folder>/..." line
+    mods_dir: String,
     /// the folders when more than one switched-on copy is in mods/ (the game would load each)
     duplicates: Vec<String>,
 }
@@ -996,16 +998,17 @@ async fn trinity_status(app: AppHandle, state: State<'_, Arc<setup::Shared>>) ->
     let cfg = load_config(&app);
     // before Set up has finished, the run folder may not be the one the game will use: nothing is installed yet
     let Some(p) = paths(&cfg).ok().filter(setup::complete) else {
-        return Ok(TrinityStatus { installed: None, bundled, message: None, ready: false, duplicates: Vec::new() });
+        return Ok(TrinityStatus { installed: None, bundled, message: None, ready: false, mods_dir: "mods".into(), duplicates: Vec::new() });
     };
     let mods = p.mods();
+    let mods_dir = mods.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mods".into());
     // mods/ is the newest update's folder only once the layout before has been changed (flipped): until then nothing is installed
     let may = mods_may_change(&app, &state).is_ok() && flipped(p.game_dir.clone()).is_ok();
     tauri::async_runtime::spawn_blocking(move || {
         let message = if may { trinity::ensure_installed(&exe_dir(), &mods)? } else { None };
         let all = trinity::find_all(&mods);
         let duplicates = if all.iter().filter(|i| i.enabled).count() > 1 { all.iter().filter(|i| i.enabled).map(|i| i.folder.clone()).collect() } else { Vec::new() };
-        Ok(TrinityStatus { installed: all.into_iter().next(), bundled, message, ready: true, duplicates })
+        Ok(TrinityStatus { installed: all.into_iter().next(), bundled, message, ready: true, mods_dir, duplicates })
     })
     .await
     .map_err(|e| e.to_string())?
