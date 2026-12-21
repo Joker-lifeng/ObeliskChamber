@@ -4527,7 +4527,7 @@ struct Row {
     char label[40];           // "WxH cN:fmt dfmt"
     char vs[9], fs[9];
     uint32_t count, instances;
-    uint64_t mesh;            // the index buffer's GPU address (0: not indexed): the same mesh keeps it within a run
+    uint64_t mesh;            // the index buffer's GPU address (0: not indexed): draws of one mesh share it; copies of a model do too
     bool stats;               // a statistics query was taken
 };
 VkQueryPool g_ts = VK_NULL_HANDLE, g_ps = VK_NULL_HANDLE;
@@ -4560,6 +4560,8 @@ bool ready() {
     g_csv = config_get_str("prof", "draw_cost_csv", "");
     NXLOG_I("nvn.drawcost", "draw costs on: one frame every %lld s, per-draw timestamps%s%s%s", static_cast<long long>(config_get_int("prof", "draw_cost_sec", 0)),
             g_stats_ok ? " and pipeline statistics" : " (no pipeline statistics on this device)", g_csv.empty() ? "" : ", lines to ", g_csv.c_str());
+    if (config_get_int("log", "repeat_limit", 30) != 0)
+        NXLOG_W("nvn.drawcost", "draw costs: [log] repeat_limit cuts the pass and group lines of a frame; set it to 0 for the whole table (the CSV is not cut)");
     return true;
 }
 
@@ -4618,6 +4620,7 @@ void dump() {
     std::map<std::string, Agg> by_pass, by_group;
     uint64_t total_ns = 0, missing = 0;
     std::FILE* csv = g_csv.empty() ? nullptr : std::fopen(g_csv.c_str(), "ab");
+    if (!csv && !g_csv.empty()) NXLOG_W("nvn.drawcost", "draw costs: can't open %s for appending; this frame's lines are lost", g_csv.c_str());
     if (csv) std::fseek(csv, 0, SEEK_END);   // "ab" reports 0 until the first write
     if (csv && std::ftell(csv) == 0) std::fprintf(csv, "frame,draw,pass,target,vs,fs,count,instances,gpu_us,ia_vertices,vs_invocations,clip_primitives,fs_invocations,mesh\n");
     for (uint32_t i = 0; i < n && i < g_rows.size(); ++i) {
@@ -4636,7 +4639,7 @@ void dump() {
             g->first_pass = std::min(g->first_pass, r.pass);
         }
         if (csv)
-            std::fprintf(csv, "%lld,%u,%u,%s,%s,%s,%u,%u,%.2f,%llu,%llu,%llu,%llu,%llx\n", static_cast<long long>(g_frame), i + 1, r.pass, r.label, r.vs, r.fs, r.count, r.instances,
+            std::fprintf(csv, "%lld,%u,%u,%s,%s,%s,%u,%u,%.2f,%llu,%llu,%llu,%llu,0x%llx\n", static_cast<long long>(g_frame), i + 1, r.pass, r.label, r.vs, r.fs, r.count, r.instances,
                          static_cast<double>(ns) / 1000.0, static_cast<unsigned long long>(ia), static_cast<unsigned long long>(vsi), static_cast<unsigned long long>(pr),
                          static_cast<unsigned long long>(px), static_cast<unsigned long long>(r.mesh));
     }
