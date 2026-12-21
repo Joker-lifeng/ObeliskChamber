@@ -377,7 +377,7 @@ fn walk(root: &Path) -> Vec<PathBuf> {
 }
 
 /// fs::rename with a few retries: antivirus scanners and the search indexer hold new files open for a moment.
-fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut wait = 100;
     loop {
         match fs::rename(from, to) {

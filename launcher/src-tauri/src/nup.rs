@@ -219,6 +219,7 @@ pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &
     // ":dlc" marks unpacks that include the add-ons: a package with add-ons unpacked before they were extracted is unpacked again.
     let has_addons = nup.packages.iter().any(|p| p.kind == KIND_ADDON);
     let stamp = format!("{}:{}{}", uuid_hex(&nup.uuid), nup.file_size, if has_addons { ":dlc" } else { "" });
+    recover_swap(out, &sibling(out, ".old"));
     if fs::read_to_string(out.join(MARKER)).map(|s| s.trim() == stamp).unwrap_or(false) {
         return Ok(out.to_path_buf());
     }
@@ -248,7 +249,6 @@ pub fn extract(nup_path: &Path, out: &Path, progress: &mut dyn FnMut(u64, u64, &
     // (`<out>.partial`) and swapped in at the end, so a failed unpack (disk full, a bad package) leaves the old one usable. Without
     // that room the old one is cleared first, as before.
     let (partial, old) = (sibling(out, ".partial"), sibling(out, ".old"));
-    recover_swap(out, &old);
     let _ = fs::remove_dir_all(&partial);
     let _ = fs::remove_dir_all(&old);
     let staged = out.exists()
@@ -300,12 +300,12 @@ fn sibling(out: &Path, suffix: &str) -> PathBuf {
 /// Puts the finished unpack `partial` in place of `out`: `out` moves to `old` first and back when the second move fails; `old` is
 /// deleted last.
 fn swap_in(partial: &Path, out: &Path, old: &Path) -> Result<(), String> {
-    fs::rename(out, old).map_err(|e| {
+    crate::update::rename_retry(out, old).map_err(|e| {
         let _ = fs::remove_dir_all(partial);
         format!("cannot replace {} (is the game running?): {e}; the earlier unpack was kept", out.display())
     })?;
-    if let Err(e) = fs::rename(partial, out) {
-        let back = fs::rename(old, out);
+    if let Err(e) = crate::update::rename_retry(partial, out) {
+        let back = crate::update::rename_retry(old, out);
         let _ = fs::remove_dir_all(partial);
         return Err(match back {
             Ok(()) => format!("cannot move the new unpack to {}: {e}; the earlier unpack was kept", out.display()),

@@ -417,6 +417,7 @@ void read_mod_state(const std::filesystem::path& dir, bool* romfs_on, bool* exef
         // one pair of matching quotes around the value is dropped ("off" is off), as Set up (fefw_build.py mod_ini_value) and the
         // launcher (mods.rs read_state) read it; shared cases: runtime/tests/data/mod_ini_switches.txt
         if (v.size() >= 2 && v.front() == v.back() && (v.front() == '"' || v.front() == '\'')) v = v.substr(1, v.size() - 2);
+        if (!value) continue;   // a line without '=' ("exefs # later") changes nothing, as the launcher and Set up skip it
         const bool off = v == "off" || v == "0" || v == "false" || v == "no";
         if (k == "romfs") *romfs_on = !off;
         if (k == "exefs") *exefs_on = !off;

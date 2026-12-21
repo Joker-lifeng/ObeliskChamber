@@ -523,7 +523,7 @@ NXTEST(multi_commit_manager_opens) {
 // line per case and the romfs / exefs switches it gives.
 NXTEST(mod_ini_switches_shared_cases) {
     Fixture f;
-    std::ifstream cases(stdfs::path(__FILE__).parent_path() / "data" / "mod_ini_switches.txt");
+    std::ifstream cases(NXRT_TEST_DATA_DIR "/mod_ini_switches.txt");
     REQUIRE(cases.good());
     const stdfs::path mods = f.dir / "mods_switches";
     std::error_code ec;
