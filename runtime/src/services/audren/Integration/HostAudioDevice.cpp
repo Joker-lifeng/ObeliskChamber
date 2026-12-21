@@ -21,10 +21,11 @@ std::mutex gSinkMutex;
 std::shared_ptr<::nxrt::audio::AudioSink> gOpenSink;
 uint32_t gOpenRate = 0;
 uint32_t gOpenChannels = 0;
-// After a failed open: the next try waits a second (no output device yet, or it was unplugged: each try enumerates the endpoints and
-// creates an engine, too much for every 5 ms frame). The frames in between are dropped; GetQueuedNanoseconds then reports no clock,
-// so the renderer paces itself by the host clock. Also guarded by gSinkMutex.
+// After a failed open: the next try of that same sink waits a second (no output device yet, or it was unplugged: each try enumerates
+// the endpoints, too much for every 5 ms frame); another sink (set_sink) is tried at once. The frames in between are dropped;
+// GetQueuedNanoseconds then reports no clock, so the renderer paces itself by the host clock. Also guarded by gSinkMutex.
 std::chrono::steady_clock::time_point gNextOpenTry{};
+const ::nxrt::audio::AudioSink* gFailedSink = nullptr;   // compared only, never dereferenced
 bool gOpenFailLogged = false;
 
 }  // namespace
@@ -78,7 +79,7 @@ void HostAudioDevice::AppendBuffer(Span<const int16_t> data, uint32_t channelCou
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if (gOpenSink == nullptr && now < gNextOpenTry) {
+        if (gOpenSink == nullptr && sink.get() == gFailedSink && now < gNextOpenTry) {
             return;
         }
 
@@ -89,6 +90,7 @@ void HostAudioDevice::AppendBuffer(Span<const int16_t> data, uint32_t channelCou
             }
             gOpenFailLogged = true;
             gOpenSink.reset();
+            gFailedSink = sink.get();
             gNextOpenTry = now + std::chrono::seconds(1);
             return;
         }
@@ -97,6 +99,7 @@ void HostAudioDevice::AppendBuffer(Span<const int16_t> data, uint32_t channelCou
             NXLOG_I("AudioRenderer", "host audio sink %s opened (%u Hz, %u channels)", sink->name(), _sampleRate, _channelCount);
         }
         gOpenFailLogged = false;
+        gFailedSink = nullptr;
 
         gOpenSink = sink;
         gOpenRate = _sampleRate;

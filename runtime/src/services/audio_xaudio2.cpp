@@ -263,7 +263,7 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
     // No active endpoint at all (nothing plugged in): fail before creating an engine, logging it once until a device shows up, since
     // the caller tries again (follow_device once a second, the renderer's device every second; audio_sink.cpp keeps this sink at start).
     const std::vector<OutputDevice> devices = list_output_devices();
-    if (devices.empty()) {
+    if (devices.empty() && default_output_id().empty()) {   // (an enumeration error alone still tries the default device below)
         if (!logged_no_devices_) NXLOG_W("audio", "xaudio2: no active output endpoints; looking again every second");
         logged_no_devices_ = true;
         teardown();
