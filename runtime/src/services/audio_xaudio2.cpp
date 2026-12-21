@@ -125,6 +125,7 @@ public:
     uint32_t write(const int16_t* pcm, uint32_t frames) override;
     uint32_t queued_frames() override;
     bool has_device_clock() const override { return true; }   // SamplesPlayed is the device's own clock
+    bool device_playing() override;                           // a voice is open and the engine reported no lost device
     const char* name() const override { return "xaudio2"; }
     SinkStats stats() override;
 
@@ -182,6 +183,7 @@ private:
     Callback callback_;
     EngineCallback engine_callback_;
     std::atomic<bool> lost_{false};        // the engine reported a critical error since open()
+    bool logged_no_devices_ = false;       // open() found no endpoint and said so (said again only after a device was seen)
     uint32_t want_rate_ = 0, want_channels_ = 0;   // the format the caller opened (0: closed by the caller)
     bool follow_default_ = false;          // opened on the default endpoint: follow it when it moves
     std::wstring opened_default_id_;       // the default endpoint when the device was opened
@@ -258,6 +260,16 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
     want_rate_ = sample_rate;
     want_channels_ = channels;
     lost_.store(false);
+    // No active endpoint at all (nothing plugged in): fail before creating an engine, logging it once until a device shows up, since
+    // the caller tries again (follow_device once a second, the renderer's device every second; audio_sink.cpp keeps this sink at start).
+    const std::vector<OutputDevice> devices = list_output_devices();
+    if (devices.empty()) {
+        if (!logged_no_devices_) NXLOG_W("audio", "xaudio2: no active output endpoints; looking again every second");
+        logged_no_devices_ = true;
+        teardown();
+        return false;
+    }
+    logged_no_devices_ = false;
     HRESULT hr = XAudio2Create(&engine_, 0, XAUDIO2_DEFAULT_PROCESSOR);
     if (FAILED(hr)) {
         NXLOG_W("audio", "xaudio2: XAudio2Create failed (0x%08lx)", static_cast<unsigned long>(hr));
@@ -267,7 +279,6 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
 
     engine_callback_.owner = this;
     engine_->RegisterForCallbacks(&engine_callback_);
-    const std::vector<OutputDevice> devices = list_output_devices();
     log_devices(devices);
     opened_want_ = config_get_str("audio", "device", "default");
     const std::wstring device_id = pick_device(devices, opened_want_);
@@ -563,6 +574,12 @@ void XAudio2Sink::note_queue_frames(bool playing) noexcept {
         while (q < low && !queue_low_frames_.compare_exchange_weak(low, q, std::memory_order_relaxed)) {
         }
     }
+}
+
+bool XAudio2Sink::device_playing() {
+    if (lost_.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> vl(voice_mu_);
+    return source_ != nullptr;
 }
 
 uint32_t XAudio2Sink::queued_frames() {

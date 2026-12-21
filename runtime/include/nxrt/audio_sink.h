@@ -40,6 +40,9 @@ public:
     // paces itself by the queue level (it keeps about 40 ms queued) instead of by the host clock, so a device that runs a little fast
     // or slow never overflows or starves the queue. The null sink has no clock.
     virtual bool has_device_clock() const { return false; }
+    // False while a sink with a device clock has no device playing (the device was lost, or none was found yet): its queue then never
+    // drains, so the renderer paces itself by the host clock until the device is back instead of rendering frames back to back.
+    virtual bool device_playing() { return true; }
     virtual const char* name() const = 0;
     // The counters above. The base class has no write path of its own, so by default it reports zeros.
     virtual SinkStats stats() { return {}; }

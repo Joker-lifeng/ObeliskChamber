@@ -94,9 +94,11 @@ std::shared_ptr<AudioSink> sink() {
             if (!chosen) {
                 NXLOG_W("audio", "XAudio2 is not available: using the null sink (no sound)");
             } else if (!chosen->open(48000, probe_channels) && (probe_channels == 2 || !chosen->open(48000, 2))) {
-                // (a 6-channel probe that fails is tried again at 2, as without gap_fades, before giving up on the device)
-                NXLOG_W("audio", "XAudio2 cannot open an output device: using the null sink (no sound)");
-                chosen.reset();
+                // (a 6-channel probe that fails is tried again at 2, as without gap_fades, before giving up for now)
+                // No device yet (e.g. a headset not connected at start): keep the XAudio2 sink, so a device plugged in later plays.
+                // Until then the renderer's device tries to open it once a second and paces itself by the host clock.
+                NXLOG_W("audio", "XAudio2 cannot open an output device yet: no sound until one is available");
+                chosen->close();
             } else if (!fades || spatial) {
                 chosen->close();
             }  // with gap_fades the probe stays open and the first real open at the same format keeps it (one device open at start);

@@ -12,6 +12,8 @@
 // check, only on another endpoint) is a full open tried, with the fallback still playing until it succeeds. While spatial plays, the
 // endpoint is checked once a second ([audio] device, or the default device when it names none) and the stream reopens when it changes
 // or Windows invalidates it (the player turns the format off, the device goes away; 1 s without a buffer request counts as that).
+// When neither spatial nor the fallback opens (no device at all), both are tried again every 5 s, so the sound comes back with the
+// device. Mono Audio ([audio] mono) plays through the fallback while it is on (check_route says why).
 //
 // Threads: write() is called by the audio renderer; a render thread of ours (MMCSS "Pro Audio", as the renderer's threads) waits on
 // the stream's event and fills each object's buffer from a queue of the written frames (about 200 ms at most; write() drops what
@@ -131,7 +133,7 @@ class SpatialSink : public AudioSink {
             std::lock_guard<std::mutex> lk(mu_);
             stats_.sample_rate = sample_rate;
         }
-        if (try_spatial()) return true;
+        if (!mono() && try_spatial()) return true;   // Mono Audio: XAudio2 only (see check_route)
         return open_fallback();
     }
 
@@ -190,6 +192,10 @@ class SpatialSink : public AudioSink {
     }
 
     bool has_device_clock() const override { return true; }  // both the spatial stream and XAudio2 drain at the device's rate
+    bool device_playing() override {  // the spatial stream (not lost), else the fallback's device
+        if (spatial_.load()) return !lost_.load(std::memory_order_relaxed);
+        return fallback_open_.load() && fallback_->device_playing();
+    }
     const char* name() const override { return "spatial"; }
 
     // Counters of both paths together, so the stats logger's differences stay monotonic across a switch.
@@ -242,10 +248,20 @@ class SpatialSink : public AudioSink {
         return false;
     }
 
-    // Called on each write(), acts at most once a second (5 s on the fallback).
+    // Called on each write(), acts at most once a second (5 s on the fallback, or with nothing open).
     void check_route() {
         if (!want_rate_) return;
         const ULONGLONG now = GetTickCount64();
+        // [audio] mono (Mono Audio in Recomp Options) is applied by the XAudio2 sink only: Windows spatial audio would place the bed
+        // objects apart again (and its headphone rendering differs per ear even for equal objects). So while it is on, play through
+        // the fallback; when it goes off, the fallback check below opens spatial again within 5 s.
+        const bool mono_on = mono();
+        if (mono_on && spatial_.load()) {
+            NXLOG_I("audio", "spatial: Mono Audio is on; playing through %s instead", fallback_ ? fallback_->name() : "nothing");
+            end_spatial();
+            open_fallback();
+            return;
+        }
         if (spatial_.load()) {
             const bool lost = lost_.load(std::memory_order_relaxed);
             if (!lost && now < next_check_ms_) return;
@@ -257,10 +273,17 @@ class SpatialSink : public AudioSink {
             if (!try_spatial()) open_fallback();
             return;
         }
-        if (!fallback_open_.load() || now < next_try_ms_) return;
+        if (now < next_try_ms_) return;
         next_try_ms_ = now + 5000;
         const std::wstring id = wanted_endpoint_id();
-        if (id.empty()) return;
+        if (id.empty()) return;  // no output device at all: look again in 5 s
+        if (!fallback_open_.load()) {
+            // Neither path plays (spatial and the fallback both failed, e.g. the headset was unplugged): try both again, so the sound
+            // comes back when a device returns.
+            if (mono_on || !try_spatial()) open_fallback();
+            return;
+        }
+        if (mono_on) return;
         // Past the availability check the last try failed for a reason a format switch doesn't change: retry only on another endpoint.
         if (id == failed_id_ && last_failed_past_availability_) return;
         HRESULT hr = S_OK;
