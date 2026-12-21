@@ -78,6 +78,7 @@ namespace SpirvHarness
             Op("round_f2h", b => { b.A("F2F", "F16.F32.RZ", R(0), R(5)); b.A("F2FP", "PACK_AB.RM", R(1), R(5), R(6)); b.A("F2FP", "MERGE_C.RP", R(2), R(6), R(7));
                 b.A("FMUL", "M8.RZ", R(3), R(5), R(6)); });
             Op("round_i2f", b => { b.A("I2FP", "F32.U32.RZ", R(0), R(9)); b.A("I2FP", "F32.S32.RM", R(1), R(10)); b.A("I2F", "RP", R(2), R(9)); b.A("I2F", "U32.RZ", R(3), R(10)); });
+            Op("round_i2f_up", b => { b.A("I2FP", "F32.U32.RP", R(0), R(9)); b.A("FMUL", "RZ", R(1), R(5), F(0.15915494f)); b.A("FFMA", "RZ", R(2), R(5), F(1e-30f), R(6)); });
             Op("fmul", b => { int r = 0; foreach (string m in new[] { "", "M2", "M4", "M8", "D2", "D4", "D8", "SAT" }) b.A("FMUL", m, R(11 + r++), R(5), R(6));
                 b.A("FADD", "", R(0), R(11), R(12)); b.A("FADD", "", R(1), R(13), R(14)); b.A("FADD", "", R(2), R(15), R(16)); b.A("FADD", "", R(3), R(17), R(18)); });
             Op("ffma", b => { b.A("FFMA", "", R(0), R(5), R(6), R(7)); b.A("FFMA", "SAT", R(1), NegR(5), F(3f), AbsR(7)); b.A("FFMA", "FTZ", R(2), R(5), C(3, 0x4), R(8)); });

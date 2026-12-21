@@ -1008,6 +1008,15 @@ namespace Ryujinx.Graphics.Shader.Instructions
         static (IrOperand scaled, IrOperand error) ProductError(EmitterContext ctx, IrOperand a, IrOperand b, IrOperand p)
         {
             IrOperand small = ctx.FPCompareLess(ctx.FPAbsolute(p), ConstF(TwoM60));
+            if (a.Type == OperandType.Constant) (a, b) = (b, a);
+            if (b.Type == OperandType.Constant && MathF.Abs(b.AsFloat()) is >= 8.67361738e-19f and < float.PositiveInfinity)   // 2^-60
+            {
+                // a constant factor of at least 2^-60 (1 / (2 pi) before MUFU.SIN/COS): when p is small the other factor is at most
+                // about 1, so it can always take the scale, and the comparison of the factors goes
+                IrOperand scale = ctx.ConditionalSelect(small, ConstF(TwoP64), ConstF(1f));
+                IrOperand e = ctx.FPFusedMultiplyAdd(ctx.FPMultiply(a, scale), b, ctx.FPNegate(ctx.FPMultiply(p, scale)));
+                return (e, ctx.ConditionalSelect(small, ctx.FPMultiply(e, ConstF(TwoM64)), e));
+            }
             IrOperand aSmaller = ctx.FPCompareLess(ctx.FPAbsolute(a), ctx.FPAbsolute(b));
             IrOperand scaleA = ctx.BitwiseAnd(small, aSmaller), scaleB = ctx.BitwiseAnd(small, ctx.Add(Instruction.LogicalNot, Local(), aSmaller));
             IrOperand sa = ctx.ConditionalSelect(scaleA, ctx.FPMultiply(a, ConstF(TwoP64)), a);
@@ -1087,8 +1096,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         // I2F/I2FP of a 32-bit integer v to f (nearest): f converted back says on which side v lies. f can be 2^32 (u32) or 2^31
         // (s32), outside the integer range: then f is above v.
+        // Unsigned toward zero (.RZ, and .RM as nothing is below 0) is the nearest float of v & ~(v >> 24): that clears the highest
+        // bit the float has no room for, so the rest is under half a unit and the nearest float is the one below (all 2^32 checked).
         static IrOperand RoundIntToFloat(EmitterContext ctx, SassInst i, IrOperand v, IrOperand f, bool unsignedSrc)
         {
+            if (unsignedSrc && !Has(i, "RP")) return ctx.IConvertU32ToFP32(ctx.BitwiseAnd(v, ctx.BitwiseNot(ctx.ShiftRightU32(v, Const(24)))));
             IrOperand over = ctx.FPCompareLess(ConstF(unsignedSrc ? 4294967040f : 2147483520f), f);   // f >= 2^32 / 2^31
             IrOperand back = unsignedSrc ? ctx.FP32ConvertToU32(f) : ctx.FP32ConvertToS32(f);
             IrOperand above = ctx.BitwiseOr(over, unsignedSrc ? ctx.ICompareGreaterUnsigned(back, v) : ctx.ICompareGreater(back, v));
