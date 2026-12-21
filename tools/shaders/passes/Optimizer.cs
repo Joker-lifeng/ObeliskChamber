@@ -256,7 +256,7 @@ namespace Nx.Shaders.Passes
         {
             foreach (INode node in block.Operations)
             {
-                if (node is not Operation { Inst: IrOp.FP32 | IrOp.Multiply } operation)
+                if (node is not Operation { Inst: IrOp.FP32 | IrOp.Multiply, KeepProduct: false } operation)
                 {
                     continue;
                 }

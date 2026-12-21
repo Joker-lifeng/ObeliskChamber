@@ -181,15 +181,18 @@ def edit_probes(src):
     def starts_here(i):
         """Line i is the copy before the box test, and what follows, up to the last accumulator, is one block with two cube reads."""
         body = src[i + 1:b + 1]
-        return (re.fullmatch(r'float _\d+ = _\d+;', src[i].strip()) and body[0].strip().startswith('if (') and indent(src[i]) == indent(body[0]) == indent(src[b])
+        return (any(l.strip().startswith(f'float {weight} = ') for l in src[:i]) and re.fullmatch(r'float _\d+ = _\d+;', src[i].strip()) and body[0].strip().startswith('if (') and indent(src[i]) == indent(body[0]) == indent(src[b])
                 and sum(l.count('{') - l.count('}') for l in body) == 0
                 and sum('textureLod(' in l and 'samplerCube' in l for l in body) == 2)
     starts = [i for i in range(max(0, b - 140), acc[0][0]) if starts_here(i)]
     _need(len(starts) == 1, f"the probe loop's start was not found ({len(starts)} candidates)")
     a = starts[0] + 1
     body = src[a:b + 1]
-    _need(any(l.strip().startswith(f'float {weight} = ') for l in src[:a]), "the probe weight is not set before the reads")
     _need(not any(re.search(r'\._m\d+\[.*\] = ', l) for l in body), "the probe loop writes to a buffer")
+    # skipped lines set nothing the shader reads later, apart from the accumulators
+    set_here = {m.group(1) for l in body if (m := re.match(r'(?:\w+ )*(_\d+)(?:\.\w+)? = ', l.strip()))} - set(news)
+    later = set(re.findall(r'\b_\d+\b', '\n'.join(src[b + 1:]))) & set_here
+    _need(not later, f"values set in the probe loop are read after it: {', '.join(sorted(later))}")
     ind = src[a][:len(src[a]) - len(src[a].lstrip())]
     decls, real = _hoist(body, ind)
     skip = [f"{ind}    {new} = {old};" for new, old in zip(news, olds)]
@@ -560,6 +563,11 @@ def self_test():
     text = '\n'.join(out)
     assert 'if (_2220 > 0.0)' in text and '_2312 = _2150;' in text and text.count('textureLod(') == 2
     assert text.index('vec3 _2286;') < text.index('if (_2220 > 0.0)')
+    try:
+        edit_probes(["void main()", "{"] + body + ["    float _9000 = _2232;", "}"])
+        raise AssertionError("a value the skipped lines set is read later, and the edit was made")
+    except Skip:
+        pass
     # the same shader with every id moved gives the same edit with the ids moved
     move = lambda ls: [re.sub(r'\b_(\d{4})\b', lambda m: f"_{int(m.group(1)) + 320}", l) for l in ls]
     assert edit_probes(move(["void main()", "{"] + body + ["}"]))[0] == move(out)

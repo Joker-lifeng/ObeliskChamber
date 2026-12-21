@@ -24,6 +24,9 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         /// </summary>
         public Operation RoundedResult { get; set; }
 
+        /// <summary>A multiply whose nearest-rounded value a rounding-error calculation needs: no pass may put another value there.</summary>
+        public bool KeepProduct { get; set; }
+
         private Operand[] _dests;
 
         public Operand Dest

@@ -1025,6 +1025,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         static IrOperand FmaError(EmitterContext ctx, IrOperand a, IrOperand b, IrOperand c, IrOperand r)
         {
             IrOperand p = ctx.FPMultiply(a, b);
+            ((Operation)p.AsgOp).KeepProduct = true;
             var (peScaled, pe) = ProductError(ctx, a, b, p);
             IrOperand sum = ctx.FPAdd(p, c);
             IrOperand e1 = TwoSumError(ctx, p, c, sum);
@@ -1077,8 +1078,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IrOperand h = ctx.BitwiseAnd(ctx.PackHalf2x16(x, ConstF(0)), Const(0xffff));
             IrOperand back = ctx.UnpackHalf2x16Low(h);
             IrOperand err = ctx.FPSubtract(x, back);
-            // the sign is x's: a value too small for a half gives a zero half, which .RP (above 0) and .RM (below 0) step to the smallest
-            return StepBits(ctx, i, h, ctx.FPCompareLess(ConstF(0), x), ctx.FPCompareLess(x, ConstF(0)),
+            // the sign is x's: a value too small for a half gives a zero half, which .RP (above 0) and .RM (below 0) step to the
+            // smallest. With .FTZ a denormal x counts as 0.
+            float zero = Has(i, "FTZ") ? BitConverter.Int32BitsToSingle(0x007fffff) : 0f;
+            return StepBits(ctx, i, h, ctx.FPCompareLess(ConstF(zero), x), ctx.FPCompareLess(x, ConstF(-zero)),
                             ctx.FPCompareLess(ConstF(0), err), ctx.FPCompareLess(err, ConstF(0)));
         }
 
