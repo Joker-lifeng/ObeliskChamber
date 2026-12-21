@@ -586,7 +586,7 @@ fn textures_ok(p: &Paths) -> bool {
     p.repo.join("tools").join("textures").join("third_party").join("astc-encoder").join("Source").join("astcenc.h").is_file()
 }
 
-const SHADER_TRANSLATOR_VERSION: u32 = 6; // 6: exactness fixes from the Dec 21 review (F2I.U64 NaN gives 0, IsNan of a constant folds, the f16 pack/unpack fold keeps the half rounding); 5: our own translator replaces the vendored Ryujinx one (output byte-identical to 4; translated again so every cache is ours); 4: integer abs without SAbs, which hangs NVIDIA GPUs (#121); 3: real derivatives for the NVN2 shuffle pattern (#29 eyes); 2: portable 32-lane warps (game-build/release/fefw_build.py has the same number)
+const SHADER_TRANSLATOR_VERSION: u32 = 6; // 6: exactness fixes from the Dec 21 review (.RZ/.RM/.RP rounding on float math and conversions, F2I.U64 NaN gives 0, IsNan of a constant folds, the f16 pack/unpack fold keeps the half rounding); 5: our own translator replaces the vendored Ryujinx one (output byte-identical to 4; translated again so every cache is ours); 4: integer abs without SAbs, which hangs NVIDIA GPUs (#121); 3: real derivatives for the NVN2 shuffle pattern (#29 eyes); 2: portable 32-lane warps (game-build/release/fefw_build.py has the same number)
 
 /// U1 (opt-in, for Intel testers): `[setup] intel_shaders = true` in ObeliskChamber.ini translates the shaders as Ryujinx does for
 /// Intel GPUs: 64-bit float math lowered to 32-bit and no barriers in divergent branches (upstream #45, for issue #81). Changing it
@@ -760,7 +760,11 @@ fn lighting_step(r: &Runner, p: &Paths, cwd: &Path) -> Result<bool, String> {
         match r.run("shaders", "Editing the lighting shader", c, cwd) {
             Ok(true) => {}
             Ok(false) => return Ok(false),
-            Err(e) => r.log(vec![format!("Lighting shader edit: the tool did not finish ({}). The game uses the translated shader.", e.lines().next().unwrap_or(""))]),
+            Err(e) => {
+                // Python missing or the tool stopped before it removed its earlier edit: remove it here (edit.json lists it)
+                remove_tool_edits(p);
+                r.log(vec![format!("Lighting shader edit: the tool did not finish ({}). The game uses the translated shader.", e.lines().next().unwrap_or(""))])
+            }
         }
     }
     let _ = fs::create_dir_all(p.edited());
@@ -1488,12 +1492,12 @@ mod tests {
             lighting_edit: true,
         };
         fs::create_dir_all(p.edited()).unwrap();
-        fs::write(p.edited().join("6385c299b541c5be.spv"), b"old").unwrap();
-        fs::write(p.edited().join("ee541a5d00000000.spv"), b"own").unwrap();
-        fs::write(p.edited().join("edit.json"), r#"{"tool_version": 4, "shaders": {"6385c299b541c5be": {}, "../x": {}}, "left_alone": {}}"#).unwrap();
+        fs::write(p.edited().join("0123456789abcdef.spv"), b"old").unwrap();
+        fs::write(p.edited().join("fedcba9876543210.spv"), b"own").unwrap();
+        fs::write(p.edited().join("edit.json"), r#"{"tool_version": 4, "shaders": {"0123456789abcdef": {}, "../x": {}}, "left_alone": {}}"#).unwrap();
         assert_eq!(remove_tool_edits(&p), 1);
-        assert!(!p.edited().join("6385c299b541c5be.spv").exists());
-        assert!(p.edited().join("ee541a5d00000000.spv").exists());
+        assert!(!p.edited().join("0123456789abcdef.spv").exists());
+        assert!(p.edited().join("fedcba9876543210.spv").exists());
         assert!(!p.edited().join("edit.json").exists());
         assert_eq!(remove_tool_edits(&p), 0); // no report: nothing to remove
         let _ = fs::remove_dir_all(&root);

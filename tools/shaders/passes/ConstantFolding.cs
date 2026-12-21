@@ -3,6 +3,7 @@
 //
 // Derived from Ryujinx's Translation/Optimizations/ConstantFolding (MIT, Copyright (c) Ryujinx Team and Contributors) with the
 // same results, including where .NET throws (Math.Clamp with min > max, int.MinValue / -1): the translation then fails as before.
+// One difference: the typed FP32 IsNan folds (Ryujinx's case matched the untyped op, which the emitter never makes).
 
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.Translation;

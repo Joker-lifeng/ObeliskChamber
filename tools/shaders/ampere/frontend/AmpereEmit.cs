@@ -344,7 +344,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]);
                         IrOperand r = ctx.FPAdd(a, b);
-                        if (Directed(i)) r = RoundDirected(ctx, i, r, AddError(ctx, a, b, r));
+                        if (Directed(i)) r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, AddError(ctx, a, b, r)), a, b);
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
                     }
@@ -356,7 +356,18 @@ namespace Ryujinx.Graphics.Shader.Instructions
                         // the product's rounding error, exact (a fused multiply-add rounds once); scaling by a power of 2 after it is exact
                         if (Directed(i)) r = RoundDirected(ctx, i, r, ProductError(ctx, a, b, r).scaled);
                         float scale = Has(i, "M2") ? 2 : Has(i, "M4") ? 4 : Has(i, "M8") ? 8 : Has(i, "D2") ? 0.5f : Has(i, "D4") ? 0.25f : Has(i, "D8") ? 0.125f : 1;
-                        if (scale != 1) r = ctx.FPMultiply(r, ConstF(scale));
+                        if (scale != 1)
+                        {
+                            IrOperand unscaled = r;
+                            r = ctx.FPMultiply(r, ConstF(scale));
+                            // a finite product that the scale takes past the largest float: the mode may want that float, not inf
+                            if (Directed(i))
+                            {
+                                IrOperand over = ctx.BitwiseAnd(ctx.FPCompareLess(ctx.FPAbsolute(unscaled), ConstF(float.PositiveInfinity)),
+                                                                ctx.FPCompareEqual(ctx.FPAbsolute(r), ConstF(float.PositiveInfinity)));
+                                r = ctx.ConditionalSelect(over, RoundDirected(ctx, i, r, ctx.FPNegate(r)), r);
+                            }
+                        }
                         if (zeroFactor != null) r = ctx.ConditionalSelect(zeroFactor, ConstF(0f), r);
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
@@ -365,7 +376,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         IrOperand a = FSrc(ctx, o[1]), b = FSrc(ctx, o[2]), c = FSrc(ctx, o[3]);
                         IrOperand r = ctx.FPFusedMultiplyAdd(a, b, c);
-                        if (Directed(i)) r = RoundDirected(ctx, i, r, FmaError(ctx, a, b, c, r));
+                        if (Directed(i)) r = ZeroSignRm(ctx, i, RoundDirected(ctx, i, r, FmaError(ctx, a, b, c, r)), ctx.FPMultiply(a, b), c);
                         if (Fmz(ctx, i)) r = ctx.ConditionalSelect(FmzZero(ctx, a, b), ctx.FPAdd(c, ConstF(0f)), r); // +0 product + c: -0 + +0 = +0
                         Dst(ctx, o[0], FinishF(ctx, i, r));
                         return;
@@ -1019,15 +1030,39 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return StepDirected(ctx, i, r, errPos, errNeg);
         }
 
-        static IrOperand StepDirected(EmitterContext ctx, SassInst i, IrOperand r, IrOperand errPos, IrOperand errNeg)
+        static IrOperand StepDirected(EmitterContext ctx, SassInst i, IrOperand r, IrOperand errPos, IrOperand errNeg) =>
+            StepBits(ctx, i, r, ctx.FPCompareLess(ConstF(0), r), ctx.FPCompareLess(r, ConstF(0)), errPos, errNeg);
+
+        // r's bits (a float, or a half in the low 16 bits) stepped one unit toward or away from zero; pos/neg: the sign of r's value
+        static IrOperand StepBits(EmitterContext ctx, SassInst i, IrOperand r, IrOperand pos, IrOperand neg, IrOperand errPos, IrOperand errNeg)
         {
-            IrOperand pos = ctx.FPCompareLess(ConstF(0), r), neg = ctx.FPCompareLess(r, ConstF(0));
             IrOperand toward, away;
             if (Has(i, "RZ")) { toward = ctx.BitwiseOr(ctx.BitwiseAnd(pos, errNeg), ctx.BitwiseAnd(neg, errPos)); away = null; }
             else if (Has(i, "RM")) { toward = ctx.BitwiseAnd(pos, errNeg); away = ctx.BitwiseAnd(neg, errNeg); }
             else { toward = ctx.BitwiseAnd(neg, errPos); away = ctx.BitwiseAnd(pos, errPos); }
             IrOperand res = away == null ? r : ctx.ConditionalSelect(away, ctx.IAdd(r, Const(1)), r);
             return ctx.ConditionalSelect(toward, ctx.ISubtract(r, Const(1)), res);
+        }
+
+        // IEEE 754 6.3: an exact zero sum of addends of opposite sign (or of -0 and +0) is -0 under round toward -inf, +0 otherwise; the
+        // nearest sum r is +0 there. x and y are the addends (FFMA: the product a * b and c); r = 0 with both +0 stays +0.
+        static IrOperand ZeroSignRm(EmitterContext ctx, SassInst i, IrOperand r, IrOperand x, IrOperand y)
+        {
+            if (!Has(i, "RM")) return r;
+            IrOperand zero = ctx.FPCompareEqual(r, ConstF(0));
+            IrOperand bothPlus = ctx.BitwiseAnd(ctx.ICompareEqual(x, Const(0)), ctx.ICompareEqual(y, Const(0)));   // bits: +0
+            return ctx.ConditionalSelect(ctx.BitwiseAnd(zero, ctx.Add(Instruction.LogicalNot, Local(), bothPlus)), Const(unchecked((int)0x80000000)), r);
+        }
+
+        // F2F.F16.F32 / F2FP with .RZ/.RM/.RP: the nearest half h (PackHalf2x16), converted back; x - back is exact (neighbours, or
+        // inf on overflow, which steps to the largest half as the mode wants). The half's bits, in the low 16 bits.
+        static IrOperand HalfDirected(EmitterContext ctx, SassInst i, IrOperand x)
+        {
+            IrOperand h = ctx.BitwiseAnd(ctx.PackHalf2x16(x, ConstF(0)), Const(0xffff));
+            IrOperand back = ctx.UnpackHalf2x16Low(h);
+            IrOperand err = ctx.FPSubtract(x, back);
+            return StepBits(ctx, i, h, ctx.FPCompareLess(ConstF(0), back), ctx.FPCompareLess(back, ConstF(0)),
+                            ctx.FPCompareLess(ConstF(0), err), ctx.FPCompareLess(err, ConstF(0)));
         }
 
         // I2F/I2FP of a 32-bit integer v to f (nearest): f converted back says on which side v lies. f can be 2^32 (u32) or 2^31
@@ -1049,7 +1084,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (f16 < f32)
             {
                 // F2F.F16.F32: f32 -> f16 in the low half
-                Dst(ctx, o[0], ctx.PackHalf2x16(FSrc(ctx, o[1]), ConstF(0)));
+                IrOperand x = FSrc(ctx, o[1]);
+                Dst(ctx, o[0], Directed(i) ? HalfDirected(ctx, i, x) : ctx.PackHalf2x16(x, ConstF(0)));
             }
             else
             {
@@ -1063,13 +1099,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (Has(i, "PACK_AB"))
             {
                 // {a -> high half, b -> low half}
-                Dst(ctx, o[0], ctx.PackHalf2x16(FSrc(ctx, o[2]), FSrc(ctx, o[1])));
+                if (Directed(i))
+                    Dst(ctx, o[0], ctx.BitwiseOr(HalfDirected(ctx, i, FSrc(ctx, o[2])), ctx.ShiftLeft(HalfDirected(ctx, i, FSrc(ctx, o[1])), Const(16))));
+                else
+                    Dst(ctx, o[0], ctx.PackHalf2x16(FSrc(ctx, o[2]), FSrc(ctx, o[1])));
                 return;
             }
             if (Has(i, "MERGE_C"))
             {
                 // inferred from the compiler's use: Rd = {low half of c -> high half, f16(a) -> low half}
-                IrOperand lo = ctx.BitwiseAnd(ctx.PackHalf2x16(FSrc(ctx, o[1]), ConstF(0)), Const(0xffff));
+                IrOperand lo = Directed(i) ? HalfDirected(ctx, i, FSrc(ctx, o[1])) : ctx.BitwiseAnd(ctx.PackHalf2x16(FSrc(ctx, o[1]), ConstF(0)), Const(0xffff));
                 Dst(ctx, o[0], ctx.BitwiseOr(lo, ctx.ShiftLeft(Src(ctx, o[2]), Const(16))));
                 return;
             }
