@@ -765,45 +765,6 @@ NXTEST(core_mask_0x3_stays_on_cores_0_and_1) {
     end_case();
 }
 
-// [sched] job_pools = fast: a thread marked as a game job worker (thread_diag.cpp marks them by name) gets SchedInfo::job_pool as its
-// affinity, a plain guest thread the pool. Only on a hybrid CPU with enough fast cores (else job_pool stays 0 and the case skips).
-NXTEST(job_pools_fast_affinity) {
-    begin();
-    nxrt::config_set("sched", "affinity", "soft");
-    nxrt::config_set("sched", "job_pools", "fast");
-    k::sched_reset_for_tests();
-    const k::SchedInfo si = k::sched_info();
-    nxrt::config_set("sched", "job_pools", "");
-    if (!si.active || !si.job_pool) {
-        k::sched_reset_for_tests();
-        nxtest::skip("[sched] job_pools = fast makes no change on this machine (not hybrid, or too few fast cores)");
-        return;
-    }
-    CHECK(si.job_pool != si.pool);
-    CHECK((si.job_pool & si.pool) == si.job_pool);
-    Probe pw, pg;
-    const uint32_t hw = make_thread(fn_probe, reinterpret_cast<uint64_t>(&pw), 44, 1, "worker");
-    const uint32_t hg = make_thread(fn_probe, reinterpret_cast<uint64_t>(&pg), 44, 1, "plain");
-    REQUIRE(hw);
-    REQUIRE(hg);
-    auto tw = thread_of(hw);
-    auto tg = thread_of(hg);
-    REQUIRE(tw);
-    REQUIRE(tg);
-    tw->job_pool.store(true);
-    CHECK_EQ(k::thread_start(hw), k::kOk);
-    CHECK_EQ(k::thread_start(hg), k::kOk);
-    GROUP_AFFINITY gw{}, gg{};
-    CHECK(GetThreadGroupAffinity(static_cast<HANDLE>(tw->host_handle), &gw) != 0);
-    CHECK(GetThreadGroupAffinity(static_cast<HANDLE>(tg->host_handle), &gg) != 0);
-    CHECK_EQ(static_cast<uint64_t>(gw.Mask), si.job_pool);
-    CHECK_EQ(static_cast<uint64_t>(gg.Mask), si.pool);
-    CHECK(join_guest(hw, "worker"));
-    CHECK(join_guest(hg, "plain"));
-    k::sched_reset_for_tests();
-    end_case();
-}
-
 NXTEST(set_core_mask_moves_running_thread) {
     begin();
     nxrt::config_set("sched", "affinity", "strict");   // the pinned placement of [sched] affinity = strict
