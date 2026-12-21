@@ -156,7 +156,7 @@ void shake_install() {
 void shake_hooks(uint64_t base) {
     if (g_ids[0]) return;
     if (!build_matches(base)) {
-        NXLOG_W(kTag, "camera shake: script and cutscene shake are not mapped for this build of the game (%s): only battle shake follows the setting",
+        NXLOG_W(kTag, "camera shake: script and cutscene shake are not mapped for this build of the game (%s), or its code differs: only battle shake follows the setting",
                 g_build.version ? g_build.version : "unknown");
         return;
     }

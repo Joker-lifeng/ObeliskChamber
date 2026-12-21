@@ -1,5 +1,5 @@
 # hook sites of main (build BDE67CF40E0FE77113188F3AA9D01DD545C6B536, update 1.2.0): the sites of the 131072 list
-# (builds/DB93B0125F4850601D61C3EDDE012F8EB2ECFE77/main.sites) at this build's addresses, in the same order. The comments are that
+# (builds/DB93B0125F4850601D61C3EDDE012F8EB2ECFE77/main.sites) at this build's addresses, in the same order (except the camera shake sites, not mapped for 1.2.0 yet). The comments are that
 # list's: the addresses named in them are 131072's.
 # frame rate (runtime games/fefw/fefw_play.cpp, [fefw] fps60): the gameplay start's target frame rate store `str w9, [x8, #0x1dc]`
 # into the graphics object (w9 = 30, from `mov w9, #0x1e` at 0x71007bf1ac)

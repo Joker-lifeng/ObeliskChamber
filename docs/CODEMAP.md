@@ -307,8 +307,6 @@ Start here before searching the tree. The lifted game code is not in the repo an
 ## runtime/src/gfx/extras
 
 - `extras_state.cpp` (380) Settings and runtime state of the display extras (include/nxrt/extras.h).
-- `extras_state.cpp` (380) Settings and runtime state of the display extras (include/nxrt/extras.h).
-- `extras_state.cpp` (380) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
 - `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
 - `framegen.cpp` (745) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
