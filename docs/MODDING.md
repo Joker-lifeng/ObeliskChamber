@@ -297,7 +297,7 @@ Each mod gets its own copy of the `NxModApi` table, so `log` can name it.
 
 ### 5.3 Versions
 The table only grows. Check `api->version` against the version you need, and `api->size` before reading a later member. The
-current version is **6**.
+current version is **7**.
 
 For a mod that also runs on fefw-recomp and EmblemWeave, use versions 1 to 3 plus panels, and ask for anything newer by name
 with `get_interface` ([5.5](#55-named-interfaces)).
@@ -322,6 +322,7 @@ with `get_interface` ([5.5](#55-named-interfaces)).
 | 4 | `open_list(c, item, list)` | Opens a list screen in the game's own style from a game menu item's confirm handler: up to 3 tabs, a label, value and help line per row, callbacks for left/right/confirm/back. Your confirm callback answers 3 to close the list or 13 to keep it open and redraw; the menu item's own handler then answers the game 9 ("opened a screen") |
 | 5 | `add_panel(title, fn, user)`, `panel_visible()` | A settings panel in the Mods window (F8) and the in-game menu's Mods tab, drawn with `NxModUi` widgets: text, checkbox, sliders, button, separator, tree, tooltip |
 | 6 | `get_interface(api, name, version)` | Named interface tables ([5.5](#55-named-interfaces)) |
+| 7 | `notice(api, level, text)` | A short message on screen that goes away by itself (top right). Levels as `log`, plus 4 for success; 0 (error) shows 8 s and goes first, the others 3 to 6 s. Any thread. Up to 512 bytes and 4 lines; at most 8 waiting per mod. The same as EmblemWeave's and Trinity's version 7 |
 
 `open_list` and `add_panel` share one slot in the table. The runtime tells them apart by the first argument, so panels written for
 EmblemWeave work here too.
@@ -344,6 +345,14 @@ Obelisk Chamber answers:
 |---|---|---|
 | `nxp.nxmod` | 1 | The `NxModApi` table itself |
 | `obeliskchamber.list` | 1 | `open_list` (the list screen), as `NxModListApi`. NULL on the other ports |
+| `nxp.host` | 1 | Which runtime this is (`obelisk-chamber`), its versions, what it offers, and the language the game runs in (`en-US`, `ja-JP`, ...) |
+| `nxp.notice` | 1 | The same on-screen messages as `notice`, for plugins built on Trinity |
+| `nxp.input` | 1 | Take the player's input for your own screen (`hold` / `release`; the game gets none meanwhile), and read the pad and keyboard |
+| `nxp.capture` | 1 | Save the next frame shown as a PNG; returns an id you can ask the status of. Not offered without a window |
+| `nxp.render` | 1 | Set contrast, saturation, black level and gamma for the whole picture while your mod wants them; clearing gives the player's own settings back |
+| `nxp.graphics` | 1 | Read the output size, SDR or HDR, the upscaler, whether frame generation is on, and recent frame times |
+
+The `nxp.*` tables' layouts are Trinity's (`include/nxp/nxp.h`); details in `runtime/docs/MOD_INTERFACES.md`.
 
 `nxp.ui`, `nxp.settings`, `nxp.files` and `nxp.frame` are names shared between the PC ports of this game. Obelisk Chamber does
 not answer them itself; Trinity, a plugin layer that runs on all of these ports, provides them on top of `nxp.nxmod`.
@@ -466,9 +475,9 @@ directly rather than through `NxModApi`.
 
 ## 9. What mods can't do yet
 
-- **Graphics:** there is no render or post-processing interface. A mod can't read the depth buffer, add a pass or capture the
-  frame.
-- **Audio and input:** no interface. A mod polls the keyboard itself or hooks the game's own input code.
+- **Graphics:** a mod can set the picture controls (`nxp.render`) and save a frame (`nxp.capture`), but can't read the depth
+  buffer or add its own pass.
+- **Audio:** no interface. Input: `nxp.input` lends the player's input and reads pad and keyboard, but has no mouse movement.
 - **Other modules:** hook sites work only in main. Code patches work in `sdk`, `subsdk0`..`subsdk2` and `rtld` too
   ([4](#4-code-patches-ips-and-pchtxt)), but new code files (`subsdk3`..`subsdk9`, as exlaunch plugins use) are not loaded.
 - **Cheats:** emulator cheat files (`cheats/` folders) are not read.

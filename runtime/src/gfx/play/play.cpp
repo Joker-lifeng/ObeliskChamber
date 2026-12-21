@@ -51,6 +51,7 @@
 #include "nxrt/haptic.h"
 #include "nxrt/input_source.h"
 #include "nxrt/log.h"
+#include "nxrt/mod_nxp.h"
 #include "nxrt/nvn_backend.h"
 #include "nxrt/overlay.h"
 #include "nxrt/platform.h"
@@ -578,6 +579,11 @@ bool jc2_owns_clicks() {
 void handle_event(const input::Event& e, uint64_t now) {
     G& st = g();
     using input::EventType;
+    // nxp.input readers (key_down): the keyboard as the player pressed it, whoever the input goes to
+    if (e.type == EventType::KeyDown && e.u.key.scancode >= 0)
+        nxrt::services::modapi::input_snapshot_key(static_cast<uint32_t>(e.u.key.scancode), true);
+    else if (e.type == EventType::KeyUp && e.u.key.scancode >= 0)
+        nxrt::services::modapi::input_snapshot_key(static_cast<uint32_t>(e.u.key.scancode), false);
     st.events++;
     // rebinding capture comes first: the page asked for the next input
     if (st.capture_state.load() == 1) {
@@ -679,6 +685,7 @@ void handle_event(const input::Event& e, uint64_t now) {
         case EventType::WindowFocusLost:
             NXLOG_I(kTag, "window lost the input focus (display %d)", platform::window_display());
             audio::set_muted(st.window && st.settings.audio.mute_unfocused);
+            nxrt::services::modapi::input_snapshot_clear();
             st.engine->release_all(now);
             st.mouse1 = false;
             st.jc2_buttons = 0;
@@ -709,6 +716,10 @@ void handle_event(const input::Event& e, uint64_t now) {
 void poll_pads(uint64_t now) {
     G& st = g();
     PadFrame pf;
+    // nxp.input readers (pad): the first open pad's axes and every pad's buttons, raw (before the player's mapping)
+    bool snapshot_connected = false;
+    uint32_t snapshot_buttons = 0;
+    int16_t snapshot_axes[6] = {};
     input::GamepadInfo infos[8];
     const size_t n = input::gamepad_list(infos, 8);
     bool have_six = false;
@@ -731,6 +742,11 @@ void poll_pads(uint64_t now) {
     for (size_t i = 0; i < n; ++i) {
         platform::GamepadRaw raw;
         if (!platform::gamepad_poll(infos[i].id, &raw)) continue;
+        if (!snapshot_connected) {
+            std::memcpy(snapshot_axes, raw.axes, sizeof(snapshot_axes));
+            snapshot_connected = true;
+        }
+        snapshot_buttons |= raw.buttons;
         hid::NpadInput tmp;
         map_pad(raw, st.settings.pad, &tmp);
         {   // a pressed button or a stick well off centre makes this the pad the prompts follow
@@ -759,6 +775,7 @@ void poll_pads(uint64_t now) {
         // The haptic backends drive the pad themselves; only the plain two-motor path goes through SDL here.
         if ((rumble_changed || rumble_refresh) && haptic::legacy_rumble()) platform::gamepad_rumble(infos[i].id, lo, hi, 250);
     }
+    nxrt::services::modapi::input_snapshot_pad(snapshot_buttons, snapshot_axes, snapshot_connected);
     if (rumble_changed || rumble_refresh) {
         st.rumble_lo = lo;
         st.rumble_hi = hi;
@@ -1434,6 +1451,10 @@ void place_window(G& st) {
 void attach_graphics_now(G& st, bool overlay) {
     if (st.renderer) tt::set_screenshot_provider(&screenshot_provider, nullptr);
     if (st.renderer) {
+        gfx::nxp_capture_bind_renderer(st.renderer);   // nxp.capture: the presented frame as a PNG, with a request id and a status
+        gfx::nxp_render_bind_renderer(st.renderer);    // nxp.graphics: output size and kind
+    }
+    if (st.renderer) {
         st.limiter.set_pre_frame_hook(&pre_frame, nullptr);
         if (!st.renderer->headless()) st.renderer->set_present_mode(present_mode_for(st.settings.display));
         // [applet] swkbd_prompt = force makes the overlay for the on-screen keyboard even where the host asked for none (headless test runs)
@@ -1563,6 +1584,9 @@ void stop() {
         st.dirty = false;
     }
     st.limiter.set_pre_frame_hook(nullptr, nullptr);
+    if (st.renderer) gfx::nxp_capture_unbind_renderer(st.renderer);   // fails queued captures, stops offering nxp.capture
+    ::nxrt::nxmod::nxp::input_release_all();                           // a mod's input hold does not outlive play mode
+    ::nxrt::services::modapi::input_snapshot_clear();
     st.started = false;
 }
 
