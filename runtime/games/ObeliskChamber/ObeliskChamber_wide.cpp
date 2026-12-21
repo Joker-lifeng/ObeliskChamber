@@ -667,15 +667,19 @@ const char* const kHudKeep[] = {"N_AccessPoint"};
 // keeps its backdrop part (L_Bg: the dark panel, already widened to the left edge, and its circles); the title screen (Title) moves its
 // version text (T_Version, right-aligned at 920) to the right edge, its centred logo and prompts stay: Title's one root child (N_IO) is
 // opened by name and its centred pieces held by name, so whichever of them is drawn first (an In animation) cannot carry the rest along.
-// An entry names a pane at any depth under the layout; `open` opens it (its children decide) instead of holding it.
+// An entry names a root child, or with `deep` a pane at any depth; `open` opens it (its children decide) instead of holding it, and the
+// pieces under an opened entry are judged only at rest (they and their parents at scale 1 and full alpha, so not mid-way through an In
+// animation; a piece never at rest stays centred).
 struct HudHold {
     const char* layout;
     const char* pane;
     bool open = false;
+    bool deep = false;
 };
 constexpr HudHold kHudHold[] = {{"Battle_CmdBtl_UI", "N_DestinationBar"}, {"Battle_CmdBtl_UI", "N_Enemy"}, {"Battle_CmdBtl_Footer", "L_Bg"},
                                 {"Title_TopMenu", "L_Bg"},
-                                {"Title", "N_IO", true}, {"Title", "N_TitleLogo"}, {"Title", "N_KeyHelp"}, {"Title", "T_Previlefe"}};
+                                {"Title", "N_IO", true},          {"Title", "N_TitleLogo", false, true},
+                                {"Title", "N_KeyHelp", false, true}, {"Title", "T_Previlefe", false, true}};
 // HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
 // scissor that reaches across the centre, so its pieces must not be judged one by one.
 const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
@@ -707,6 +711,7 @@ struct Hud {
         int side = 0;                             // -1 left, 1 right, 0 not yet known, 2 stays (opened or centred)
         float game = 0.0f, ours = 0.0f;           // the translate x the game set, and ours
         bool set = false;
+        bool settle = false;                      // under a kHudHold `open` entry: judged only at rest
     };
     struct Owned {
         uint64_t layout;                          // the ui::Layout
@@ -808,7 +813,7 @@ bool hud_still_child(uint64_t parent, uint64_t pane) {
 constexpr char kFadeRoot[] = "__NewRoot__";
 bool hud_fade_root(const Hud::Owned& o, uint64_t pane) { return rdv<uint64_t>(pane + kPaneParent) == o.root && pane_named(pane, kFadeRoot); }
 
-void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
+void hud_add_children(Hud::Owned& o, uint64_t parent, int depth, bool settle = false) {
     const uint64_t head = parent + kPaneChildHead;
     if (!mem::is_mapped(head, 0x10)) return;
     uint64_t node = rdv<uint64_t>(head + 8);
@@ -825,7 +830,7 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
                 c.side = 3;
                 o.cands.push_back(c);
             }
-            hud_add_children(o, pane, 0);
+            hud_add_children(o, pane, 0, false);
             continue;
         }
         bool known = false;
@@ -833,13 +838,15 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
         if (!known) {
             Hud::Cand c{pane, depth};
             c.parent = parent;
+            c.settle = settle;
             bool open = false;
             if (depth == 0)
                 for (const char* k : kHudKeep)
                     if (pane_named(pane, k)) c.side = 3;
             if (o.only)
                 for (const auto& h : kHudHold)
-                    if (std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane)) c.side = h.open ? 2 : 3, open = h.open;
+                    if ((depth == 0 || h.deep) && std::strcmp(h.layout, o.only) == 0 && pane_named(pane, h.pane))
+                        c.side = h.open ? 2 : 3, open = h.open;
             if (depth == 0 && hud_log()) {
                 char nm[25];
                 pane_name(pane, nm);
@@ -847,7 +854,7 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
                         c.side == 3 ? "held in place" : open ? "opened by name" : "to be judged");
             }
             o.cands.push_back(c);
-            if (open && depth < 3) hud_add_children(o, pane, depth + 1);
+            if (open && depth < 3) hud_add_children(o, pane, depth + 1, true);
         }
     }
 }
@@ -936,6 +943,15 @@ void hud_box(uint64_t pane, int depth, Box& b, int& budget) {
 // opens the pane (its children decide, three levels); anything else stays; nothing drawn waits. Children added to the root later join;
 // a moved pane that leaves its parent (destroyed) is dropped, except a root piece the game's fade moves into its "__NewRoot__" and
 // back, which is followed (hook_hud_calc). A piece under that pane waits while the fade has it moved or scaled.
+// The pane and its parents up to the layout's root at scale 1 and full alpha (u8 at +0x59): not mid-way through an In animation.
+bool hud_at_rest(const Hud::Owned& o, uint64_t pane) {
+    for (int i = 0; i < 8 && guest_ptr(pane) && pane != o.root; ++i, pane = rdv<uint64_t>(pane + kPaneParent))
+        if (!mem::is_mapped(pane, 0xd0) || rdv<float>(pane + kPaneScale) != 1.0f || rdv<float>(pane + kPaneScale + 4) != 1.0f ||
+            rdv<uint8_t>(pane + 0x59) != 255)
+            return false;
+    return true;
+}
+
 void hud_classify(Hud& H, Hud::Owned& o) {
     hud_add_children(o, o.root, 0);
     const size_t count = o.cands.size();
@@ -948,6 +964,7 @@ void hud_classify(Hud& H, Hud::Owned& o) {
                 (rdv<float>(up + kPaneTranslate) != 0.0f || rdv<float>(up + kPaneScale) != 1.0f))
                 continue;
         }
+        if (c0.settle && !hud_at_rest(o, c0.pane)) continue;
         Box b;
         int budget = 512;
         hud_box(c0.pane, 0, b, budget);
@@ -968,7 +985,7 @@ void hud_classify(Hud& H, Hud::Owned& o) {
         else if (b.l >= -10.0f && b.r > 480.0f) side = 1;
         const bool opened = side == 2 && b.l < 0.0f && b.r > 0.0f && c0.depth < 3;   // across the centre: its children decide
         o.cands[i].side = side;
-        if (opened) hud_add_children(o, c0.pane, c0.depth + 1);
+        if (opened) hud_add_children(o, c0.pane, c0.depth + 1, c0.settle);
         const Hud::Cand& c = o.cands[i];
         if (hud_log()) {
             char nm[25];
