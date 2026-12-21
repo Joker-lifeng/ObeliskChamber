@@ -655,7 +655,7 @@ void hook_spot_info_fade(::Ctx* c, uint64_t, void*) {
 const char* const kHudLayouts[] = {"Battle_UnitInfoSimple", "Battle_TerrainInfo", "Common_MiniMap",  "Battle_MiniMap_Base",
                                    "Battle_BlazeGaugeInfo", "Common_MouseGuide",  "Common_Footer",   "Hub_MiniMap",
                                    "Common_Schedule",       "Common_FirstSpotInfo", "Hub_UI",          "Battle_CmdBtl_UI",
-                                   "Battle_CmdBtl_Footer",  "Common_UnitCommand"};
+                                   "Battle_CmdBtl_Footer",  "Common_UnitCommand",   "Title",           "Title_TopMenu"};
 // Root children never moved nor opened, whatever their side: Hub_UI's N_AccessPoint holds the access point and name popups over people
 // and objects, placed by the widened world-to-screen (moving them pulled them off their owners); the hub's party panel and quest tracker
 // are its other root children.
@@ -663,12 +663,15 @@ const char* const kHudKeep[] = {"N_AccessPoint"};
 // Root children held in place in one layout only: exploration's Battle_CmdBtl_UI keeps its destination bar (and the quest tracker by it)
 // with the 3D view (Kai) and the clash's enemy panel (N_Enemy, its leader line points at the enemy in the 3D view), while the party panel
 // and the other clash pieces move; its footer (Battle_CmdBtl_Footer) moves its key help buttons (L_KeyHelp*, Auto-Battle and Skip to
-// Conclusion) and keeps its backdrop, wider than the screen.
+// Conclusion) and keeps its backdrop, wider than the screen. The title menu (Title_TopMenu) moves its menu, cursor and help (IO) and
+// keeps its backdrop part (L_Bg: the dark panel, already widened to the left edge, and its circles); the title screen (Title) moves its
+// version text (T_Version, right-aligned at 920) to the right edge, its centred logo and prompts stay.
 struct HudHold {
     const char* layout;
     const char* pane;
 };
-constexpr HudHold kHudHold[] = {{"Battle_CmdBtl_UI", "N_DestinationBar"}, {"Battle_CmdBtl_UI", "N_Enemy"}, {"Battle_CmdBtl_Footer", "L_Bg"}};
+constexpr HudHold kHudHold[] = {{"Battle_CmdBtl_UI", "N_DestinationBar"}, {"Battle_CmdBtl_UI", "N_Enemy"}, {"Battle_CmdBtl_Footer", "L_Bg"},
+                                {"Title_TopMenu", "L_Bg"}};
 // HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
 // scissor that reaches across the centre, so its pieces must not be judged one by one.
 const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
