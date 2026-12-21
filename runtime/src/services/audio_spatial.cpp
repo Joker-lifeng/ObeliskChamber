@@ -413,6 +413,8 @@ class SpatialSink : public AudioSink {
         }
         boost_ = BoostLimiter{};
         post_ = PostState{};
+        post_.virtualized = true;   // Windows renders for headphones itself: no crossfeed
+        set_output_roles(object_role_, objects_count_);
         lost_.store(false);
         stop_.store(false);
         hr = stream_->Start();
@@ -492,15 +494,15 @@ class SpatialSink : public AudioSink {
             const float v = effective_volume();
             if (v > 1.0f && have > 0) apply_boost(chunk.data(), have, channels_, v, kRate, boost_);
             const float gain = std::min(v, 1.0f) / 32768.0f;
-            if (post_active()) {   // balance, levels, night mode, speaker test (audio_post.h): all objects together, in 16-bit scale
+            if (post_active()) {   // balance, levels, night mode, speaker test (audio_post.h): all objects together, in 16-bit scale,
+                                   // before the volume (up to 1.0) as on XAudio2, where the voice volume comes after them
                 const uint32_t no = objects_count_;
                 mix.assign(static_cast<size_t>(frames) * no, 0.0f);
-                const float g16 = std::min(v, 1.0f);
                 for (uint32_t s = 0; s < have && s < frames; s++) {
                     float* m = mix.data() + static_cast<size_t>(s) * no;
-                    for (uint32_t c = 0; c < channels_; c++) m[game_object_[c]] = chunk[static_cast<size_t>(s) * channels_ + c] * g16;
+                    for (uint32_t c = 0; c < channels_; c++) m[game_object_[c]] = chunk[static_cast<size_t>(s) * channels_ + c];
                     if (no == 12)
-                        for (uint32_t o = 0; o < 12; o++) m[o] += bus[static_cast<size_t>(s) * 12 + o] * g16;
+                        for (uint32_t o = 0; o < 12; o++) m[o] += bus[static_cast<size_t>(s) * 12 + o];
                 }
                 apply_post(mix.data(), frames, no, object_role_, kRate, post_);
                 for (uint32_t o = 0; o < no; o++) {
@@ -509,7 +511,7 @@ class SpatialSink : public AudioSink {
                     if (FAILED(objects_[o]->GetBuffer(&buf, &len)) || !buf) continue;
                     float* out = reinterpret_cast<float*>(buf);
                     const uint32_t n = std::min<uint32_t>(frames, len / sizeof(float));
-                    for (uint32_t s = 0; s < n; s++) out[s] = mix[static_cast<size_t>(s) * no + o] / 32768.0f;
+                    for (uint32_t s = 0; s < n; s++) out[s] = mix[static_cast<size_t>(s) * no + o] * gain;
                 }
             } else {
                 for (uint32_t o = 0; o < objects_count_; o++) {

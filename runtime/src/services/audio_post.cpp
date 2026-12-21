@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -22,6 +24,8 @@ std::mutex g_mu;          // g_settings and g_status
 PostSettings g_settings;
 std::string g_status;
 std::atomic<bool> g_active{false};
+std::atomic<uint32_t> g_gen{0};   // bumped on every change: a sink's filter state starts fresh when an option changes
+std::vector<Speaker> g_roles;    // the speakers the open output has (for the speaker test's list)
 std::chrono::steady_clock::time_point g_test_until{};   // the speaker test stops by itself then
 
 constexpr Speaker kRoles2[2] = {Speaker::FL, Speaker::FR};
@@ -46,6 +50,7 @@ int parse_choice(const std::string& v, const char* const* names, int n) {
     for (char c : v) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     for (int i = 0; i < n; i++)
         if (l == names[i]) return i;
+    if (l == "on" || l == "true" || l == "yes") return 1;
     const int k = std::atoi(l.c_str());
     return k >= 0 && k < n ? k : 0;
 }
@@ -62,6 +67,16 @@ bool any_on(const PostSettings& s) {
 void publish(const PostSettings& s) {
     g_settings = s;
     g_active.store(any_on(s), std::memory_order_relaxed);
+    g_gen.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Caller holds g_mu. The speaker test stops by itself 30 s after it started, also when nothing plays (the menu then shows it off).
+void expire_test_locked() {
+    if (g_settings.test >= 0 && std::chrono::steady_clock::now() >= g_test_until) {
+        PostSettings s = g_settings;
+        s.test = -1;
+        publish(s);
+    }
 }
 
 struct Loaded {
@@ -88,15 +103,18 @@ void night(float* x, uint32_t frames, uint32_t ch, const Speaker* roles, uint32_
     const float slope = 1.0f - 1.0f / p.ratio;
     for (uint32_t f = 0; f < frames; f++) {
         float* s = x + static_cast<size_t>(f) * ch;
-        float peak = 0.0f;
-        for (uint32_t c = 0; c < ch; c++)
-            if (roles[c] != Speaker::LFE) peak = std::max(peak, std::fabs(s[c]));
+        float peak = 0.0f, peak_all = 0.0f;   // the detector leaves the LFE out; the limiter keeps every channel under the ceiling
+        for (uint32_t c = 0; c < ch; c++) {
+            const float a = std::fabs(s[c]);
+            peak_all = std::max(peak_all, a);
+            if (roles[c] != Speaker::LFE) peak = std::max(peak, a);
+        }
         const float level = peak > 1.0f ? 20.0f * std::log10(peak / kFullScale) : -120.0f;
         st.env_db += (level - st.env_db) * (level > st.env_db ? attack : release);
         const float over = st.env_db - p.threshold;
         float g = db_to_gain((over > 0.0f ? -over * slope : 0.0f) + p.makeup);
         // the make-up gain can push peaks past full scale: an instant-attack limiter on the result
-        const float out_peak = peak * g;
+        const float out_peak = peak_all * g;
         float want = out_peak > kCeiling ? kCeiling / out_peak : 1.0f;
         if (want < st.limit) st.limit = want;
         else st.limit += (want - st.limit) * limit_release;
@@ -105,20 +123,24 @@ void night(float* x, uint32_t frames, uint32_t ch, const Speaker* roles, uint32_
     }
 }
 
+// Only the low band (one-pole split at ~700 Hz) is blended: each side's lows become (own + g * other's delayed lows) / (1 + g), its
+// highs pass as they are. A sound on both sides keeps its level and tone (up to the 0.3 ms delay); a sound on one side gets the other
+// side's share below ~700 Hz.
 void crossfeed(float* x, uint32_t frames, uint32_t rate, int amount, PostState& st) {
-    const float g = amount == 2 ? 0.5f : 0.3f;   // the opposite side at -6 dB (strong) or about -10.5 dB (light), below ~700 Hz
-    const float norm = 1.0f / (1.0f + g);         // a sound in both channels keeps its level
+    const float g = amount == 2 ? 0.5f : 0.3f;   // the opposite side's lows at -6 dB (strong) or about -10.5 dB (light)
+    const float norm = 1.0f / (1.0f + g);
     const float a = 1.0f - std::exp(-2.0f * 3.14159265f * 700.0f / static_cast<float>(rate ? rate : 48000));
     const uint32_t delay = std::min<uint32_t>(31, static_cast<uint32_t>(std::lround(0.0003 * (rate ? rate : 48000))));   // ~0.3 ms
     for (uint32_t f = 0; f < frames; f++) {
         float* s = x + static_cast<size_t>(f) * 2;
         const uint32_t w = st.xf_pos & 31u, r = (st.xf_pos - delay) & 31u;
         st.xf_delay[0][w] = s[0], st.xf_delay[1][w] = s[1];
-        st.xf_lp[0] += a * (st.xf_delay[0][r] - st.xf_lp[0]);
+        st.xf_lp[0] += a * (st.xf_delay[0][r] - st.xf_lp[0]);   // delayed lows, for the other side
         st.xf_lp[1] += a * (st.xf_delay[1][r] - st.xf_lp[1]);
-        const float l = s[0], rr = s[1];
-        s[0] = (l + g * st.xf_lp[1]) * norm;
-        s[1] = (rr + g * st.xf_lp[0]) * norm;
+        st.xf_own[0] += a * (s[0] - st.xf_own[0]);               // own lows, undelayed
+        st.xf_own[1] += a * (s[1] - st.xf_own[1]);
+        s[0] += (st.xf_own[0] + g * st.xf_lp[1]) * norm - st.xf_own[0];
+        s[1] += (st.xf_own[1] + g * st.xf_lp[0]) * norm - st.xf_own[1];
         st.xf_pos++;
     }
 }
@@ -177,28 +199,37 @@ void set_post_test(int speaker) {
 PostSettings post_settings() {
     ensure_loaded();
     std::lock_guard<std::mutex> lk(g_mu);
+    expire_test_locked();
     return g_settings;
 }
 
 bool post_active() {
     ensure_loaded();
+    if (!g_active.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    expire_test_locked();
     return g_active.load(std::memory_order_relaxed);
+}
+
+void set_output_roles(const Speaker* roles, uint32_t channels) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_roles.assign(roles, roles + (roles ? channels : 0));
+}
+
+std::vector<Speaker> output_roles() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_roles;
 }
 
 void apply_post(float* x, uint32_t frames, uint32_t channels, const Speaker* roles, uint32_t rate, PostState& st) {
     if (!x || !roles || channels == 0 || frames == 0 || !post_active()) return;
-    PostSettings s = post_settings();
-    if (s.test >= 0) {
-        bool expired = false;
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            expired = std::chrono::steady_clock::now() >= g_test_until;
-        }
-        if (expired) {
-            set_post_test(-1);
-            s = post_settings();
-            if (!post_active()) return;
-        }
+    const PostSettings s = post_settings();
+    const uint32_t gen = g_gen.load(std::memory_order_relaxed);
+    if (gen != st.gen) {   // an option changed: start the filters and detectors fresh (no stale delay line or envelope)
+        const bool virtualized = st.virtualized;
+        st = PostState{};
+        st.gen = gen;
+        st.virtualized = virtualized;
     }
     if (s.test >= 0) {   // the speaker test: pink noise at about -20 dBFS on that speaker alone, the game silent meanwhile
         std::memset(x, 0, static_cast<size_t>(frames) * channels * sizeof(float));
@@ -209,7 +240,7 @@ void apply_post(float* x, uint32_t frames, uint32_t channels, const Speaker* rol
         return;
     }
     if (s.night > 0) night(x, frames, channels, roles, rate, kNight[s.night], st);
-    if (s.crossfeed > 0 && channels == 2) crossfeed(x, frames, rate, s.crossfeed, st);
+    if (s.crossfeed > 0 && channels == 2 && !st.virtualized) crossfeed(x, frames, rate, s.crossfeed, st);
     float gain[static_cast<size_t>(Speaker::Count)];
     bool any = false;
     for (uint32_t c = 0; c < channels && c < static_cast<uint32_t>(Speaker::Count); c++) {

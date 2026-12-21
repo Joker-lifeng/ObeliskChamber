@@ -79,6 +79,19 @@ NXTEST(post_crossfeed_keeps_centre_level_and_leaks_one_side) {
     PostState st;
     apply_post_s16(both.data(), 9600, 2, 48000, st);
     CHECK(std::fabs(rms(both, 2, 0, 4800) - 10000.0 / std::sqrt(2.0)) < 150.0);
+    // ... and so does a 3 kHz tone on both sides (only the lows are blended, so dialogue keeps its tone).
+    std::vector<int16_t> both_hi = sine(9600, 2, 10000.0f, 3000.0f);
+    PostState sth;
+    apply_post_s16(both_hi.data(), 9600, 2, 48000, sth);
+    CHECK(std::fabs(rms(both_hi, 2, 0, 4800) - 10000.0 / std::sqrt(2.0)) < 0.06 * 10000.0 / std::sqrt(2.0));
+    // A spatial sink (Windows renders for headphones) gets no crossfeed.
+    std::vector<int16_t> virt = sine(480, 2, 10000.0f, 100.0f);
+    for (size_t f = 0; f < 480; f++) virt[f * 2 + 1] = 0;
+    std::vector<float> vf(virt.begin(), virt.end());
+    PostState stv;
+    stv.virtualized = true;
+    apply_post(vf.data(), 480, 2, roles_for(2), 48000, stv);
+    for (size_t f = 0; f < 480; f++) CHECK_EQ(vf[f * 2 + 1], 0.0f);
     // A low tone on the left only reaches the right, quieter.
     std::vector<int16_t> left = sine(9600, 2, 10000.0f, 100.0f);
     for (size_t f = 0; f < 9600; f++) left[f * 2 + 1] = 0;
@@ -108,6 +121,14 @@ NXTEST(post_night_mode_lifts_quiet_and_holds_loud) {
     int peak = 0;
     for (int16_t v : loud) peak = std::max(peak, std::abs(static_cast<int>(v)));
     CHECK(peak <= 32001);
+    // A quiet main mix with a loud LFE: the make-up gain must not push the LFE past the ceiling either.
+    std::vector<int16_t> lfe = sine(48000, 6, 300.0f, 60.0f);
+    for (size_t f = 0; f < 48000; f++) lfe[f * 6 + 3] = static_cast<int16_t>(std::lrint(25000.0f * std::sin(6.2831853f * 40.0f * f / 48000.0f)));
+    PostState st3;
+    apply_post_s16(lfe.data(), 48000, 6, 48000, st3);
+    int lfe_peak = 0;
+    for (size_t f = 0; f < 48000; f++) lfe_peak = std::max(lfe_peak, std::abs(static_cast<int>(lfe[f * 6 + 3])));
+    CHECK(lfe_peak <= 32001);
     set_keys();
 }
 

@@ -1089,9 +1089,10 @@ void load_audio_devices(Page& p) {
     std::vector<std::string> names;
     for (const audio::OutputDevice& d : audio::list_output_devices()) {
         if (d.id_utf8.empty()) continue;
-        const int same = 1 + static_cast<int>(std::count(names.begin(), names.end(), d.name));
-        names.push_back(d.name);
-        p.audio_devices.emplace_back(d.id_utf8, same > 1 ? d.name + " (" + std::to_string(same) + ")" : d.name);
+        const std::string name = d.name.empty() ? std::string("Output device") : d.name;
+        const int same = 1 + static_cast<int>(std::count(names.begin(), names.end(), name));
+        names.push_back(name);
+        p.audio_devices.emplace_back(d.id_utf8, same > 1 ? name + " (" + std::to_string(same) + ")" : name);
     }
     p.audio_loaded = true;
 }
@@ -1113,7 +1114,7 @@ void audio_page(Page& p) {
     const auto stored = std::find_if(p.audio_devices.begin(), p.audio_devices.end(),
                                      [&](const auto& d) { return d.first == a.device || d.second == a.device; });   // id, or an older name
     const bool connected = is_default || stored != p.audio_devices.end();
-    const char* preview = is_default ? "System default" : connected ? stored->second.c_str() : a.device.c_str();
+    const char* preview = is_default ? "System default" : connected ? stored->second.c_str() : "Not connected";
     if (ImGui::BeginCombo("Output device", preview)) {
         if (ImGui::Selectable("System default", is_default) && !is_default) {
             a.device = "default";

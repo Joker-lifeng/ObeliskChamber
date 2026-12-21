@@ -352,6 +352,7 @@ bool XAudio2Sink::open(uint32_t sample_rate, uint32_t channels) {
     source_->SetVolume(applied_volume_);
     boost_ = BoostLimiter{};
     post_ = PostState{};
+    set_output_roles(roles_for(channels), channels);
 
     // What plays, for Recomp Options and the overlay; and a warning when Windows mixes the device at another rate than the game's
     // (44.1 kHz is common): Windows then resamples everything the game plays.
@@ -475,8 +476,8 @@ uint32_t XAudio2Sink::write(const int16_t* pcm, uint32_t frames) {
             std::lock_guard<std::mutex> lk(mu_);
             apply_boost(boosted_in_.data(), frames, channels_, effective_volume(), rate_, boost_);
         }
-        apply_post_s16(boosted_in_.data(), frames, channels_, rate_, post_);   // [audio] night_mode, balance, levels... (live; off: untouched)
         if (mono()) apply_mono(boosted_in_.data(), frames, channels_);   // before the hold, so a faded tail is mono too
+        apply_post_s16(boosted_in_.data(), frames, channels_, rate_, post_);   // [audio] night_mode, balance, levels... (live; off: untouched)
         const uint32_t ready = fade_.push(boosted_in_.data(), frames, staged_);
         const uint32_t sent = ready ? submit(staged_.data(), ready, true) : 0;
         accepted = frames - std::min(frames, ready - sent);  // what didn't fit in the voice counts as dropped
@@ -520,8 +521,8 @@ uint32_t XAudio2Sink::submit(const int16_t* pcm, uint32_t frames, bool boosted) 
             s.frames = n;
             std::memcpy(s.pcm.data(), pcm + static_cast<size_t>(accepted) * ch, static_cast<size_t>(n) * ch * sizeof(int16_t));
             if (!boosted) apply_boost(s.pcm.data(), n, static_cast<uint32_t>(ch), boost, rate_, boost_);
-            if (!boosted) apply_post_s16(s.pcm.data(), n, static_cast<uint32_t>(ch), rate_, post_);
             if (!boosted && mono()) apply_mono(s.pcm.data(), n, static_cast<uint32_t>(ch));   // [audio] mono (live); write() did it on the fade path
+            if (!boosted) apply_post_s16(s.pcm.data(), n, static_cast<uint32_t>(ch), rate_, post_);   // after mono: balance and the speaker test stay
         }
 
         XAUDIO2_BUFFER buf{};

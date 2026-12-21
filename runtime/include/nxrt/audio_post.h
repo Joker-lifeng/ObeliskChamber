@@ -9,6 +9,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace nxrt::audio {
 
@@ -36,7 +37,10 @@ bool post_active();                  // anything above is on
 struct PostState {
     float env_db = -120.0f;           // night mode detector
     float limit = 1.0f;               // night mode output limiter gain
-    float xf_lp[2] = {};              // crossfeed low-pass state per side
+    bool virtualized = false;         // set by the spatial sink: Windows renders for headphones itself (no crossfeed)
+    uint32_t gen = 0;                 // the settings generation this state was built for
+    float xf_lp[2] = {};              // crossfeed: the delayed lows of each side
+    float xf_own[2] = {};             // crossfeed: each side's own lows
     float xf_delay[2][32] = {};       // crossfeed delay lines
     uint32_t xf_pos = 0;
     uint32_t noise = 0x12345678u;     // speaker test noise
@@ -47,6 +51,10 @@ struct PostState {
 void apply_post(float* x, uint32_t frames, uint32_t channels, const Speaker* roles, uint32_t rate, PostState& st);
 // The same on 16-bit frames (2 or 6 channels); saturates on the way back.
 void apply_post_s16(int16_t* pcm, uint32_t frames, uint32_t channels, uint32_t rate, PostState& st);
+
+// The speakers the open output has (sinks set them when they open), for the speaker test's list.
+void set_output_roles(const Speaker* roles, uint32_t channels);
+std::vector<Speaker> output_roles();
 
 // What the output plays now, for Recomp Options and the overlay (sinks set it when they open or change route).
 void set_output_status(const std::string& s);
