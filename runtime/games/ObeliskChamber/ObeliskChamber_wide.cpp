@@ -797,10 +797,12 @@ void hook_help_hi_push(::Ctx* c, uint64_t, void*) {
 }
 // help cursor (0x18e2ea0): before `fcmp s2, s0`, s1 / s2 = its x bounds (+0x10c / +0x114)
 // The game pointer (0x19c6ea0: x += the mouse's move, clamped to 0..1920 UI units, stored at +0xdc of the pointer manager) reaches d past
-// each 16:9 edge, where the moved HUD pieces are. The sum is kept before the clamp and stored, clamped to -d..1920 + d, after it.
+// each 16:9 edge, where the moved HUD pieces are, while a HUD layout with moved pieces is up (menus alone keep the game's clamp). The sum
+// is kept before the clamp and stored, clamped to -d..1920 + d, after it.
 thread_local int32_t t_ptr_x = 0;
 void hook_ptr_sum(::Ctx* c, uint64_t, void*) { t_ptr_x = static_cast<int32_t>(c->x[9]) + static_cast<int32_t>(c->x[8]); }
 void hook_ptr_store(::Ctx* c, uint64_t, void*) {
+    if (hd().live.load(std::memory_order_relaxed) <= 0) return;
     const int32_t d = static_cast<int32_t>(hd().d);
     wrv<int32_t>(c->x[19] + 0xdc, std::clamp(t_ptr_x, -d, 1920 + d));
 }
@@ -1426,7 +1428,7 @@ WideInfo wide_info() {
     i.out_w = w.out_w;
     i.out_h = w.out_h;
     i.k = w.k;
-    i.ptr_reach = w.active ? hd().d : 0.0f;
+    i.ptr_reach = w.active && hd().live.load(std::memory_order_relaxed) > 0 ? hd().d : 0.0f;
     for (int n = 0; n < kCCount; ++n) {
         i.counts[n] = w.count[n].load(std::memory_order_relaxed);
         i.names[n] = kCounterNames[n];
