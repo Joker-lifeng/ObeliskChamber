@@ -103,6 +103,7 @@ struct BuildTable {
         uint64_t kHudLayoutDtor;
         uint64_t kHelpBalloon[4];    // left test, left push, right test, right push
         uint64_t kHelpCursor;
+        uint64_t kMouseClamp[2];     // the game pointer's x clamp in 0x19c6ea0: before the add, after the store
     } wide;
     struct Res {   // ObeliskChamber_res.cpp (main offsets)
         uint64_t kConfigs;

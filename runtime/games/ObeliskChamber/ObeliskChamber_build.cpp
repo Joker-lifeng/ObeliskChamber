@@ -123,6 +123,7 @@ constexpr BuildTable k131072 = {
             .kHudLayoutDtor = 0x1388fe0,
             .kHelpBalloon = {0x18d9c54, 0x18d9c60, 0x18d9c7c, 0x18d9c84},
             .kHelpCursor = 0x18e2ee4,
+            .kMouseClamp = {0x19c71a0, 0x19c71bc},
         },
     .res =
         {

@@ -780,6 +780,15 @@ void hook_help_hi_push(::Ctx* c, uint64_t, void*) {
     if (hd().live.load(std::memory_order_relaxed) > 0) c->v[2].f[0] -= hd().d;
 }
 // help cursor (0x18e2ea0): before `fcmp s2, s0`, s1 / s2 = its x bounds (+0x10c / +0x114)
+// The game pointer (0x19c6ea0: x += the mouse's move, clamped to 0..1920 UI units, stored at +0xdc of the pointer manager) reaches d past
+// each 16:9 edge, where the moved HUD pieces are. The sum is kept before the clamp and stored, clamped to -d..1920 + d, after it.
+thread_local int32_t t_ptr_x = 0;
+void hook_ptr_sum(::Ctx* c, uint64_t, void*) { t_ptr_x = static_cast<int32_t>(c->x[9]) + static_cast<int32_t>(c->x[8]); }
+void hook_ptr_store(::Ctx* c, uint64_t, void*) {
+    const int32_t d = static_cast<int32_t>(hd().d);
+    wrv<int32_t>(c->x[19] + 0xdc, std::clamp(t_ptr_x, -d, 1920 + d));
+}
+
 void hook_help_cursor(::Ctx* c, uint64_t, void*) {
     if (hd().live.load(std::memory_order_relaxed) <= 0 || !(c->v[1].f[0] < 0.0f && c->v[2].f[0] > 0.0f)) return;
     c->v[1].f[0] -= hd().d;
@@ -1308,7 +1317,8 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     }
     if (const float kh = hud_kh(w.k); kh > 1.01f && on("hud") && on("ui") &&
                                       mapped("hud", {gw.kHudSetup, gw.kHudBuilt, gw.kHudCalc, gw.kHudLayoutDtor, gw.kHelpBalloon[0], gw.kHelpBalloon[1],
-                                                     gw.kHelpBalloon[2], gw.kHelpBalloon[3], gw.kHelpCursor})) {
+                                                     gw.kHelpBalloon[2], gw.kHelpBalloon[3], gw.kHelpCursor,
+                                                     gw.kMouseClamp[0], gw.kMouseClamp[1]})) {
         Hud& H = hd();
         H.d = 960.0f * (kh - 1.0f);
         H.log_left = static_cast<int>(config_get_int("fefw", "ultrawide_hud_log", 0));
@@ -1335,6 +1345,8 @@ void wide_install(uint64_t base, int out_w, int out_h) {
         add(gw.kHelpBalloon[2], &hook_help_hi);
         add(gw.kHelpBalloon[3], &hook_help_hi_push);
         add(gw.kHelpCursor, &hook_help_cursor);
+        add(gw.kMouseClamp[0], &hook_ptr_sum);
+        add(gw.kMouseClamp[1], &hook_ptr_store);
         NXLOG_I(kTag, "[fefw] ultrawide_hud: the HUD of %zu layouts at the edges of a %.3f:9 area (%.0f layout units out a side)", H.names.size(),
                 static_cast<double>(16.0f * kh), static_cast<double>(H.d));
     }
@@ -1397,6 +1409,7 @@ WideInfo wide_info() {
     i.out_w = w.out_w;
     i.out_h = w.out_h;
     i.k = w.k;
+    i.ptr_reach = w.active ? hd().d : 0.0f;
     for (int n = 0; n < kCCount; ++n) {
         i.counts[n] = w.count[n].load(std::memory_order_relaxed);
         i.names[n] = kCounterNames[n];

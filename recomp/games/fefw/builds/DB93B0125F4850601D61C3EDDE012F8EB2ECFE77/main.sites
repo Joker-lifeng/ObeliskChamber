@@ -204,6 +204,10 @@ inline 0x71018d9c60
 inline 0x71018d9c7c
 inline 0x71018d9c84
 inline 0x71018e2ee4
+# the game pointer's x, moved by the mouse and clamped to 0..1920 (0x19c6ea0): before the add (w9 = x, w8 = the move) and after the store
+# (x19 = the pointer manager, x at +0xdc); with the HUD at the edges the pointer reaches the moved pieces
+inline 0x71019c71a0
+inline 0x71019c71bc
 # hub NPCs (runtime games/ObeliskChamber/ObeliskChamber_crowd.cpp, [fefw] npc_distance; moistman7, fefw-recomp #76): the crowd update
 # (map::zv crowd, 0x1041880). model limit: before `str w8, [x19, #16]`, w8 = the game parameter "hub character model hash limit" (how many
 # distinct NPC models the crowd keeps loaded; at the limit an NPC whose model is not loaded yet is not shown, even close by)
