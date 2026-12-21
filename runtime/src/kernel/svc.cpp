@@ -177,9 +177,25 @@ std::atomic<void (*)()> g_busy_hook{nullptr};
 struct GameSvcTimer {
     uint64_t t0;
     uint32_t number;
-    uint64_t lr = 0, fp = 0, sp = 0, arg0 = 0;
+    uint64_t lr = 0, fp = 0, sp = 0, what = 0, timeout = 0;
     GameSvcTimer(uint32_t n, const ::Ctx* c) : t0(hitch_on_game_present_thread() ? hitch_ticks() : 0), number(n) {
-        if (t0 && is_wait() && hitch_waits_on()) { lr = c->x[30]; fp = c->x[29]; sp = c->x[31]; arg0 = c->x[0]; }
+        if (!t0 || !is_wait() || !hitch_waits_on()) return;
+        lr = c->x[30]; fp = c->x[29]; sp = c->x[31];
+        // what it waits on: WaitSynchronization the first handle (x1 = handles, w2 = count), ArbitrateLock / WaitProcessWideKeyAtomic /
+        // WaitForAddress the address (x1 / x0 / x0); and its timeout in ns (SleepThread x0, WaitSynchronization and the condvar x3; ~0 none)
+        switch (n) {
+            case 0x0B: timeout = c->x[0]; break;
+            case 0x18: {
+                uint32_t h0 = 0;
+                if (c->x[1] && static_cast<uint32_t>(c->x[2]) > 0) std::memcpy(&h0, reinterpret_cast<const void*>(c->x[1]), 4);
+                what = h0 | static_cast<uint64_t>(static_cast<uint32_t>(c->x[2])) << 32;   // first handle, count in the high half
+                timeout = c->x[3];
+                break;
+            }
+            case 0x1A: what = c->x[1]; timeout = ~0ull; break;
+            case 0x1C: what = c->x[0]; timeout = c->x[3]; break;
+            case 0x34: what = c->x[0]; timeout = c->x[3]; break;
+        }
     }
     bool is_wait() const { return number == 0x0B || number == 0x18 || number == 0x1A || number == 0x1C || number == 0x34; }
     ~GameSvcTimer() {
@@ -194,7 +210,7 @@ struct GameSvcTimer {
             if (sp && d >= one_ms) {
                 uint64_t site[2] = {0, 0};
                 wait_site_of(lr, fp, sp, site);
-                hitch_note_game_wait(number, t0, t1, site[0], site[1], arg0);
+                hitch_note_game_wait(number, t0, t1, site[0], site[1], what, timeout);
             }
         }
     }
