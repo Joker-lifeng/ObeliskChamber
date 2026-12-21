@@ -649,18 +649,20 @@ void hook_spot_info_fade(::Ctx* c, uint64_t, void*) {
 // (each layout built, each root child's name, rect, origin bits and side).
 const char* const kHudLayouts[] = {"Battle_UnitInfoSimple", "Battle_TerrainInfo", "Common_MiniMap",  "Battle_MiniMap_Base",
                                    "Battle_BlazeGaugeInfo", "Common_MouseGuide",  "Common_Footer",   "Hub_MiniMap",
-                                   "Common_Schedule",       "Common_FirstSpotInfo", "Hub_UI",          "Battle_CmdBtl_UI"};
+                                   "Common_Schedule",       "Common_FirstSpotInfo", "Hub_UI",          "Battle_CmdBtl_UI",
+                                   "Battle_CmdBtl_Footer",  "Common_UnitCommand"};
 // Root children never moved nor opened, whatever their side: Hub_UI's N_AccessPoint holds the access point and name popups over people
 // and objects, placed by the widened world-to-screen (moving them pulled them off their owners); the hub's party panel and quest tracker
 // are its other root children.
 const char* const kHudKeep[] = {"N_AccessPoint"};
 // Layouts of which only the named root children may move: exploration's Battle_CmdBtl_UI holds the party panel (L_Corps, bottom left)
-// and the destination bar and quest tracker at the top, which stay with the 3D view (Kai).
+// and the destination bar and quest tracker at the top, which stay with the 3D view (Kai); its footer (Battle_CmdBtl_Footer) the clash
+// buttons under the party panel (IO, L_Next) and a backdrop wider than the screen (L_Bg) that stays.
 struct HudOnly {
     const char* layout;
     const char* pane;
 };
-constexpr HudOnly kHudOnly[] = {{"Battle_CmdBtl_UI", "L_Corps"}};
+constexpr HudOnly kHudOnly[] = {{"Battle_CmdBtl_UI", "L_Corps"}, {"Battle_CmdBtl_Footer", "IO"}, {"Battle_CmdBtl_Footer", "L_Next"}};
 // HUD layouts moved as one piece (their root pane) once any of their pieces has a side: a minimap's map art is a large picture under a
 // scissor that reaches across the centre, so its pieces must not be judged one by one.
 const char* const kWholeLayouts[] = {"Hub_MiniMap", "Common_MiniMap", "Battle_MiniMap_Base"};
@@ -698,7 +700,7 @@ struct Hud {
         uint64_t root = 0;
         bool zoom = false;
         bool whole = false;                       // moved as one piece (kWholeLayouts)
-        const char* only = nullptr;               // kHudOnly: the one root child that may move
+        const char* only = nullptr;               // kHudOnly: the layout's name there (only its listed root children may move)
         float root_game = 0.0f, root_ours = 0.0f; // its root's translate x, the game's and ours
         bool root_set = false;
         bool census = false;                      // not on a list: logged once, then dropped
@@ -773,7 +775,7 @@ void hook_hud_setup(::Ctx* c, uint64_t, void*) {
         if (p.layout == layout) return;
     const char* only = nullptr;
     for (const auto& h : kHudOnly)
-        if (listed && std::strcmp(h.layout, buf) == 0) only = h.pane;
+        if (listed && std::strcmp(h.layout, buf) == 0) only = h.layout;
     H.pending.push_back(Hud::Pending{layout, zoom, census, whole, backdrop, only});
 }
 
@@ -802,7 +804,11 @@ void hud_add_children(Hud::Owned& o, uint64_t parent, int depth) {
             if (depth == 0) {
                 for (const char* k : kHudKeep)
                     if (pane_named(pane, k)) c.side = 3;
-                if (o.only && !pane_named(pane, o.only)) c.side = 3;
+                if (o.only) {
+                    bool allowed = false;
+                    for (const auto& h : kHudOnly) allowed = allowed || (h.layout == o.only && pane_named(pane, h.pane));
+                    if (!allowed) c.side = 3;
+                }
             }
             o.cands.push_back(c);
         }
