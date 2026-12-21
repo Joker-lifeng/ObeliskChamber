@@ -160,7 +160,7 @@ inline 0x71016bdfbc
 # (vtable + 0x110); the midhook draws, puts the viewport back and returns
 inline 0x7101904b5c
 midhook 0x7101904c20
-# gaps found by the Dec 2026 ultrawide audit (this port's own; runtime ObeliskChamber_wide.cpp):
+# gaps found by the Dec 2026 ultrawide audit (this port's own code, cross-checked against the Super Ultrawide 32:9 mod's list, ideas only; runtime ObeliskChamber_wide.cpp):
 # world map minimap (0x178f340 / 0x1790c00): before each `fmadd s3, s0, s2, s2` (s2 = 0.5) s0 is the icon's ndc x from the widened layout projection
 inline 0x710178f55c
 inline 0x710178f6ac

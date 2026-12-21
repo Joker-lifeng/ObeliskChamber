@@ -30,6 +30,7 @@ struct TexBlockEditHooks {
     void* user = nullptr;
 };
 
-void set_texture_block_edit(const TexBlockEditHooks* hooks);   // nullptr removes the hooks
+// The runtime keeps the pointer, not a copy: `hooks` must stay valid until removed (a static). nullptr removes the hooks.
+void set_texture_block_edit(const TexBlockEditHooks* hooks);
 
 }  // namespace nxrt::gfx

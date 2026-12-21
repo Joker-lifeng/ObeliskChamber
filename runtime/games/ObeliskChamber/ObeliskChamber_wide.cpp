@@ -576,7 +576,7 @@ void hook_route_bounds(::Ctx* c, uint64_t, void*) {
     if (first(kCSpot)) NXLOG_I(kTag, "ultrawide: world map route bounds x %.0f..%.0f -> %.0f..%.0f", lo, hi, lo - d, hi + d);
 }
 
-// ---- gaps found by the Dec 2026 audit (this port's own) ----------------------------------------------------------------------------------
+// ---- gaps found by the Dec 2026 audit (this port's own code; cross-checked against the Super Ultrawide 32:9 mod's list of hook points, ideas only) ----------------------------------------------------------------------------------
 // minimap  the world map's minimap (L_MiniMap, 0x178f340 calibration from two named spots and the panes N_Marker00/01, 0x1790c00 placement
 //          of IconUnit%02d / IconSpot) projects world points through the draw info of the layout that owns it (projection at Layout + 0x110),
 //          which hook_projection widened, and takes sx = (ndc.x * 0.5 + 0.5) * 1920: the ndc.x came out k times too small, so the icons
@@ -1299,6 +1299,11 @@ void hook_slice_draw(::Ctx* c, uint64_t, void*) {
         std::lock_guard<std::mutex> lk(S.mu);
         if (pane != S.pane) return;
         mat = rdv<uint64_t>(pane + kPaneMaterial);
+        if (S.marked && guest_ptr(mat) && rdv<uint32_t>(mat + kMatBlock) == kSliceMark) {   // a Calculate that never reached its end
+            wrv<uint32_t>(mat + kMatBlock, S.pre);
+            S.marked = false;
+            return;
+        }
         if (!S.ready || !guest_ptr(mat) || rdv<uint32_t>(mat + kMatBlock) != S.mid) return;
         side[0] = S.side[0], side[1] = S.side[1], mid = S.mid;
     }
@@ -1315,12 +1320,14 @@ void hook_slice_draw(::Ctx* c, uint64_t, void*) {
 // picture is drawn through a mask texture (Map_MaskImg00..02, BC3, swapped by the map's animations) whose alpha gives its cloudy edges,
 // and the mask is opaque up to its edge where the art ran off the 16:9 screen. Those opaque outer columns are faded here, in the mask's
 // blocks as they are uploaded (nxrt/tex_block_edit.h): alpha falls to 0 over the last kFadeShare of the texture's width at an edge whose
-// outermost column is opaque. The art then fades out however the game draws it (its masked material does not take the Pane::Draw path
+// outermost column is opaque, on the right only (the side the art meets the band; an opaque left edge would sit inside the screen). The art then fades out however the game draws it (its masked material does not take the Pane::Draw path
 // the Perch slices use). This port's own.
 constexpr float kFadeShare = 120.0f / 1480.0f;    // 120 layout units of the 1480-wide art
 constexpr int kBc3Unorm = 137, kBc3Srgb = 138;    // VkFormat
 constexpr struct { uint32_t w, h; } kFadeMasks[] = {{1194, 672}, {894, 738}, {1700, 1080}};   // Map_MaskImg00, 01, 02
 bool fade_on = false;                             // [fefw] ultrawide_map_edge = soft and no skip of `fade`
+// Masks are known by format and size, and only one whose left edge is see-through and right edge opaque is faded (an opaque picture of
+// the same size is left alone).
 
 void bc3_alpha_get(const uint8_t* b, uint8_t a[16]) {
     uint8_t pal[8] = {b[0], b[1]};
@@ -1364,8 +1371,17 @@ bool fade_edit(const nxrt::gfx::TexBlockReq& r, uint8_t* blk, size_t size, void*
     const uint32_t bw = (r.width + 3) / 4, bh = (r.height + 3) / 4;
     if (size < static_cast<size_t>(bw) * bh * 16 || r.width < 64) return false;
     const uint32_t fw = std::max<uint32_t>(4, static_cast<uint32_t>(r.width * kFadeShare + 0.5f));
+    {   // a mask, not an opaque picture: its left edge column has see-through texels (the clouds)
+        uint8_t a[16];
+        bool clear = false;
+        for (uint32_t by = 0; by < bh && !clear; ++by) {
+            bc3_alpha_get(blk + static_cast<size_t>(by) * bw * 16, a);
+            for (uint32_t y = 0; y < 4; ++y) clear = clear || (by * 4 + y < r.height && a[y * 4] < 128);
+        }
+        if (!clear) return false;
+    }
     bool any = false;
-    for (int side = 0; side < 2; ++side) {        // 0: left edge, 1: right edge
+    for (int side = 1; side < 2; ++side) {        // the right edge only (0 would be the left)
         const uint32_t edge_x = side ? r.width - 1 : 0;
         bool opaque = true;
         uint8_t a[16];
@@ -1380,14 +1396,17 @@ bool fade_edit(const nxrt::gfx::TexBlockReq& r, uint8_t* blk, size_t size, void*
             for (uint32_t bx = x0 / 4; bx <= (x1 - 1) / 4; ++bx) {
                 uint8_t* b = blk + (static_cast<size_t>(by) * bw + bx) * 16;
                 bc3_alpha_get(b, a);
+                bool changed = false;
                 for (uint32_t i = 0; i < 16; ++i) {
                     const uint32_t x = bx * 4 + i % 4;
                     if (x < x0 || x >= x1) continue;
                     const float e = (static_cast<float>(side ? r.width - 1 - x : x) + 0.5f) / static_cast<float>(fw);   // 0 at the edge
                     const float t = std::clamp(e, 0.0f, 1.0f), f = t * t * (3.0f - 2.0f * t);
-                    a[i] = static_cast<uint8_t>(a[i] * f + 0.5f);
+                    const uint8_t v = static_cast<uint8_t>(a[i] * f + 0.5f);
+                    changed = changed || v != a[i];
+                    a[i] = v;
                 }
-                bc3_alpha_put(b, a);
+                if (changed) bc3_alpha_put(b, a);   // blocks left as they are keep the game's own encoding
             }
         any = true;
         NXLOG_I(kTag, "ultrawide: world map art mask %ux%u: its opaque %s edge fades out over %u texels", r.width, r.height, side ? "right" : "left", fw);
@@ -2151,6 +2170,7 @@ void wide_remove() {
         if (id) hook_remove(id);
     w.hooks.clear();
     w.active = false;
+    if (fade_on) nxrt::gfx::set_texture_block_edit(nullptr), fade_on = false;   // textures already faded stay so until uploaded again
     Full& F = fl();   // [fefw] portrait_full
     if (F.hook) hook_remove(F.hook), F.hook = 0;
     if (F.wrapped) fn_register(w.base + kRegionGetRtti, F.rtti_orig), F.wrapped = false;   // rtti_orig stays for a call already in the wrap
