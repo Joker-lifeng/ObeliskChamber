@@ -115,7 +115,7 @@ struct WideInfo {
     int out_w = 0, out_h = 0;
     float k = 1.0f;                                  // the output's width over a 16:9 picture's of the same height
     float ptr_reach = 0.0f;                          // UI units the game pointer may go past each 16:9 edge ([fefw] ultrawide_hud)
-    static constexpr int kCounters = 20;
+    static constexpr int kCounters = 21;
     uint64_t counts[kCounters] = {};                 // times each hook did its work
     const char* names[kCounters] = {};
 };

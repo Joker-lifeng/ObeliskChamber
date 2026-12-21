@@ -133,11 +133,11 @@ constexpr uint32_t kInv540 = 0x3af2b9d6;          // 1/540: 1080 high
 constexpr uint32_t kOne = 0x3f800000;
 
 enum Counter { kCCamera, kCUi, kCBackdrop, kCScissor, kCMarker, kCEdge, kCFxOrtho, kCFxScissor, kCMovie, kCStatGraph, kCMapRoutes, kCSpot,
-               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCHud, kCPopup, kCSpotInfo, kCFxWorld, kCCount };
+               kCMinimap, kCGmapFx, kCUnitInfo, kCCull, kCHud, kCPopup, kCSpotInfo, kCFxWorld, kCStillPan, kCCount };
 constexpr const char* kCounterNames[kCCount] = {"camera",     "UI projection", "full-width pane",   "list scissor", "world marker",
                                                "off-screen marker", "2D effect", "2D effect scissor", "movie", "stat chart",
                                                "map batch", "map spot", "minimap icon", "world map effect", "unit info",
-                                               "small-object cull", "HUD layout", "battle popup", "spot info", "world 2D effect"};
+                                               "small-object cull", "HUD layout", "battle popup", "spot info", "world 2D effect", "panned still"};
 static_assert(kCCount == WideInfo::kCounters, "ObeliskChamber_game.h WideInfo::kCounters");
 
 struct Wide {
@@ -306,6 +306,18 @@ void log_full_screen(uint64_t pane, float pw, float ph) {
             static_cast<unsigned long long>(rdv<uint64_t>(pane) - ws().base));
 }
 
+// A full-screen picture panned or zoomed past the screen (an event still that moves) is still one: a 16:9-shaped picture, scaled the
+// same in x and y, that covers the whole layout wherever its centre is. Without this a still panned more than 20 units was stretched
+// sideways instead, and popped between the two as the pan crossed 20 (idea from the Super Ultrawide 32:9 mod's notes on panned stills;
+// no code taken). [fefw] ultrawide_skip = stillpan leaves it out.
+bool g_still_pan = false;
+bool panned_full_screen(float pw, float ph, float m00, float m11, float m03, float m13) {
+    if (!g_still_pan) return false;
+    const float sy = std::fabs(m11), w = pw * m00, h = ph * sy;
+    if (std::fabs(pw * 9.0f - ph * 16.0f) > 0.01f * pw * 9.0f || std::fabs(m00 - sy) > 0.01f * m00) return false;
+    return h >= 1070.0f && std::fabs(m03) <= (w - 1920.0f) * 0.5f + 20.0f && std::fabs(m13) <= (h - 1080.0f) * 0.5f + 20.0f;
+}
+
 void widen_pane(uint64_t pane, uint64_t info) {
     Wide& w = ws();
     if (rdv<uint32_t>(info + 0x10) != w.ui_scale) return;
@@ -325,7 +337,11 @@ void widen_pane(uint64_t pane, uint64_t info) {
     // A picture covering the whole layout in both directions and centred (an illustration, a loading or title screen) keeps its shape
     // instead of being stretched sideways by k ([fefw] ultrawide_images; technique from EmblemWeave cd38152, moistman7).
     const float ph = rdv<float>(pane + kPaneSize + 4), m11 = rdv<float>(m + 0x14), m13 = rdv<float>(m + 0x1c);
-    const bool full_screen = covers_width && std::fabs(ph * m11) >= 1070.0f && std::fabs(m13) <= 20.0f && std::fabs(m03) <= 20.0f;
+    const bool centred = std::fabs(ph * m11) >= 1070.0f && std::fabs(m13) <= 20.0f && std::fabs(m03) <= 20.0f;
+    const bool panned = !centred && hpos == 0 && (rdv<uint8_t>(pane + kPaneBase) & 0xc) == 0 && panned_full_screen(pw, ph, m00, m11, m03, m13);
+    const bool full_screen = covers_width && (centred || panned);
+    if (panned && first(kCStillPan))
+        NXLOG_I(kTag, "ultrawide: panned full-screen picture (%.0fx%.0f at %.0f,%.0f, scale %.2f) kept at its shape", pw, ph, m03, m13, m00);
     if (full_screen && image_mode() != ImageMode::Stretch) {
         if (image_mode() == ImageMode::Fill) {
             for (int i = 0; i < 4; ++i) wrv<float>(mv + 4 * i, rdv<float>(mv + 4 * i) * w.k);                 // x row
@@ -1249,7 +1265,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
     w.cam_aspect_num = static_cast<float>(9.0 * out_w / out_h);
     w.active = true;
     // [fefw] ultrawide_skip (debug): a comma-separated list of hook groups to leave out: camera, ui, backdrop, scissor, markers, fx, fxclip,
-    // fxworld, movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
+    // fxworld, stillpan, movie, statgraph, maproutes, minimap, gmapfx, unitinfo, cull, popup, spotinfo, hud
     std::string skip = "," + config_get_str("fefw", "ultrawide_skip", "") + ",";
     skip.erase(std::remove(skip.begin(), skip.end(), ' '), skip.end());
     auto on = [&](const char* g) { return skip.find(std::string(",") + g + ",") == std::string::npos; };
@@ -1278,6 +1294,7 @@ void wide_install(uint64_t base, int out_w, int out_h) {
         add(kLinesEnd, &hook_lines_end);
     }
     if (on("fx")) add(kFxOrtho, &hook_fx_ortho);
+    g_still_pan = on("stillpan");
     g_fx_world = on("fxworld") && g_build.wide.kFxWorldRet != 0;
     if (on("fx") && on("fxclip")) {
         add(kFxScissor1, &hook_fx_scissor);
