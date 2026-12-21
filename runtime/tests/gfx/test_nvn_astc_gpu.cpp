@@ -686,8 +686,8 @@ NXTEST(queued_texture_demoted_before_pump_is_dropped) {
 
 // ---- [nvn] gpu_standin_rows: the stand-in of a queued transcode, laid out compact (its big solid levels as their distinct block rows,
 // copied in row by row), puts the same blocks in the image as the whole-level stand-in. Two textures with the same storage content, one
-// queued with the switch off and one with it on; every level is read back before the pump runs. The validation layer checks the ~200
-// row copies.
+// queued with the switch off and one with it on; every level is read back before the pump runs, and the compact one's upload buffer
+// must be the smaller. The validation layer checks the ~250 row copies.
 NXTEST(queued_texture_compact_standin_matches_whole) {
     struct Restore {
         ~Restore() { config_set("nvn", "gpu_standin_rows", ""); }
@@ -704,14 +704,24 @@ NXTEST(queued_texture_compact_standin_matches_whole) {
         if (make_tex(whole, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(whole, blocks, expect_w) &&
             make_tex(compact, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(compact, blocks, expect_c)) {
             CHECK(expect_w == expect_c);   // the same storage content
+            // the upload-buffer bytes of each stand-in: the compact one must be the smaller (proves the compact layout ran; the 512, 256,
+            // 128, 64 and 32 levels are solid blocks, kept as their distinct rows)
+            const auto upload_bytes = [] { return gpu::counters().texture_upload_bytes.load(); };
             config_set("nvn", "gpu_standin_rows", "false");
+            const uint64_t b0 = upload_bytes();
             gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(whole.t.get(), f); });
+            const uint64_t bytes_w = upload_bytes() - b0;
             CHECK(gpu::astc_gpu_work());   // queued
             CHECK(read_image(*r.dev, whole.t.get(), whole.L, true, got_w));
             config_set("nvn", "gpu_standin_rows", "true");
+            const uint64_t b1 = upload_bytes();
             gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(compact.t.get(), f); });
-            CHECK(gpu::astc_gpu_work());
+            const uint64_t bytes_c = upload_bytes() - b1;
             CHECK(read_image(*r.dev, compact.t.get(), compact.L, true, got_c));
+            std::printf("    stand-in upload bytes: whole %llu, compact %llu\n", static_cast<unsigned long long>(bytes_w), static_cast<unsigned long long>(bytes_c));
+            CHECK(bytes_w > 0);
+            CHECK(bytes_c > 0);
+            CHECK(bytes_c < bytes_w);   // about 0.6 of it here (a 64-row source); a 2048 texture is about a fifth
             CHECK_EQ(got_w.size(), got_c.size());
             CHECK_EQ(got_w.size(), static_cast<size_t>(10));
             size_t same = 0;
