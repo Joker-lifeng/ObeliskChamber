@@ -214,6 +214,7 @@ void sanitize(Settings& s) {
     h.highlight_boost = std::clamp(h.highlight_boost, 0.0, 2.0);
     h.sdr_gamma = h.sdr_gamma <= 0 ? 0 : std::clamp(h.sdr_gamma, 1.8, 2.6);
     h.ui_nits = h.ui_nits <= 0 ? 0 : std::clamp(h.ui_nits, 40.0, 500.0);
+    h.gamut_expand = std::clamp(h.gamut_expand, 0.0, 1.0);
     s.extras.upscale.sharpness = std::clamp(s.extras.upscale.sharpness, 0.0, 1.0);
     s.extras.picture = extras::picture_clamped(s.extras.picture);
     s.audio.volume = std::clamp(s.audio.volume, 0.0, 2.0);
@@ -694,6 +695,8 @@ void hdr_group(Page& p) {
     tip("The brightness of ordinary white in the game, in nits; auto follows Windows' SDR content brightness when HDR is on there, else 203.");
     if (slider("Highlight boost", &h.highlight_boost, 0.0, 2.0, "%.2f")) mark(p);
     tip("0 keeps the game's SDR look up to its own white, 1 lets highlights reach the display's peak, 2 pushes them further.");
+    if (slider("Wider colour##hdr_gamut", &h.gamut_expand, 0.0, 1.0, "%.2f")) mark(p);
+    tip("0 keeps the game's colours; up to 1 lets strongly saturated colours reach past them on a wide-colour HDR display. Greys and skin stay.");
 
     const extras::HdrState hs = extras::hdr_state();
     ImGui::Text("HDR scene: %s, swapchain: %s, paper white %.0f nits, peak %.0f nits, peak ratio %.2f, display reports HDR: %s",
@@ -1114,11 +1117,22 @@ void color_group(Page& p) {
     tip("Below 0 pulls the darkest tones down to black (against a hazy, washed-out look); above 0 lifts them. White stays. 0 is the game's own.");
     changed |= slider("Gamma##pic_gamma", &c.gamma, 0.5, 2.0, "%.2f");
     tip("Mid-tone brightness: above 1 brightens, below 1 darkens. Black and white stay. 1 is the game's own.");
+    changed |= slider("Exposure##pic_exposure", &c.exposure, -2.0, 2.0, "%.2f stops");
+    tip("Brightness of the whole picture in camera stops; bright parts roll off instead of clipping. 0 is the game's own.");
+    changed |= slider("Shadows##pic_shadows", &c.shadows, -1.0, 1.0, "%.2f");
+    tip("Above 0 brightens the dark tones, below 0 deepens them; black stays black and mid-tones and highlights stay. 0 is the game's own.");
+    changed |= slider("Highlights##pic_highlights", &c.highlights, -1.0, 1.0, "%.2f");
+    tip("Above 0 brightens the bright tones, below 0 tames them; shadows and mid-tones stay. 0 is the game's own.");
+    changed |= slider("Highlight saturation##pic_hlsat", &c.highlight_saturation, 0.0, 2.0, "%.2f");
+    tip("Colour of the bright tones: below 1 they fade toward white, above 1 they keep more colour. 1 is the game's own.");
+    changed |= ImGui::Checkbox("Dither##pic_dither", &c.dither);
+    tip("Fine grain of one code value against banding in smooth gradients (skies, fog), where the colours were worked on.");
     if (changed) {
         extras::set_picture_live(c);
         mark(p);
     }
-    ImGui::TextDisabled(c.neutral() ? "Neutral: the picture is presented as the game drew it." : "Applies live; Apply and save keeps it.");
+    ImGui::TextDisabled(c.neutral() ? (c.dither ? "Neutral (dither only where the HDR picture is encoded)." : "Neutral: the picture is presented as the game drew it.")
+                                    : "Applies live; Apply and save keeps it.");
 }
 
 void graphics_page(Page& p) {

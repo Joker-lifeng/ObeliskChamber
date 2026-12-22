@@ -552,6 +552,7 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
                 }
                 return set_real(1.8, 2.6, &h.sdr_gamma);
             }
+            if (k == "gamut_expand") return set_real(0.0, 1.0, &h.gamut_expand);
             break;
         }
         case Sec::Upscale: {
@@ -621,6 +622,11 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
             if (k == "saturation") return set_real(0.0, 2.0, &c.saturation);
             if (k == "black") return set_real(-0.5, 0.25, &c.black);
             if (k == "gamma") return set_real(0.5, 2.0, &c.gamma);
+            if (k == "exposure") return set_real(-2.0, 2.0, &c.exposure);
+            if (k == "shadows") return set_real(-1.0, 1.0, &c.shadows);
+            if (k == "highlights") return set_real(-1.0, 1.0, &c.highlights);
+            if (k == "highlight_saturation") return set_real(0.0, 2.0, &c.highlight_saturation);
+            if (k == "dither") return set_bool(&c.dither);
             if (k == "colour_blind") {
                 const int i = extras::colour_blind_index(lower(v));
                 if (i < 0) {
@@ -1032,6 +1038,7 @@ std::string format_settings(const Settings& s) {
     kv("gt_tonemap", flag(s.extras.hdr.gt_tonemap));
     kv("sdr_gamma", s.extras.hdr.sdr_gamma > 0 ? num_exact(s.extras.hdr.sdr_gamma) : std::string("srgb"));
     kv("ui_nits", num_exact(s.extras.hdr.ui_nits));
+    kv("gamut_expand", num_exact(s.extras.hdr.gamut_expand));
 
     o += "\n[upscale]\n";
     kv("mode", kUpscaleWords[static_cast<int>(s.extras.upscale.mode)]);
@@ -1054,6 +1061,11 @@ std::string format_settings(const Settings& s) {
     kv("saturation", num_exact(s.extras.picture.saturation));
     kv("black", num_exact(s.extras.picture.black));
     kv("gamma", num_exact(s.extras.picture.gamma));
+    kv("exposure", num_exact(s.extras.picture.exposure));
+    kv("shadows", num_exact(s.extras.picture.shadows));
+    kv("highlights", num_exact(s.extras.picture.highlights));
+    kv("highlight_saturation", num_exact(s.extras.picture.highlight_saturation));
+    kv("dither", flag(s.extras.picture.dither));
     kv("colour_blind", extras::colour_blind_word(s.extras.picture.colour_blind));
     kv("colour_blind_strength", num_exact(s.extras.picture.colour_blind_strength));
     o += "\n[prompts]\n";

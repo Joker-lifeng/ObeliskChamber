@@ -368,6 +368,7 @@ const char* key_alt_sens();
 //              frame_generation (1/0)
 //   [latency]  mode (off auto on boost) log_timings (1/0)
 //   [picture]  contrast (0.5..1.5) saturation (0..2) black (-0.5..0.25) gamma (0.5..2), neutral 1 1 0 1; preset (neutral vivid) is read, not written
+//              exposure (-2..2 stops) shadows highlights (-1..1) highlight_saturation (0..2), neutral 0 0 0 1; dither (1/0)
 //              colour_blind (off protanopia deuteranopia tritanopia) colour_blind_strength (0..1)
 //   [audio]    volume (0..2, above 1 a limited boost) mute_unfocused (1/0) mono (1/0) device (default or part of an output device's name)
 //   [prompts]  style = switch|xbox|playstation|keyboard|auto   (which button icons the game's prompts show; auto, the default, follows the last used input device)
