@@ -38,7 +38,7 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 | **An ultrawide monitor** | Pick your output in the 21:9 or 32:9 group; `[fefw] ultrawide_images` = `fill` or `fit` | `fill` crops full-screen pictures to cover the screen, `fit` keeps them whole with bars |
 | **An HDR TV or monitor** | `[hdr] mode = native` | The game's own HDR picture, as on a Switch 2 on an HDR TV |
 | **A 120 Hz or faster display** | `[fefw] fps120 = 1` (F1 > Frame rate) | `frame_fixes` keeps capes, hair, physics, dialogue typing and the map at their real speed at 60 and 120 fps |
-| **A handheld PC** (Steam Deck, ROG Ally, Legion Go, MSI Claw) | The **Handheld** graphics preset; a new install picks it by itself on the ones it recognizes. **Low** if it is still too slow | 3D at 540p, as the console's own handheld mode, with lighter shadows and effects. Not measured on a handheld yet, so please tell us how it runs |
+| **A handheld PC** (Steam Deck, ROG Ally, Legion Go, MSI Claw) | The **Handheld** graphics preset; a new install picks it by itself on the ones it recognizes. **Low** if it is still too slow. Docked to a 4K TV, or on the first Legion Go's 2560x1600 screen, set `[fefw] output = 1080p` | 3D at 540p, as the console's own handheld mode, with lighter shadows and effects. Outputs above 1080p render at half their size, which is more than 540p. Not measured on a handheld yet, so please tell us how it runs |
 
 ## Mods
 

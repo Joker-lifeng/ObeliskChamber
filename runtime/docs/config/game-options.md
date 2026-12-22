@@ -62,7 +62,7 @@ Medium, High, Ultra. A preset is not a key: picking one writes the seven keys be
 **Handheld** follows the console's handheld mode, which draws 3D at 960x540 for a 1080p output: `render_ratio = handheld` gives 75% on a 720p
 output (a Steam Deck's 1280x800 screen) and 50% on 1080p and larger ones, and follows the display with `output = screen`. The launcher's first
 Set up picks this preset on a handheld PC it recognizes (`launcher/src-tauri/src/handheld.rs`, the boards of `[host] handheld`), unless one of
-the seven keys is already set. Nobody has measured it on a handheld yet.
+the seven keys is already set, and Recomp Options' Restore Defaults goes back to it there. Nobody has measured it on a handheld yet.
 
 Recomp Options and the F1 menu apply the first three to the running game at once (two short pauses while the game rebuilds its render
 targets); the four detail keys edit the game's graphics data files and apply at the next start.

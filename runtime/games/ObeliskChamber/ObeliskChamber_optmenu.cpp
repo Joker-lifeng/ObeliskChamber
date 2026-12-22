@@ -48,6 +48,7 @@
 #include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
+#include "nxrt/host_device.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
 #include "nxrt/input_source.h"
@@ -1465,9 +1466,17 @@ bool row_shown(const Row& r) {
 // Every row back to its default. The rows over ObeliskChamber.ini keys know theirs; the others are the play settings' own defaults.
 void reset_all() {
     int changed = 0;
+    // a handheld PC goes back to the Handheld preset, what the launcher's first Set up gives it (launcher/src-tauri/src/settings.rs)
+    const GraphicsPreset* preset = nullptr;
+    if (host_is_handheld())
+        for (const GraphicsPreset& p : kGraphicsPresets)
+            if (!std::strcmp(p.name, "Handheld")) preset = &p;
     for (const Row& r : kRows) {
         if (!r.sec) continue;
-        const std::string want = norm(r.def);
+        const char* def = r.def;
+        for (int k = 0; preset && k < 7; ++k)
+            if (!std::strcmp(r.sec, "fefw") && !std::strcmp(r.key, kPresetKeys[k])) def = preset_value(*preset, k);
+        const std::string want = norm(def);
         for (int i = 0; i < r.n; ++i)
             if (norm(r.vals[i]) == want && row_get(r) != i) {
                 row_set(r, i);      // writes the key and applies it to the running game where the row can
