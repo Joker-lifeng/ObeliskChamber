@@ -33,8 +33,9 @@ ExeStamp exe_stamp();
 // Checks `s` against this exe and its lifted modules and puts it in place. False with *why set: nothing was changed.
 bool mod_swap_apply(const NxSwap& s, std::string* why);
 
-// The DLL that <exe name>.swap next to the exe names, if there is such a file (Set up writes it when the installed mods change code):
-// loaded and applied. False with *why set when it can't be: the game must not start then, its patched files need that code.
-bool mod_swap_load(std::string* why);
+// The DLL that <exe name>.swap next to the exe and mod_swap.txt in `exefs` (UTF-8), the folder of the game's code files, both name: loaded and
+// applied. Set up writes both when the installed mods change code, and neither otherwise. False with *why set when the DLL can't be used, or when
+// the two differ or one is missing: the game must not start then, its patched files need that code.
+bool mod_swap_load(const std::string& exefs, std::string* why);
 
 }  // namespace nxrt

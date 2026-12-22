@@ -28,11 +28,12 @@ def exe_file(path, time):
 
 
 class SetUp:
-    """Set up in a folder of its own. mods: {name: its bytes}; other: a mod that changes sdk; refuse: what the lifter says about the mods."""
+    """Set up in a folder of its own. mods: {name: its bytes}; other: a mod that changes sdk; refuse: what the lifter says about the mods;
+    fail: what the DLL's compiler says; gone: an antivirus takes the DLL."""
 
     def __init__(self, game, options):
         self.game, self.mods, self.other, self.refuse, self.fail, self.links = game, {}, False, None, None, 0
-        self.ran, self.said, self.exefs = [], None, os.path.join(game, 'dump')
+        self.ran, self.said, self.exefs, self.gone = [], None, os.path.join(game, 'dump'), False
         os.makedirs(self.exefs)
         self.options(options)
         for n in ('verify', 'pick_variant', 'tool_stamp', 'collect_exefs_patches', 'collect_module_patches', 'collect_mod_sites', 'apply_mod_patches',
@@ -140,6 +141,8 @@ class SetUp:
         os.makedirs(obj, exist_ok=True)
         with open(os.path.join(obj, 'mod_swap.dll'), 'w', encoding='utf-8') as o:
             o.write(repr((f.exe_header(exe), sorted(self.mods.items()))))
+        if self.gone:
+            os.remove(os.path.join(obj, 'mod_swap.dll'))
         return os.path.join(obj, 'mod_swap.dll')
 
     def progress(self, *a):
@@ -157,14 +160,16 @@ class SetUp:
             assert f.main() == code, self.said
         finally:
             sys.argv = argv
-        return self.ran, self.loaded()
+        return self.ran, None if code else self.loaded()
 
     def loaded(self):
         try:
             with open(os.path.join(self.game, 'ObeliskChamber.swap'), encoding='utf-8') as i:
                 name = i.read().splitlines()[-1]
         except FileNotFoundError:
+            assert not os.path.exists(os.path.join(self.game, 'exefs', 'mod_swap.txt'))
             return None
+        assert f.read_swap(os.path.join(self.game, 'exefs', 'mod_swap.txt')) == name
         with open(os.path.join(self.game, 'mod_swap', name), encoding='utf-8') as i:
             return i.read()
 
@@ -201,17 +206,19 @@ def flows(game):
     assert s.current() == bad and s.run() == (['delta ' + one, 'dll'], first) and s.current()[0]
     os.remove(dll)
     assert s.current() == bad and s.run() == (['delta ' + one, 'dll'], first) and s.current()[0]
-    for text in (None, '', '# only this\n', 'other.dll\n'):
-        os.remove(swap)
-        if text is not None:
-            with open(swap, 'w', encoding='utf-8') as o:
-                o.write(text)
-        assert s.current() == bad and s.run() == ([], first) and s.current()[0], text
+    for path in (swap, os.path.join(game, 'exefs', 'mod_swap.txt')):
+        for text in (None, '', '# only this\n', 'other.dll\n'):
+            os.remove(path)
+            if text is not None:
+                with open(path, 'w', encoding='utf-8') as o:
+                    o.write(text)
+            assert s.current() == bad and s.run() == ([], first) and s.current()[0], (path, text)
 
     # stopped after the first of the game's files changed: never current, also when the player goes back to the mods from before
     write_lifted_sites, s.mods = f.write_lifted_sites, {'a': '2'}
     f.write_lifted_sites = lambda *a: 1 / 0
     s.run(1)
+    assert f.read_swap(swap) != f.read_swap(os.path.join(game, 'exefs', 'mod_swap.txt'))       # so the runtime doesn't start the game
     f.write_lifted_sites, s.mods = write_lifted_sites, {'a': '1'}
     assert s.current() == bad and s.run() == ([], first) and s.live() == one
     s.mods = {}
@@ -234,19 +241,41 @@ def flows(game):
     s.other = False
     assert s.run() == (['delta ' + one, 'lift game', 'link', 'dll'], s.dll())
 
-    # a DLL that can't be built leaves the finished build as it was, with the exe already linked or not
+    # a DLL that can't be built (or that an antivirus takes at once): the mods go into the exe, with the one without them already linked or not
     s.mods, s.refuse = {'a': '9'}, 'no'
     s.run()
-    s.mods, s.refuse, s.fail = {'a': '3'}, None, 'compiler'
-    exe = f.sha256(os.path.join(game, 'ObeliskChamber.exe'))
-    assert s.run(1)[0] == ["delta game[('a', '3')]", 'lift game', 'link', 'dll']
-    assert f.sha256(os.path.join(game, 'ObeliskChamber.exe')) == exe and s.live() == nine and s.loaded() is None
-    s.fail = None
+    for how in ('fail', 'gone'):
+        s.mods, s.refuse = {'a': '3'}, None
+        setattr(s, how, 'compiler')
+        three = "game[('a', '3')]"
+        assert s.run() == (['delta ' + three, 'lift game', 'link', 'dll', 'lift ' + three, 'link'], None)
+        assert s.live() == three and s.current()[0]
+        setattr(s, how, None)
+        s.mods = {'a': '4'}
+        assert s.run() == (["delta game[('a', '4')]", 'lift game', 'link', 'dll'], s.dll())
+        setattr(s, how, 'compiler')
+        s.mods = {'a': '5'}
+        assert s.run() == (["delta game[('a', '5')]", 'dll', "lift game[('a', '5')]", 'link'], None) and s.current()[0]
+        setattr(s, how, None)
+    s.mods = {'a': '3'}
     assert s.run()[1] == s.dll()
-    before = s.loaded()
-    s.mods, s.fail = {'a': '4'}, 'compiler'
-    assert s.run(1) == (["delta game[('a', '4')]", 'dll'], before)
-    s.fail = None
+
+    # taken from mod_swap/ before Set up is over: it says so, and the next one makes it again
+    prune_swaps, s.mods = f.prune_swaps, {'a': '6'}
+
+    def taken(game_, name, new_exe):
+        os.remove(os.path.join(game, 'mod_swap', name))
+        prune_swaps(game_, name, new_exe)
+    f.prune_swaps = taken
+    s.run(1)
+    assert s.said[0] == 'error' and 'antivirus' in s.said[1] and '"mod_swap" to false' in s.said[1], s.said
+    f.prune_swaps = prune_swaps
+    assert s.current() == bad and s.run() == (["delta game[('a', '6')]", 'dll'], s.dll()) and s.current()[0]
+
+    # the launcher's Rebuild (no done.json): a new DLL too, also for an exe that comes out the same
+    os.remove(os.path.join(game, 'build', 'done.json'))
+    s.links -= 1
+    assert s.run() == (["delta game[('a', '6')]", 'lift game', 'link', 'dll'], s.dll())
 
     # an exe that is not the one Set up made
     exe_file(os.path.join(game, 'ObeliskChamber.exe'), 99)

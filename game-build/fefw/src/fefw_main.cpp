@@ -991,7 +991,7 @@ int fefw_run(int argc, char** argv) {
 
     // The functions the installed mods change, from the DLL Set up built for them (nxrt/mod_swap.h); nothing without one. The patched
     // main is mapped by now, so the game can't go on without its code.
-    if (std::string why; !nxrt::mod_swap_load(&why))
+    if (std::string why; !nxrt::mod_swap_load(exefs, &why))
         die("The code of the installed mods can't be used: %s.\n\nPress Set up in the launcher to build it again. If that doesn't help, an antivirus "
             "may be holding the file back, or set \"mod_swap\" to false in build_options.json and press Set up: the mods are then built into the game.", why.c_str());
 

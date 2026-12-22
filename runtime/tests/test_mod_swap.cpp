@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 NXTEST_GROUP(mod_swap)
@@ -155,6 +157,39 @@ NXTEST(refused_changes_nothing) {
     g_res_b(&c, 3);
     CHECK_EQ(c.x[1], uint64_t(8));
     CHECK(nxrt::fn_lookup(kBase + 0x2000) == nullptr);
+}
+
+NXTEST(records_must_agree) {
+    // <exe>.swap next to this test's exe and mod_swap.txt in an exefs folder: one alone, or two names, never starts the game
+    namespace stdfs = std::filesystem;
+    wchar_t exe[MAX_PATH];
+    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH) != 0);
+    const stdfs::path record = stdfs::path(exe).replace_extension(L".swap");
+    const stdfs::path exefs = stdfs::temp_directory_path() / (L"nxrt_mod_swap_" + std::to_wstring(GetCurrentProcessId()));
+    const stdfs::path note = exefs / "mod_swap.txt";
+    stdfs::create_directories(exefs);
+    const auto put = [](const stdfs::path& p, const char* text) {
+        stdfs::remove(p);
+        if (text) std::ofstream(p, std::ios::binary) << text;
+    };
+    const struct { const char *swap, *note, *says; } cases[] = {
+        {nullptr, nullptr, nullptr},
+        {nullptr, "# x\nno-such.dll\n", "missing"},
+        {"no-such.dll\n", nullptr, "different mods"},
+        {"no-such.dll\n", "other.dll\n", "different mods"},
+        {"# x\r\nno-such.dll\r\n", "no-such.dll\n", "can't be loaded"},
+        {"# only this\n", "no-such.dll\n", ".swap file next to the exe can't be read"},
+        {"no-such.dll\n", "../no-such.dll\n", "mod_swap.txt in the exefs folder can't be read"},
+    };
+    for (const auto& t : cases) {
+        put(record, t.swap);
+        put(note, t.note);
+        std::string why;
+        CHECK_EQ(nxrt::mod_swap_load(exefs.string(), &why), !t.says);
+        CHECK_MSG(t.says ? why.find(t.says) != std::string::npos : why.empty(), why.c_str());
+    }
+    put(record, nullptr);
+    stdfs::remove_all(exefs);
 }
 
 NXTEST(jumps_are_taken_back) {

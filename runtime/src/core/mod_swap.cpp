@@ -61,6 +61,18 @@ std::vector<uint64_t> exe_functions() {
     return v;
 }
 
+// The DLL a record of Set up names; empty when there is no such file, "?" when it can't be read. The name is a file in mod_swap/, never a
+// path elsewhere.
+std::string read_record(const std::filesystem::path& file) {
+    std::error_code ec;
+    if (!std::filesystem::exists(file, ec) && !ec) return {};
+    std::string name;
+    std::ifstream f(file);
+    while (std::getline(f, name) && (name.empty() || name[0] == '#')) {}
+    if (!name.empty() && name.back() == '\r') name.pop_back();
+    return name.empty() || name[0] == '#' || name.find_first_of("/\\:") != std::string::npos ? "?" : name;
+}
+
 }  // namespace
 
 ExeStamp exe_stamp() {
@@ -118,20 +130,17 @@ bool mod_swap_apply(const NxSwap& s, std::string* why) {
     return true;
 }
 
-bool mod_swap_load(std::string* why) {
+bool mod_swap_load(const std::string& exefs, std::string* why) {
     namespace stdfs = std::filesystem;
     std::wstring exe(32768, L'\0');                // the longest path Windows has
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     const stdfs::path record = stdfs::path(exe).replace_extension(L".swap");
-    std::error_code ec;
-    if (!stdfs::exists(record, ec) && !ec) return true;
+    const std::string name = read_record(record), files = read_record(stdfs::u8path(exefs) / "mod_swap.txt");
+    if (name.empty() && files.empty()) return true;
+    if (name == "?" || files == "?") return fail(why, "%s can't be read", name == "?" ? "the .swap file next to the exe" : "mod_swap.txt in the exefs folder");
+    if (name.empty()) return fail(why, "the .swap file next to the exe is missing");
+    if (name != files) return fail(why, "the exe and the game's files are set up for different mods (Set up was stopped before it finished?)");
     const auto t0 = std::chrono::steady_clock::now();
-    std::string name;
-    std::ifstream f(record);
-    while (std::getline(f, name) && (name.empty() || name[0] == '#')) {}
-    if (!name.empty() && name.back() == '\r') name.pop_back();
-    // the record names a file in mod_swap/ next to it, never a path elsewhere
-    if (name.empty() || name[0] == '#' || name.find_first_of("/\\:") != std::string::npos) return fail(why, "the .swap file next to the exe can't be read");
     const stdfs::path file = record.parent_path() / L"mod_swap" / name;
     HMODULE dll = LoadLibraryExW(file.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!dll) return fail(why, "mod_swap\\%s can't be loaded (error %lu)", name.c_str(), GetLastError());
@@ -141,6 +150,11 @@ bool mod_swap_load(std::string* why) {
         FreeLibrary(dll);
         return false;
     }
+    // no function outside the DLL is one of its: guest_function_of takes the nearest one below an address
+    const auto* image = reinterpret_cast<const uint8_t*>(dll);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    fn_add_host(0, reinterpret_cast<GuestFn>(reinterpret_cast<uint64_t>(image)));
+    fn_add_host(0, reinterpret_cast<GuestFn>(reinterpret_cast<uint64_t>(image) + nt->OptionalHeader.SizeOfImage));
     NXLOG_I(kTag, "%s in place (%.1f ms)", name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;
 }
