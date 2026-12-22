@@ -804,6 +804,7 @@ def make_env(spec):
         load_sites(spec['sites'], env)
     env.ends = dict(spec['ends'])
     env.starts = sorted(env.ends)
+    env.site_boxes = [tuple(b) for b in spec.get('site_boxes') or ()]
     env.jt = {int(k): v for k, v in spec['jt'].items()}
     env.tailbr = set(spec.get('tailbr', ()))
     env.nonabi = frozenset(spec.get('nonabi', ()))
@@ -848,18 +849,24 @@ def _worker_init(spec):
 def _worker_scan(entries):
     """entries: [(entry, end or None)]; an end given here replaces the one the worker's spec has (discovery shortens them)."""
     env = _worker_env
-    env.wanted = collections.OrderedDict()
+    wanted = collections.OrderedDict()
     total = bad = 0
     alien = {}
+    boxes = getattr(env, 'site_boxes', ())
+    by = []                               # (target, source) for the targets inside a function holding a mod's midhook
     for a, end in entries:
         if end is not None:
             env.ends[a] = end
+        env.wanted = collections.OrderedDict()
         t, n, b, _ = lift_function(env, a)
         total += n
         bad += len(b)
         if 'nvlocal' in env.opt:
             alien[a] = (env.last_cs_alien, [int(x, 16) for x in _DIRECT_CALL.findall(t)])
-    return total, bad, list(env.wanted), alien
+        if boxes:
+            by += [(w, a) for w in site_pieces(env.wanted, boxes)]
+        wanted.update(env.wanted)
+    return total, bad, list(wanted), alien, by
 
 
 def _worker_text(entries):
@@ -943,13 +950,14 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     # them (each stays in its containing function's unit). So a mod's sites leave funcs.h and the split as they are, and Set up
     # recompiles only the units whose code they change instead of all of main. Our own main.sites midhooks are lifted as before,
     # so a build without mod sites is unchanged.
-    # The entries discovery then finds inside the function that holds a mod's midhook count as made by the site too: the new function
-    # runs to that function's end, its branches back into the code before the hook become found entries there (none of them is
-    # one in the build without the site, unless something outside branches there as well; then funcs.h changes and every unit
-    # recompiles, as before this change). See mod_site_containers / site_pieces.
+    # The entries discovery then finds inside a function that holds a mod's midhook count as made by the site too, when only the
+    # site's function and other such entries branch there: the site's function runs to that function's end, and its branches back
+    # into the code before the hook become found entries (made_by_sites). An entry something else branches to (our own midhook in
+    # the same function, a cold part, another function) is one in the build without the mod as well and stays in funcs.h.
     env.site_made = set()
     mods = getattr(env, 'mod_sites', set())
-    containers = mod_site_containers(env.ends, sorted(a for k, a in mods if k == 'midhook'))
+    containers = mod_site_containers({a: e for a, e in env.ends.items() if a not in set(mod_entries)},
+                                     sorted(a for k, a in mods if k == 'midhook'))
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
@@ -979,7 +987,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
+    spec = dict(spec, site_boxes=containers, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
@@ -1002,17 +1010,20 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                 env.ends[a] = order[i] if i < len(order) else env.text_hi
             pending = sorted(set(pending) | set(late))
         alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
+        wanted_by = collections.defaultdict(set)   # target inside a function holding a mod's midhook -> the functions branching there
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
             tick = max(1, len(parts) // 10)
-            for i, (n, b, wanted, al) in enumerate(mapper(_worker_scan, parts)):
+            for i, (n, b, wanted, al, by) in enumerate(mapper(_worker_scan, parts)):
                 if len(parts) >= 20 and (i + 1) % tick == 0:   # a sign of life (fefw_build.py restarts a silent lift)
                     log('discovery: %d of %d batches  (%.1fs)' % (i + 1, len(parts), time.time() - t0))
                 total += n
                 bad += b
                 alien_of.update(al)
+                for w, src in by:
+                    wanted_by[w].add(src)
                 new.update(w for w in wanted if w not in known and env.is_code(w))
             all_funcs += [a for a in pending if a not in listed]
             listed.update(pending)
@@ -1031,7 +1042,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                     env.ends[a] = end
             pending = sorted(new | set(again))
         all_funcs.sort()
-        env.site_made |= site_pieces(found - set(seeds) - set(mod_entries), containers)
+        env.site_made = made_by_sites(env.site_made, site_pieces(found - set(seeds) - set(mod_entries), containers), wanted_by)
         # Entries a plain branch reaches, with the caller's temporaries live (opt.temps_local): what discovery found (no listed
         # function starts there) and the functions the hook sites make of their addresses. An entry hook on a real function entry
         # is in the set too, and so is a real function that only tail calls reach: a branch there then syncs x9..x17 as well,
@@ -1142,6 +1153,18 @@ def site_pieces(found, containers):
         if i >= 0 and w < containers[i][1]:
             out.add(w)
     return out
+
+
+def made_by_sites(hooks, pieces, wanted_by):
+    """The functions that exist only because of the mods' sites: of the mods' midhook functions (hooks) and the found entries inside
+    the functions holding them (pieces), those that nothing else branches to (wanted_by: target -> the functions branching there).
+    One that something outside the set branches to would be a function in the build without the mods too."""
+    made = set(hooks) | set(pieces)
+    while True:
+        drop = {w for w in made if any(src not in made for src in wanted_by.get(w, ()))}
+        if not drop:
+            return made
+        made -= drop
 
 
 def split_units(funcs, sizes, shards, made=()):
