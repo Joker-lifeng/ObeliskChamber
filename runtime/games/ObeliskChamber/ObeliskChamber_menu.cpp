@@ -676,6 +676,12 @@ void output_size(const std::string& v, bool wide, int* w, int* h) {
             *w = fw & ~1;
             *h = (fw * 9 / 16) & ~1;
         }
+    } else if (o == "screen") {
+        platform::desktop_pixel_size(w, h);
+        if (*w > 0 && *h > 0) {
+            if (!(wide && wide_aspect(*w, *h))) *w = std::min(*w, *h * 16 / 9), *h = *w * 9 / 16;
+            *w &= ~3, *h &= ~3;
+        }
     } else std::sscanf(o.c_str(), "%dx%d", w, h);
     if (wide && *w > 0 && *h > 0 && static_cast<double>(*w) * 9.0 * 1.01 < static_cast<double>(*h) * 16.0) *h = (*w * 9 / 16) & ~1;
     if (wide && wide_aspect(*w, *h) && (*w > 3840 || *h > 2160)) {   // the shape within the 3840x2160 window textures
@@ -685,17 +691,16 @@ void output_size(const std::string& v, bool wide, int* w, int* h) {
     }
 }
 
-// Graphics preset: writes output size, render scale, shadow resolution, quality and the detail keys together (ObeliskChamber_presets.h).
-// The row shows the preset the keys hold now, Custom when they hold anything else.
+// Graphics preset: writes render scale, shadow resolution and quality together (ObeliskChamber_presets.h). The row shows the preset the
+// three keys hold now, Custom when they hold anything else.
 void preset_row(Menu& m) {
-    const IniKey* keys[kPresetKeyCount];
-    for (int i = 0; i < kPresetKeyCount; ++i) keys[i] = ini_key("fefw", kPresetKeys[i]);
+    const IniKey* keys[7];
+    for (int i = 0; i < 7; ++i) keys[i] = ini_key("fefw", kPresetKeys[i]);
     row(m, "Graphics preset", When::Live,
-        "Sets Output size, Render scale, Shadow resolution, Quality and the four detail rows below together. Low: 720p, 1024 shadows, "
-        "handheld effects, reduced reflections, no ambient occlusion, simpler crowds and scenery. Console: the console's picture, 1440p drawn "
-        "from 720p (the defaults). Medium: 1080p. High: 1440p, docked effects. Ultra: 4K, docked effects. All but Console render at 100%: "
-        "lower Render scale for more frames. An ultrawide output keeps its shape. Output size and the detail rows apply at the next start. "
-        "Changing one of them afterwards shows Custom. The upscaler is not touched.");
+        "Sets Render scale, Shadow resolution, Quality and the four detail rows below together. Low: 50% render, 1024 shadows, handheld "
+        "effects, reduced reflections, no ambient occlusion, simpler crowds and scenery (the detail rows apply at the next start). Medium: the "
+        "console's settings (the defaults). High: 67% render, docked effects. Ultra: native render (DLAA), docked "
+        "effects. Changing one of them afterwards shows Custom. Output size and the upscaler are not touched.");
     for (const IniKey* k : keys)
         if (env_locked(*k)) return;
     static const char* names[kGraphicsPresetCount];
@@ -703,12 +708,11 @@ void preset_row(Menu& m) {
     int idx = graphics_preset_current();
     if (combo(m, "##preset", &idx, names, kGraphicsPresetCount, "Custom")) {
         const GraphicsPreset& p = kGraphicsPresets[idx];
-        const std::string output_was = ini_now(*keys[0]);
-        for (int i = 0; i < kPresetKeyCount; ++i) ini_put(m, *keys[i], preset_value(p, i, output_was), false);
-        live_rebuild();   // one rebuild for the three live ones; the output and the detail keys apply at the next start
-        NXLOG_I(kTag, "graphics preset %s: output %s, render_ratio %s, shadow_size %s, quality %s, reflections %s, ambient_occlusion %s, crowd_detail %s, scenery_detail %s", p.name,
-                preset_output(p, output_was).c_str(), p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail);
-        notify(m, std::string(tr("Graphics preset")) + ": " + tr(p.name) + (ini_pending(m, *keys[0]) ? std::string("  (") + tr("output size on restart") + ")" : std::string()));
+        for (int i = 0; i < 7; ++i) ini_put(m, *keys[i], preset_value(p, i), false);
+        live_rebuild();   // one rebuild for the three live ones; the detail keys apply at the next start
+        NXLOG_I(kTag, "graphics preset %s: render_ratio %s, shadow_size %s, quality %s, reflections %s, ambient_occlusion %s, crowd_detail %s, scenery_detail %s", p.name,
+                p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail);
+        notify(m, std::string(tr("Graphics preset")) + ": " + tr(p.name));
     }
 }
 
@@ -716,6 +720,7 @@ void preset_row(Menu& m) {
 void wide_notes() {
     int ow = 0, oh = 0;
     const bool wide_on = lower(ini_now(*ini_key("fefw", "ultrawide"))) != "off";
+    if (!wide_on && lower(ini_now(*ini_key("fefw", "output"))) == "screen") return;   // fitted to 16:9 then, not stretched
     output_size(ini_now(*ini_key("fefw", "output")), true, &ow, &oh);   // true: the shape as asked for
     const bool out_wide = ow > 0 && oh > 0 && wide_aspect(ow, oh);
     int mw = 0, mh = 0;
@@ -740,8 +745,8 @@ void wide_notes() {
 
 void resolution_group(Menu& m) {
     section("Resolution");
-    ImGui::TextWrapped("%s", tr("Output size and Ultrawide apply on restart (the game builds its picture size once), also when a preset sets them. "
-                                "Render scale, shadows and quality apply at once, with a short pause while the game rebuilds its render targets."));
+    ImGui::TextWrapped("%s", tr("Output size and Ultrawide apply on restart (the game builds its picture size once). The preset, render scale, "
+                                "shadows and quality apply at once, with a short pause while the game rebuilds its render targets."));
     if (begin_rows("res")) {
         preset_row(m);
         // the output: the entries, or a WxH from the ini shown as it is
@@ -750,9 +755,10 @@ void resolution_group(Menu& m) {
             const std::string v = lower(ini_now(out));
             const char* cur = v == "4k" ? "2160p" : v.c_str();
             row(m, "Output size", When::Restart,
-                "The size the game renders its picture, UI and post effects at (its DLSS output), not the window's size. For an ultrawide "
-                "monitor pick a 21:9 or 32:9 size, or This monitor, and keep Ultrawide on Auto; Borderless fullscreen (Display) then fills the "
-                "screen. Up to 3840 x 2160; a larger size keeps its shape and is drawn smaller. The window scales it (Display > Scaling to the window).");
+                "The size the game renders its picture, UI and post effects at (its DLSS output), not the window's size. Screen Resolution "
+                "follows the display the game starts on. For an ultrawide monitor pick that or a 21:9 or 32:9 size, and keep Ultrawide on "
+                "Auto; Borderless fullscreen (Display) then fills the screen. Up to 3840 x 2160; a larger size keeps its shape "
+                "and is drawn smaller. The window scales it (Display > Scaling to the window).");
             if (!env_locked(out)) {
                 const OutputList& ol = output_list();
                 const int n = static_cast<int>(ol.vals.size());

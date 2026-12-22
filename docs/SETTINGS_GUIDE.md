@@ -28,7 +28,7 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 
 | If you have... | Try | Why |
 |---|---|---|
-| **A slower GPU** (GTX 10 / 16 series, RX 500 / 5000, an integrated GPU, a handheld PC) | The **Low** graphics preset; `[dlss] upscaler` = FSR 3 or DLSS if you have the files; dynamic resolution | Low draws at 720p, lowers shadows to 1024, uses the handheld quality and turns down reflections, ambient occlusion, crowd and scenery detail |
+| **A slower GPU** (GTX 10 / 16 series, RX 500 / 5000, an integrated GPU, a handheld PC) | The **Low** graphics preset; `[dlss] upscaler` = FSR 3 or DLSS if you have the files; dynamic resolution | Low renders at half size per side, lowers shadows to 1024, uses the handheld quality and turns down reflections, ambient occlusion, crowd and scenery detail |
 | **Little video memory** (6 GB or less) | Keep `[gfx] texture_detail`, `astc_bc` and `residency` at `auto`; lower `[fefw] shadow_size` | The `auto` values already halve the largest textures and store opaque ones at half size on small cards |
 | **A 4-core CPU, or an older one without FMA3** | Leave the CPU keys at `auto`. If loading still stutters, try `[nvn] compile_pace_ms = 12` | `replay_threads`, `gpl_cold` and the compile thread counts already scale down on small CPUs (`wait_spin` is now on with 4 cores and SMT: it measured faster there). Set up builds the compatible game code for CPUs without FMA3 by itself |
 | **A fast CPU with 8 or more cores** | Nothing: `wait_spin` and `replay_threads = 2` are on for you | |
@@ -38,7 +38,7 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 | **An ultrawide monitor** | Pick your output in the 21:9 or 32:9 group; `[fefw] ultrawide_images` = `fill` or `fit` | `fill` crops full-screen pictures to cover the screen, `fit` keeps them whole with bars |
 | **An HDR TV or monitor** | `[hdr] mode = native` | The game's own HDR picture, as on a Switch 2 on an HDR TV |
 | **A 120 Hz or faster display** | `[fefw] fps120 = 1` (F1 > Frame rate) | `frame_fixes` keeps capes, hair, physics, dialogue typing and the map at their real speed at 60 and 120 fps |
-| **Linux / Steam Deck** | The **Low** preset (a new install starts on it when the screen is smaller than 1920x1080) | It draws at 720p, about the Deck's screen size, and the Deck's GPU is in the integrated-GPU group above |
+| **Linux / Steam Deck** | The **Low** preset, or **Medium** with a lower render scale | The Deck's GPU is in the integrated-GPU group above |
 
 ## Mods
 
@@ -71,27 +71,23 @@ Being tested (off by default, for mods that behave differently here than on Eden
 ## Graphics presets
 
 A preset is not a key of its own. Picking one (launcher **Picture** tab, F1 **Graphics**, or Recomp Options **Graphics**) writes
-the eight keys below. If you change one of them yourself, the menus show **Custom**.
+the seven keys below. If you change one of them yourself, the menus show **Custom**.
 
-Every preset but Console renders at 100% of its output size. For more frames lower **Render Scale** in the game (it changes at once);
-the output size and the detail settings change at the next start. On an ultrawide output a preset keeps the shape and sets the height.
-
-| Key (`[fefw]`) | Low | Console (the defaults) | Medium | High | Ultra |
-|---|---|---|---|---|---|
-| `output` | 720p | console (1440p) | 1080p | 1440p | 2160p |
-| `render_ratio` | 1.0 | 0 (the game's own, 0.5) | 1.0 | 1.0 | 1.0 |
-| `shadow_size` | 1024 | 0 (2048) | 0 (2048) | 2048 | 2048 |
-| `quality` | handheld | console | console | docked | docked |
-| `reflections` | reduced | full | full | full | full |
-| `ambient_occlusion` | 0 | 1 | 1 | 1 | 1 |
-| `crowd_detail` | reduced | full | full | full | full |
-| `scenery_detail` | reduced | full | full | full | full |
+| Key (`[fefw]`) | Low | Medium (the console's settings) | High | Ultra |
+|---|---|---|---|---|
+| `render_ratio` | 0.5 | 0 (the game's own, 0.5) | 0.67 | 1.0 (DLAA) |
+| `shadow_size` | 1024 | 0 (2048) | 2048 | 2048 |
+| `quality` | handheld | console | docked | docked |
+| `reflections` | reduced | full | full | full |
+| `ambient_occlusion` | 0 | 1 | 1 | 1 |
+| `crowd_detail` | reduced | full | full | full |
+| `scenery_detail` | reduced | full | full | full |
 
 ## Picture and graphics detail (`[fefw]`, `ObeliskChamber.ini`)
 
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
-| `output` | `console` | The game's output size: `console` (2560x1440 docked), `720p` to `2160p`, `window`, or a `WxH` | You want 4K output or an ultrawide size. The size sets the picture's shape, not the window |
+| `output` | `screen` in a new install, else `console` | The game's output size: `screen` (the display the game starts on, ultrawide too), `console` (2560x1440 docked), `720p` to `2160p`, `window`, or a `WxH` | The game is too heavy at your screen's size (pick a smaller one), or your install is from before `screen` was the default. The size sets the picture's shape, not the window |
 | `render_ratio` | `0` | Render size as a share of the output per side (0.25 to 1.0). `0` is the game's own 0.5 | Lower it on a slow GPU. `1.0` on a fast one: the upscaler then only anti-aliases. `0.98` looks nearly the same; with DLSS it runs DLSS's scaling mode instead of DLAA and was slightly faster at 4K (desktop, 5 runs a side) |
 | `render` | empty | A fixed render size `WxH`; wins over `render_ratio` | You want an exact size |
 | `shadow_size` | `0` | Shadow map size, 512 to 8192. `0` is the game's (2048 docked) | Lower it on a slow GPU or with little video memory; 4096 or 8192 are a little sharper but very heavy, so no preset uses them |

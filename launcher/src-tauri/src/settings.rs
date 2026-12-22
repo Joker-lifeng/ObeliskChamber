@@ -223,27 +223,13 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 
 /// Writes ObeliskChamber.ini's paths (kept: every other key, and a save folder the player chose). Used by setup and before every Play.
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
-    ensure_play_paths_on(dir, p, crate::screen::size)
-}
-
-/// The Low graphics preset ([fefw]), as in runtime/games/ObeliskChamber/ObeliskChamber_presets.h: a first ini on a small screen starts on it.
-const LOW_PRESET: [(&str, &str); 8] = [
-    ("output", "720p"),
-    ("render_ratio", "1.0"),
-    ("shadow_size", "1024"),
-    ("quality", "handheld"),
-    ("reflections", "reduced"),
-    ("ambient_occlusion", "0"),
-    ("crowd_detail", "reduced"),
-    ("scenery_detail", "reduced"),
-];
-
-fn ensure_play_paths_on(dir: &Path, p: &Paths, screen: impl FnOnce() -> Option<(u32, u32)>) -> Result<(), String> {
     let path = game_ini(dir);
     let new = !path.exists();
     let mut ini = load_for_write(&path)?.unwrap_or_else(|| {
         Ini::parse("; ObeliskChamber.ini: settings of ObeliskChamber.exe. Every key is described in runtime/docs/CONFIG.md. The launcher writes [fs], [aoc] and [nvn] paths.\n")
     });
+    // never set up: no file, or one that Settings (or a language change) made before the first Set up
+    let first = ini.get("fs", "exefs").is_none();
     let mut changed = new;
     let _ = fs::create_dir_all(p.mods());
     install_locales(dir, p);
@@ -265,13 +251,12 @@ fn ensure_play_paths_on(dir: &Path, p: &Paths, screen: impl FnOnce() -> Option<(
         ini.set("boot", "gfx", "window");
         ini.set("dlss", "upscaler", "taau");
         ini.set("fefw", "fps60", "0");
-        ini.set("fefw", "output", "console");
-        // only in a first ini, so never over a player's choice (screen.rs; the idea from fefw-recomp #159, metrist38)
-        if crate::screen::is_small(screen()) {
-            for (k, v) in LOW_PRESET {
-                ini.set("fefw", k, v);
-            }
-        }
+    }
+    if first && ini.get("fefw", "output").is_none() {
+        // the picture at the size of the display the game starts on, read by the runtime at each start (a docked handheld gets the
+        // big screen's). A smaller default on a small screen is the idea of fefw-recomp #159 (metrist38)
+        ini.set("fefw", "output", "screen");
+        changed = true;
     }
     if changed {
         write_atomic(&path, &ini.to_text())?;
@@ -309,24 +294,24 @@ fn gpu_status_in(game_dir: &Path) -> Option<GpuStatus> {
 mod tests {
 
     #[test]
-    fn a_first_ini_starts_on_low_on_a_small_screen_once() {
-        let root = std::env::temp_dir().join(format!("oc_smallscreen_{}", std::process::id()));
+    fn only_a_first_set_up_picks_the_screen_as_output() {
+        let root = std::env::temp_dir().join(format!("oc_firstoutput_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for (name, screen, output, ratio) in
-            [("deck", Some((800, 1280)), "720p", Some("1.0")), ("fhd", Some((1920, 1080)), "console", None), ("unknown", None, "console", None)]
-        {
+        for (name, before, want) in [
+            ("fresh", None, Some("screen")),
+            ("language_first", Some("[boot]\nlanguage = en\n"), Some("screen")),
+            ("chosen_first", Some("[fefw]\noutput = 1080p\n"), Some("1080p")),
+            ("installed", Some("[fs]\nexefs = exefs\n[fefw]\noutput = console\n"), Some("console")),
+            ("installed_no_key", Some("[fs]\nexefs = exefs\n"), None),
+        ] {
             let dir = root.join(name);
             fs::create_dir_all(&dir).unwrap();
-            let p = paths_with(&dir, &dir);
-            ensure_play_paths_on(&dir, &p, || screen).unwrap();
-            let ini = load(&game_ini(&dir)).unwrap();
-            assert_eq!(ini.get("fefw", "output").as_deref(), Some(output), "{name}");
-            assert_eq!(ini.get("fefw", "render_ratio").as_deref(), ratio, "{name}");
+            if let Some(text) = before {
+                fs::write(game_ini(&dir), text).unwrap();
+            }
+            ensure_play_paths(&dir, &paths_with(&dir, &dir)).unwrap();
+            assert_eq!(load(&game_ini(&dir)).unwrap().get("fefw", "output").as_deref(), want, "{name}");
         }
-        // an ini that exists is never changed, whatever the screen
-        let dir = root.join("fhd");
-        ensure_play_paths_on(&dir, &paths_with(&dir, &dir), || Some((800, 1280))).unwrap();
-        assert_eq!(load(&game_ini(&dir)).unwrap().get("fefw", "output").as_deref(), Some("console"));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -352,6 +337,7 @@ mod tests {
         relative_play_paths(&dir, &p).unwrap();
         let ini = load(&game_ini(&dir)).unwrap();
         assert_eq!(ini.get("fs", "exefs").unwrap_or_default(), "exefs");
+        assert_eq!(ini.get("fefw", "output").unwrap_or_default(), "screen");
         assert_eq!(ini.get("fs", "romfs").unwrap_or_default(), "nup_dump/base/romfs");
         assert_eq!(ini.get("fs", "mods").unwrap_or_default(), "mods");
         assert_eq!(ini.get("nvn", "shader_cache").unwrap_or_default(), "shader_cache/spirv");

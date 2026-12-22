@@ -155,7 +155,7 @@
           "label": "High",
           "set": {
             "fefw/render_ratio": "0.67",
-            "fefw/shadow_size": "4096",
+            "fefw/shadow_size": "2048",
             "fefw/quality": "docked",
             "fefw/reflections": "full",
             "fefw/ambient_occlusion": "1",
@@ -167,7 +167,7 @@
           "label": "Ultra",
           "set": {
             "fefw/render_ratio": "1.0",
-            "fefw/shadow_size": "8192",
+            "fefw/shadow_size": "2048",
             "fefw/quality": "docked",
             "fefw/reflections": "full",
             "fefw/ambient_occlusion": "1",
@@ -180,12 +180,18 @@
     {
       "id": "output",
       "label": "Output resolution",
-      "help": "The size the game draws its picture, menus and effects at, not the size of the window. For an ultrawide monitor pick its size and keep Ultrawide on Auto. Applies at the next start.",
+      "help": "The size the game draws its picture, menus and effects at, not the size of the window. Screen resolution follows the display the game starts on, ultrawide too (keep Ultrawide on Auto). Applies at the next start.",
       "group": "Picture",
       "defaults": {
         "fefw/output": "console"
       },
       "choices": [
+        {
+          "label": "Screen resolution",
+          "set": {
+            "fefw/output": "screen"
+          }
+        },
         {
           "label": "Console (docked 1440p)",
           "set": {

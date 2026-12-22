@@ -908,13 +908,13 @@ int fefw_run(int argc, char** argv) {
             if (gpu_thread && !headless && (disp.window_mode != "windowed" || disp.monitor > 0)) {
                 // [fefw] output = window takes the game's output size from the window at play start. With gpu_thread the switch to
                 // borderless or exclusive and the move to another display only happen once the device exists (play::attach_graphics),
-                // so that size would be the windowed one: keep the old order there.
+                // so that size would be the windowed one: keep the old order there. output = screen only minds the move to another display.
                 std::string out = nxrt::config_get_str("fefw", "output", "console");
                 for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                if (out == "window") {
+                if (out == "window" || (out == "screen" && disp.monitor > 0)) {
                     gpu_thread = false;
-                    NXLOG_I("boot", "gpu_thread: off for this start ([fefw] output = window with a %s window%s: the output size needs the placed window)",
-                            disp.window_mode.c_str(), disp.monitor > 0 ? " on another display" : "");
+                    NXLOG_I("boot", "gpu_thread: off for this start ([fefw] output = %s with a %s window%s: the output size needs the placed window)",
+                            out.c_str(), disp.window_mode.c_str(), disp.monitor > 0 ? " on another display" : "");
                 }
             }
             if (gpu_thread) {

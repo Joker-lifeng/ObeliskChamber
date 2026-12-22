@@ -20,12 +20,12 @@ const SECTIONS = [
   {
     title: 'settings.sec.picture', tab: 'settings.tab.picture', icon: 'monitor', file: 'game',
     fields: [
-      // Low / Console / Medium / High / Ultra: output size, render scale, shadow map size, quality and the four detail keys together (PRESETS below). Not a key of its
-      // own: it shows the preset those eight hold, Custom when they hold anything else, as the F1 menu and Recomp Options do (games/ObeliskChamber/ObeliskChamber_presets.h).
+      // Low / Medium / High / Ultra: render scale, shadow map size, quality and the four detail keys together (PRESETS below). Not a key of its
+      // own: it shows the preset those seven hold, Custom when they hold anything else, as the F1 menu and Recomp Options do (games/ObeliskChamber/ObeliskChamber_presets.h).
       { id: 'preset', type: 'preset', label: 'settings.preset.label', hint: 'settings.preset.hint' },
       // grouped by shape ('--' starts a group): an ultrawide monitor needs a 21:9 or 32:9 size here, not a wide window
       { id: 'output', type: 'select', label: 'settings.output.label', sec: 'fefw', key: 'output', def: 'console', note: 'output',
-        options: [['--', 'settings.output.group169'], ['720p', '1280 x 720'], ['1080p', '1920 x 1080'], ['1440p', '2560 x 1440'], ['2160p', '3840 x 2160 (4K)'],
+        options: [['screen', 'settings.output.screen'], ['--', 'settings.output.group169'], ['720p', '1280 x 720'], ['1080p', '1920 x 1080'], ['1440p', '2560 x 1440'], ['2160p', '3840 x 2160 (4K)'],
           ['--', 'settings.output.group219'], ['2560x1080', '2560 x 1080'], ['3440x1440', '3440 x 1440'], ['3840x1600', '3840 x 1600'],
           ['5120x2160', 'settings.output.uw5120x2160'],
           ['--', 'settings.output.group329'], ['3840x1080', '3840 x 1080'], ['5120x1440', 'settings.output.uw5120'],
@@ -196,45 +196,33 @@ const VENDOR_NAMES = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel' };
 // these fields of the Picture tab; render_ratio and sr_tier are one key shown twice, so both move.
 const DETAIL_FULL = { reflections: 'full', ambient_occlusion: '1', crowd_detail: 'full', scenery_detail: 'full' };
 const PRESETS = [
-  ['low', 'settings.preset.low', { output: '720p', render_ratio: '1.0', shadow_size: '1024', quality: 'handheld',
+  ['low', 'settings.preset.low', { render_ratio: '0.5', shadow_size: '1024', quality: 'handheld',
     reflections: 'reduced', ambient_occlusion: '0', crowd_detail: 'reduced', scenery_detail: 'reduced' }],
-  ['console', 'settings.preset.console', { output: 'console', render_ratio: '0', shadow_size: '0', quality: 'console', ...DETAIL_FULL }],
-  ['medium', 'settings.preset.medium', { output: '1080p', render_ratio: '1.0', shadow_size: '0', quality: 'console', ...DETAIL_FULL }],
-  ['high', 'settings.preset.high', { output: '1440p', render_ratio: '1.0', shadow_size: '2048', quality: 'docked', ...DETAIL_FULL }],
-  ['ultra', 'settings.preset.ultra', { output: '2160p', render_ratio: '1.0', shadow_size: '2048', quality: 'docked', ...DETAIL_FULL }],
+  ['medium', 'settings.preset.medium', { render_ratio: '0', shadow_size: '0', quality: 'console', ...DETAIL_FULL }],
+  ['high', 'settings.preset.high', { render_ratio: '0.67', shadow_size: '2048', quality: 'docked', ...DETAIL_FULL }],
+  ['ultra', 'settings.preset.ultra', { render_ratio: '1.0', shadow_size: '2048', quality: 'docked', ...DETAIL_FULL }],
 ];
 const DETAIL_KEYS = ['reflections', 'crowd_detail', 'scenery_detail'];
 const aoOn = (x) => !['0', 'false', 'off', 'no'].includes(String(x).trim().toLowerCase());
 const sameNum = (a, b) => Number(a) === Number(b);
 /** The preset the Picture fields hold now ('' = Custom). */
 const presetOf = (m) => {
-  const hit = PRESETS.find(([, , v]) => sameOutput(m.output, presetOutput(v.output, m.output)) && sameNum(m.render_ratio, v.render_ratio) && sameNum(m.shadow_size, v.shadow_size)
+  const hit = PRESETS.find(([, , v]) => sameNum(m.render_ratio, v.render_ratio) && sameNum(m.shadow_size, v.shadow_size)
     && String(m.quality).trim().toLowerCase() === v.quality
     && DETAIL_KEYS.every((k) => String(m[k]).trim().toLowerCase() === v[k]) && aoOn(m.ambient_occlusion) === (v.ambient_occlusion === '1'));
   return hit ? hit[0] : '';
 };
 
-/** An [fefw] output value as a size (console: the docked 1440p; window: unknown until the game starts). */
+/** An [fefw] output value as a size (screen: this monitor; console: the docked 1440p; window: unknown until the game starts). */
 function outputSize(v) {
   const o = String(v).trim().toLowerCase();
   const named = { console: [2560, 1440], '720p': [1280, 720], '1080p': [1920, 1080], '1440p': [2560, 1440], '2160p': [3840, 2160], '4k': [3840, 2160] };
+  if (o === 'screen') return monitorSize();
   if (named[o]) return named[o];
   const m = /^(\d+)\s*x\s*(\d+)$/.exec(o);
   return m ? [parseInt(m[1], 10), parseInt(m[2], 10)] : null;
 }
 const isWide = (w, h) => w * 9 > h * 16 * 1.01;
-/** The output a preset writes over `current`: its own 16:9 size, or over a size wider than 16:9 (3440x1440) that shape at its height. */
-function presetOutput(want, current) {
-  const now = outputSize(current);
-  if (!now || !isWide(...now)) return want;
-  const h = outputSize(want)[1];
-  return `${2 * Math.round((h * now[0]) / now[1] / 2)}x${h}`;
-}
-const sameOutput = (a, b) => {
-  const x = outputSize(a);
-  const y = outputSize(b);
-  return !!x && !!y && x[0] === y[0] && x[1] === y[1];
-};
 /** A size's shape as the menus name it: 16:9, 16:10, 21:9 (2.2 to 2.5), 32:9 (3.4 and up), else W.WW:1. */
 function shapeOf(w, h) {
   const a = w / h;
@@ -330,7 +318,7 @@ export async function render(el, ctx) {
       if (f.id === 'output' && monitor) {
         const v = `${monitor[0]}x${monitor[1]}`;
         const label = t('settings.output.monitor', { size: `${monitor[0]} x ${monitor[1]}`, shape: shapeOf(monitor[0], monitor[1]) });
-        const same = opts.find(([o]) => o !== '--' && String(outputSize(o)) === String(monitor) && o !== 'console');
+        const same = opts.find(([o]) => o !== '--' && String(outputSize(o)) === String(monitor) && o !== 'console' && o !== 'screen');
         if (same) mark[same[0]] = t('settings.output.thisMonitor');
         else opts = [...opts, [v, label]];
       }
@@ -374,6 +362,7 @@ export async function render(el, ctx) {
     output: () => {
       const v = String(model.output).trim().toLowerCase();
       if (v === 'window') return { text: t('settings.note.window') };
+      if (v === 'screen' && !model.ultrawide) return null; // fitted to 16:9 then, not stretched
       const size = outputSize(v);
       if (!size) return null;
       const [w, h] = size;
@@ -390,7 +379,7 @@ export async function render(el, ctx) {
     },
     ultrawide: () => {
       const size = outputSize(model.output);
-      if (model.ultrawide || !size || !isWide(size[0], size[1])) return null;
+      if (model.ultrawide || String(model.output).trim().toLowerCase() === 'screen' || !size || !isWide(size[0], size[1])) return null;
       return { text: t('settings.note.wideOff', { shape: shapeOf(size[0], size[1]) }), warn: true };
     },
   };
@@ -592,7 +581,6 @@ export async function render(el, ctx) {
         if (f.type === 'preset') {
           const p = PRESETS.find(([id]) => id === v);
           if (p) {
-            model.output = presetOutput(p[2].output, model.output);
             model.render_ratio = model.sr_tier = p[2].render_ratio;
             model.shadow_size = p[2].shadow_size;
             model.quality = p[2].quality;
