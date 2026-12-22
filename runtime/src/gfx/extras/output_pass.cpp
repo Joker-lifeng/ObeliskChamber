@@ -29,9 +29,9 @@ static_assert(sizeof(EncodePush) <= 128, "push constants: 128 bytes is the minim
 struct FlashPush {
     float crop[4];   // source crop in texels: x, y, w, h
     float src[4];    // whole source size, z = mode, w = 1: PQ source
-    float p[4];      // x = seconds since the last update, y = paper white nits, z = event count that starts limiting, w = 1: restart (the gain kept), 2: first
+    float p[4];      // x = seconds since the last update, y = paper white nits, z = 1: strong, w = 1: restart (the gain kept), 2: first
 };
-constexpr VkDeviceSize kFlashStateBytes = (4 + 2 * 144) * sizeof(float);   // kFlashLimitComp's FlashState
+constexpr VkDeviceSize kFlashStateBytes = (8 + 5 * 144) * sizeof(float);   // kFlashLimitComp's FlashState
 VkShaderModule make_module(VkDevice d, const uint32_t* code, size_t bytes) {
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = bytes;
@@ -101,7 +101,7 @@ bool OutputPass::init(gfx::Device& dev) {
     }
 
     // the flash limiter's state: written only by kFlashLimitComp (its first run resets it), read by the encode only after that run. The
-    // encode sets bind it too (binding 1), so it is needed for the output pass as a whole (a 1168-byte buffer)
+    // encode sets bind it too (binding 1), so it is needed for the output pass as a whole (a 2912-byte buffer)
     if (dev.create_buffer(kFlashStateBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::GpuOnly, &flash_buf_, "flash limiter state") != VK_SUCCESS)
         return fail("flash limiter state buffer");
 
@@ -387,7 +387,7 @@ bool OutputPass::flash_limit(VkCommandBuffer cb, VkImageView src, VkExtent2D src
     pc.src[3] = pq ? 1.0f : 0.0f;
     pc.p[0] = static_cast<float>(dt);
     pc.p[1] = paper > 0 ? paper : 203.0f;
-    pc.p[2] = level >= 2 ? 0.0f : 1.5f;   // strong: always limit; on: from a second flash within about 0.7 s (the count decays by e each second)
+    pc.p[2] = level >= 2 ? 1.0f : 0.0f;   // strong: single flashes too; on: from the third flash within a second
     pc.p[3] = first ? 2.0f : reset ? 1.0f : 0.0f;   // a restart keeps a dimmed gain (it comes back slowly, no sudden brightening)
 
     VkDescriptorSet set = flash_sets_[next_flash_];

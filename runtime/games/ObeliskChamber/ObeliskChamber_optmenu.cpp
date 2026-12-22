@@ -621,7 +621,7 @@ const Row kRows[] = {
             "motion_blur", "full", kReflNames, kReflVals, nullptr),
     INI_ROW(kPageAccess, "Camera Shake", "How much the camera shakes in battles, cutscenes and events. Off can help with motion sickness. Applies at once.",
             "fefw", "camera_shake", "1", kShakeNames, kShakeVals, shake_live),
-    FN_ROW(kPageAccess, "Reduce Bright Flashes", "On dims the picture while big flashes repeat. Strong also softens every sudden bright flash. Applies at once.",
+    FN_ROW(kPageAccess, "Reduce Bright Flashes", "On dims the picture while big flashes repeat quickly. Strong also softens single big flashes. Applies at once.",
            [] { return 3; }, [] { return std::clamp(settings().extras.picture.flash_reduce, 0, 2); },
            [](int i) { edit([i](play::Settings& s) { s.extras.picture.flash_reduce = i; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 3 ? kFlashNames[i] : "Other"); }),

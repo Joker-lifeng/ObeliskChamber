@@ -12,10 +12,11 @@
 //   cutscene  the cutscene camera's update: v1 = the shake's x and y offset, just loaded from +0xf0 to be added to position and target.
 //             The offset kept in the object is not changed: one kind of shake feeds it back into the next frame
 //
-// The sites are in recomp/games/fefw/builds/<build>/main.sites and, per build, in ObeliskChamber_build.cpp. The code words around each site
-// are checked first; if one differs nothing is hooked and a warning is logged. The sites come from a Set up with this version: on a game
-// build from an older Set up the hooks are attached but never called. The first call of each kind is logged. The hooks read the factor
-// each call, so a menu change applies at once.
+// The sites are in recomp/games/fefw/builds/<build>/main.sites and, per build, in ObeliskChamber_build.cpp. Play mode starts before the
+// game's modules are mapped, so the code words around the sites are checked at the first hook call, when main is running; if one differs
+// the hooks do nothing and a warning is logged. The sites come from a Set up with this version: on a game build from an older Set up the
+// hooks are attached but never called. The check and the first shake of each kind are logged. The hooks read the factor each call, so a
+// menu change applies at once.
 #include "ObeliskChamber_game.h"
 #include "ObeliskChamber_build.h"
 
@@ -43,6 +44,21 @@ const auto& kCombat = g_build.shake.kCombat;    // `str q0, [x20, #0x30]`
 const auto& kShared = g_build.shake.kShared;    // `ldr x8, [xN, #0x60]`, after the call of the last update
 const auto& kDemo = g_build.shake.kDemo;        // after `ldr d1, [x19, #0xf0]`
 uint32_t g_ids[5] = {};
+uint64_t g_base = 0;
+std::atomic<int> g_state{0};   // the code words: 0 not checked yet, 1 as expected, -1 other code
+
+bool build_matches(uint64_t base);
+bool ready() {
+    const int s = g_state.load(std::memory_order_acquire);
+    if (s) return s > 0;
+    const bool ok = build_matches(g_base);
+    int none = 0;
+    if (g_state.compare_exchange_strong(none, ok ? 1 : -1, std::memory_order_acq_rel)) {
+        if (ok) NXLOG_I(kTag, "camera shake: hooks running, %.0f%% of the game's", static_cast<double>(g_live.load(std::memory_order_relaxed)) * 100.0);
+        else NXLOG_W(kTag, "camera shake: the game's code differs at the shake sites (%s): [fefw] camera_shake does nothing", g_build.version ? g_build.version : "unknown");
+    }
+    return ok;
+}
 
 // Scales n floats of a shake offset. A zero offset (no shake now) is left alone and not logged as a shake.
 void scale(float* f, int n, std::atomic<bool>& seen, const char* what) {
@@ -55,9 +71,10 @@ void scale(float* f, int n, std::atomic<bool>& seen, const char* what) {
     if (k == 1.0f) return;
     for (int i = 0; i < n; ++i) f[i] *= k;
 }
-void hook_combat(::Ctx* c, uint64_t, void*) { scale(c->v[0].f, 3, g_seen_combat, "combat"); }
-void hook_demo(::Ctx* c, uint64_t, void*) { scale(c->v[1].f, 2, g_seen_demo, "cutscene"); }
+void hook_combat(::Ctx* c, uint64_t, void*) { if (ready()) scale(c->v[0].f, 3, g_seen_combat, "combat"); }
+void hook_demo(::Ctx* c, uint64_t, void*) { if (ready()) scale(c->v[1].f, 2, g_seen_demo, "cutscene"); }
 void shared(uint64_t controller) {
+    if (!ready()) return;
     float f[3];
     void* const at = reinterpret_cast<void*>(controller + kSharedOffset);   // the game's code reads it right after this
     std::memcpy(f, at, sizeof f);
@@ -68,7 +85,6 @@ void hook_shared_x20(::Ctx* c, uint64_t, void*) { shared(c->x[20]); }
 void hook_shared_x19(::Ctx* c, uint64_t, void*) { shared(c->x[19]); }
 
 bool build_matches(uint64_t base) {
-    if (!kCombat || !kShared[0] || !kShared[1] || !kShared[2] || !kDemo) return false;   // not mapped for this build
     struct Word {
         uint64_t off;
         uint32_t word;
@@ -102,18 +118,17 @@ float setting() {
 void shake_install(uint64_t base) {
     if (g_ids[0]) return;
     g_live.store(setting(), std::memory_order_relaxed);
-    if (!build_matches(base)) {
-        NXLOG_W(kTag, "camera shake: not mapped for this build of the game (%s), or its code differs: [fefw] camera_shake does nothing",
-                g_build.version ? g_build.version : "unknown");
+    if (!kCombat || !kShared[0] || !kShared[1] || !kShared[2] || !kDemo) {
+        NXLOG_W(kTag, "camera shake: not mapped for this version of the game (%s): [fefw] camera_shake does nothing", g_build.version ? g_build.version : "unknown");
         return;
     }
+    g_base = base;
+    g_state.store(0);
     g_ids[0] = hook_add_inline(base + kCombat, &hook_combat);
     g_ids[1] = hook_add_inline(base + kShared[0], &hook_shared_x20);
     g_ids[2] = hook_add_inline(base + kShared[1], &hook_shared_x19);
     g_ids[3] = hook_add_inline(base + kShared[2], &hook_shared_x20);
     g_ids[4] = hook_add_inline(base + kDemo, &hook_demo);
-    if (g_live.load(std::memory_order_relaxed) != 1.0f)
-        NXLOG_I(kTag, "camera shake: %.0f%% of the game's", static_cast<double>(g_live.load(std::memory_order_relaxed)) * 100.0);
 }
 
 void shake_live() {

@@ -45,7 +45,7 @@ struct OutputParams {
     float pic[4] = {1, 1, 0, 1};             // contrast, saturation, black, gamma
     int colour_blind = 0;                    // PictureSettings::colour_blind (0 off), applied with the picture controls
     float colour_blind_strength = 1;
-    int flash_reduce = 0;                    // PictureSettings::flash_reduce: 0 off, 1 on (repeated flashes), 2 strong (every large jump)
+    int flash_reduce = 0;                    // PictureSettings::flash_reduce: 0 off, 1 on (repeated flashes), 2 strong (single bright flashes too)
     bool flash_update = true;                // false: a second picture of the same present (frame generation's HUD-less colour) reuses its state
 };
 
