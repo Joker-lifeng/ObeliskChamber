@@ -104,7 +104,7 @@ def lifted(d):
         key = None
         with open(os.path.join(d, n), encoding='utf-8') as f:
             for line in f:
-                m = DEF.match(line) if key is None else None
+                m = DEF.match(line) if key is None and not line.endswith(';\n') else None       # not a declaration
                 if m:
                     key, text = (m.group(1), int(m.group(2), 16)), []
                 if key is None:
