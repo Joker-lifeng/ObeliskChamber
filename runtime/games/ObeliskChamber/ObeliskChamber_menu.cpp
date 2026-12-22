@@ -20,6 +20,7 @@
 #include "ObeliskChamber_presets.h"
 
 #include <algorithm>
+#include <utility>
 #include <atomic>
 #include <chrono>
 #include <array>
@@ -39,6 +40,7 @@
 #include "extras/framegen.h"
 #include "extras/framegen_ffx.h"
 #include "extras/temporal.h"
+#include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
 #include "nxrt/cpu_info.h"
@@ -203,7 +205,7 @@ struct Menu {
     double notice_until = 0;
     std::vector<std::string> monitors;
     double monitors_at = -1e9;
-    std::vector<std::string> audio_devices;
+    std::vector<std::pair<std::string, std::string>> audio_devices;   // (endpoint id, shown name)
     bool audio_loaded = false;
     // Experimental page: each feature as it was at start (restart notes), and the feature waiting for "Yes" on its first tick
     std::map<std::string, std::string> exp_boot;
@@ -588,6 +590,21 @@ void display_page(UiHost& host, Menu& m, const play::LiveStatus& live) {
         ImGui::TextUnformatted(key.empty() ? tr("none") : key.c_str());
         end_rows();
     }
+    section("Screenshots");
+    if (begin_rows("shot")) {
+        play::ScreenshotSettings& sh = m.edit.shot;
+        bool on = sh.key.kind == play::InKind::Key;
+        row(m, "Screenshot key", When::Live, "Saves a picture in the screenshots folder next to the game. Steam's overlay also uses F12.");
+        if (check(m, "##shot_on", &on)) {
+            sh.key = on ? play::InputId{play::InKind::Key, play::kScancodeF12} : play::InputId{};
+            apply(host, m);
+        }
+        row(m, "Key", When::Info, "[screenshot] key in controls.ini.");
+        const std::string key = on ? play::input_name(sh.key) : std::string();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(key.empty() ? tr("none") : key.c_str());
+        end_rows();
+    }
 }
 
 // ---- Graphics ---------------------------------------------------------------------------------------------------------------------------
@@ -959,10 +976,10 @@ void hdr_group(UiHost& host, Menu& m) {
         row(m, "Highlight boost", When::Live, "0 keeps the SDR look, 1 lets highlights reach the peak, 2 pushes them further.");
         if (slider(m, "##hb", &h.highlight_boost, 0.0, 2.0, 0.1, "%.2f")) apply(host, m);
         // [hdr] gt_tonemap, sdr_gamma: the SDR-extended HDR by moistman7 in fefw-recomp (8c190fc, 27d07ad)
-        row(m, "SDR tone map to peak", When::Restart, "On and Auto: the game's SDR tone curve with its shoulder at the display's peak, so shadows and mid-tones keep the SDR look and highlights reach the peak. Off shows the SDR picture at paper white.");
+        row(m, "Highlights to peak", When::Restart, "HDR On and Auto only. Off: the brightest thing on screen (sun, fire, magic) is no brighter than a white menu. On: those highlights go up to your display's peak brightness, while dark and middle tones look the same as before. Native doesn't need it.");
         if (check(m, "##gt", &h.gt_tonemap)) apply(host, m);
         pending_note(h.gt_tonemap != m.boot.extras.hdr.gt_tonemap, m.boot.extras.hdr.gt_tonemap ? "On" : "Off");
-        row(m, "SDR range gamma", When::Live, "How the SDR range is decoded in HDR: the sRGB curve, or a power of 2.2 like a TV shows the console (deeper shadows).");
+        row(m, "Shadow depth", When::Live, "HDR On and Auto only. sRGB curve: dark areas look a little lifted and greyish. 2.2 (TV): dark areas as deep as a Switch shows them on a TV. Bright areas don't change.");
         {
             constexpr const char* kGammaNames[] = {"sRGB curve", "2.2 (TV)"};
             int gi = h.sdr_gamma <= 0 ? 0 : h.sdr_gamma == 2.2 ? 1 : -1;
@@ -972,11 +989,13 @@ void hdr_group(UiHost& host, Menu& m) {
             }
         }
         // [hdr] ui_nits (by moistman7 in fefw-recomp)
-        row(m, "UI brightness", When::Live, "Nits of the white of menus, text and the HUD, apart from the 3D scene; 0 = the same as paper white. Needs the SDR tone map to peak.");
+        row(m, "UI brightness", When::Live, "Nits of the white of menus, text and the HUD, apart from the 3D scene; 0 = the same as paper white. Needs Highlights to peak.");
         if (slider(m, "##ui", &h.ui_nits, 0, 500, 10, h.ui_nits <= 0 ? "same as paper white" : "%.0f nits")) {
             if (h.ui_nits > 0 && h.ui_nits < 40) h.ui_nits = 40;
             apply(host, m);
         }
+        row(m, "Wider colour", When::Live, "0 keeps the game's colours; up to 1 lets strongly saturated colours reach past them on a wide-colour HDR display. Greys and skin stay. HDR from the SDR picture only (not Native).");
+        if (slider(m, "##ge", &h.gamut_expand, 0.0, 1.0, 0.05, "%.2f")) apply(host, m);
         end_rows();
     }
     const extras::HdrState hs = extras::hdr_state();
@@ -1006,7 +1025,7 @@ void picture_group(UiHost& host, Menu& m) {
         int preset = c.controls_neutral() ? 0 : -1;
         extras::PictureSettings vivid;
         extras::picture_preset("vivid", &vivid);
-        if (c.contrast == vivid.contrast && c.saturation == vivid.saturation && c.black == vivid.black && c.gamma == vivid.gamma) preset = 1;
+        if (c.contrast == vivid.contrast && c.saturation == vivid.saturation && c.black == vivid.black && c.gamma == vivid.gamma && c.tone_neutral()) preset = 1;
         constexpr const char* kPresets[] = {"Neutral", "Vivid"};
         if (combo(m, "##pp", &preset, kPresets, 2, "Custom")) {
             extras::picture_preset(preset == 0 ? "neutral" : "vivid", &c);
@@ -1017,13 +1036,22 @@ void picture_group(UiHost& host, Menu& m) {
         const S rows[] = {{"Contrast", "##ct", &c.contrast, 0.5, 1.5, 0.05, "%.2f", "Spreads the tones from mid grey; 1 is the game's own."},
                           {"Saturation", "##sa", &c.saturation, 0.0, 2.0, 0.05, "%.2f", "Colour intensity; 0 is grey, 1 the game's own."},
                           {"Black level", "##bl", &c.black, -0.5, 0.25, 0.01, "%.2f", "Below 0 pulls dark tones to black, above 0 lifts them."},
-                          {"Gamma", "##gm", &c.gamma, 0.5, 2.0, 0.05, "%.2f", "Mid-tone brightness: above 1 brightens."}};
+                          {"Gamma", "##gm", &c.gamma, 0.5, 2.0, 0.05, "%.2f", "Mid-tone brightness: above 1 brightens."},
+                          {"Exposure", "##ex", &c.exposure, -2.0, 2.0, 0.1, "%.1f stops", "Brightness of the whole picture in camera stops; bright parts roll off instead of clipping. 0 is the game's own."},
+                          {"Shadows", "##sh", &c.shadows, -1.0, 1.0, 0.05, "%.2f", "Above 0 brightens dark tones, below 0 deepens them; black, mid-tones and highlights stay."},
+                          {"Highlights", "##hi", &c.highlights, -1.0, 1.0, 0.05, "%.2f", "Above 0 brightens bright tones, below 0 tames them; shadows and mid-tones stay."},
+                          {"Highlight colour", "##hs", &c.highlight_saturation, 0.0, 2.0, 0.05, "%.2f", "Below 1 bright tones fade toward white, above 1 they keep more colour."}};
         for (const S& s : rows) {
             row(m, s.label, When::Live, s.help);
             bool d = false;
             const bool commit = slider(m, s.id, s.v, s.lo, s.hi, s.step, s.fmt, &d);
             if (d || commit) extras::set_picture_live(c);   // shows while dragged
             if (commit) apply(host, m);
+        }
+        row(m, "Dither", When::Live, "Fine grain of one code value against banding in smooth gradients such as skies and fog. Only where the colours were worked on (HDR, or any setting above).");
+        if (check(m, "##di", &c.dither)) {
+            extras::set_picture_live(c);
+            apply(host, m);
         }
         end_rows();
     }
@@ -1231,22 +1259,31 @@ void audio_page(UiHost& host, Menu& m) {
         if (check(m, "##mute", &a.mute_unfocused)) apply(host, m);
 
         if (!m.audio_loaded) {
+            // Stored by endpoint id (two devices with one name stay apart); a repeated name gets " (2)".
             m.audio_devices.clear();
-            for (const audio::OutputDevice& dev : audio::list_output_devices())
-                if (!dev.name.empty()) m.audio_devices.push_back(dev.name);
+            std::vector<std::string> seen;
+            for (const audio::OutputDevice& dev : audio::list_output_devices()) {
+                if (dev.id_utf8.empty()) continue;
+                const std::string name = dev.name.empty() ? std::string("Output device") : dev.name;
+                const int same = 1 + static_cast<int>(std::count(seen.begin(), seen.end(), name));
+                seen.push_back(name);
+                m.audio_devices.emplace_back(dev.id_utf8, same > 1 ? name + " (" + std::to_string(same) + ")" : name);
+            }
             m.audio_loaded = true;
         }
         row(m, "Output device", When::Live, "Where the sound plays. A change opens the new device within a second.");
         std::vector<const char*> names = {"System default"};
-        for (const std::string& s : m.audio_devices) names.push_back(s.c_str());
+        for (const auto& d : m.audio_devices) names.push_back(d.second.c_str());
         int idx = a.device.empty() || a.device == "default" ? 0 : -1;
-        for (size_t i = 0; i < m.audio_devices.size(); ++i)
-            if (a.device == m.audio_devices[i]) idx = static_cast<int>(i) + 1;
-        if (combo(m, "##dev", &idx, names.data(), static_cast<int>(names.size()), a.device.c_str())) {
-            a.device = idx == 0 ? "default" : m.audio_devices[static_cast<size_t>(idx - 1)];
+        for (size_t i = 0; i < m.audio_devices.size() && idx < 0; ++i)   // the id, or a name stored by an older version
+            if (a.device == m.audio_devices[i].first || a.device == m.audio_devices[i].second) idx = static_cast<int>(i) + 1;
+        if (combo(m, "##dev", &idx, names.data(), static_cast<int>(names.size()), "Not connected")) {
+            a.device = idx <= 0 ? "default" : m.audio_devices[static_cast<size_t>(idx - 1)].first;
             apply(host, m);
         }
         end_rows();
+        const std::string playing = audio::output_status();   // the route the output takes now, and why spatial isn't playing if so
+        if (!playing.empty()) ImGui::TextDisabled(tr("Playing through: %s"), playing.c_str());
     }
 }
 

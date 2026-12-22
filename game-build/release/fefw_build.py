@@ -344,7 +344,7 @@ def tree_hash(root, rels):
 
 
 # The launcher's SHADER_TRANSLATOR_VERSION (launcher/src-tauri/src/setup.rs): keep the two equal.
-SHADER_TRANSLATOR_VERSION = 5
+SHADER_TRANSLATOR_VERSION = 6
 
 
 def tool_stamp(variant, patch_stamp=None, sites_stamp=None):
