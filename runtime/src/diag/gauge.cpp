@@ -617,18 +617,28 @@ void hitch_scene(const char* label, bool begin) {
         if (d > 50.0) over50++;
     }
     const FrameStats st = stats_of(dt);
-    const double frames = st.frames ? static_cast<double>(st.frames) : 1.0;
+    // the ring keeps the last kRing - 1 frames: a longer scene (about 9 minutes at 120 fps) is measured on its tail only. The phase
+    // totals cover the whole scene, so they are divided by all its frames, never by the truncated count (that read too high).
+    const uint64_t scene_frames = n - sc.first;
+    const uint64_t cut = scene_frames > st.frames ? scene_frames - st.frames : 0;
+    const bool truncated = first > sc.first;
+    const double frames = truncated ? static_cast<double>(scene_frames) : (st.frames ? static_cast<double>(st.frames) : 1.0);
     auto per_frame = [&](int ph) { return (hitch_phase_total_ms(ph) - sc.phase0[ph]) / frames; };
+    if (truncated)
+        NXLOG_W("hitch", "scene '%s' ran %llu frames, more than the %zu the gauge keeps: fps, 1%% low and hitch counts below cover only "
+                         "the last %zu (%llu frames left out); render thread ms/frame covers all of them",
+                sc.label.c_str(), static_cast<unsigned long long>(scene_frames), kRing - 1, st.frames, static_cast<unsigned long long>(cut));
     NXLOG_I("hitch", "scene '%s': %zu frames in %.1f s: mean %.1f fps, 1%% low %.1f fps, worst %.1f ms, %zu over 25 ms, %zu over 50 ms, "
                      "%zu over 2x the median (%.2f ms); render thread ms/frame: replay %.2f, present %.2f (limiter %.2f), idle %.2f",
             sc.label.c_str(), st.frames, st.span_s, st.mean_fps, st.low1_fps, st.worst_ms, over25, over50, st.over2x, st.median_ms,
             per_frame(kHpRenderReplay), per_frame(kHpRenderPresent), per_frame(kHpRenderLimiter), per_frame(kHpRenderIdle));
     if (runlog_on()) {
-        char f[400];
+        char f[460];
         std::snprintf(f, sizeof f, ",\"frames\":%zu,\"span_s\":%.3f,\"fps\":%.3f,\"low1\":%.3f,\"worst_ms\":%.3f,\"over25\":%zu,\"over50\":%zu,"
-                      "\"over2x\":%zu,\"median_ms\":%.4f,\"replay_ms\":%.4f,\"present_ms\":%.4f,\"limiter_ms\":%.4f,\"idle_ms\":%.4f",
+                      "\"over2x\":%zu,\"median_ms\":%.4f,\"replay_ms\":%.4f,\"present_ms\":%.4f,\"limiter_ms\":%.4f,\"idle_ms\":%.4f,\"scene_frames\":%llu,\"truncated\":%d",
                       st.frames, st.span_s, st.mean_fps, st.low1_fps, st.worst_ms, over25, over50, st.over2x, st.median_ms, per_frame(kHpRenderReplay),
-                      per_frame(kHpRenderPresent), per_frame(kHpRenderLimiter), per_frame(kHpRenderIdle));
+                      per_frame(kHpRenderPresent), per_frame(kHpRenderLimiter), per_frame(kHpRenderIdle),
+                      static_cast<unsigned long long>(scene_frames), truncated ? 1 : 0);
         runlog_event("scene_end", "\"name\":" + runlog_str(sc.label) + f);
     }
     if (SceneHookEnd h = g_scene_hook_end.load(std::memory_order_acquire)) h(sc.label.c_str(), frames);

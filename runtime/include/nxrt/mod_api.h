@@ -65,6 +65,12 @@
  *     (version 1, NxModListApi: open_list). Version 6 is the one the three ports agreed in fefw-recomp issue #165, with the same
  *     member at the same place as EmblemWeave's version 6. Rules: docs/MOD_INTERFACES.md.
  *
+ *   - (version 7) on-screen notices (notice): a short message the runtime shows over the game and removes by itself, at the same
+ *     place as EmblemWeave's and Trinity's version 7 (offset 208, sizeof 216). From this version get_interface also answers the
+ *     shared NXP interfaces "nxp.host" (game language and host details), "nxp.notice", "nxp.input", "nxp.capture", "nxp.render"
+ *     (picture controls only) and "nxp.graphics", declared in nxrt/mod_nxp.h. Ported from EmblemWeave by XiØN (commit 2edf96c,
+ *     GPL-3.0-or-later). Rules: docs/MOD_INTERFACES.md.
+ *
  * Two version 4s. EmblemWeave's runtime (the same lineage) also has a version 4, whose first new member, add_panel, sits where ours has
  * open_list. Both take three arguments and answer an int, and the runtime tells the two apart by the first argument: open_list is
  * given the Ctx of the calling game thread, add_panel a title, which can never be that Ctx. So in this header the member is a union
@@ -86,7 +92,7 @@
 extern "C" {
 #endif
 
-#define NXMOD_API_VERSION 6u
+#define NXMOD_API_VERSION 7u
 
 typedef void (*NxModInlineFn)(Ctx* c, uint64_t addr, void* user);
 typedef int (*NxModSiteFn)(Ctx* c, uint64_t addr, void* user);   /* midhook / entry hook: nonzero = handled (nxrt/hooks.h) */
@@ -259,6 +265,16 @@ typedef struct NxModApi {
      * exists. "nxp.nxmod" (version 1) answers `api` itself; "obeliskchamber.list" (version 1) an NxModListApi. May be called from
      * nxmod_early and from any thread; a returned table stays valid for the run. */
     NxModGetInterfaceFn get_interface;
+
+    /* ---- version 7 (check api->version >= 7 and api->size before use; the same member at the same place as EmblemWeave's and
+     *      Trinity's NxModApi 7) ---- */
+
+    /* Shows a short on-screen notice that goes away by itself after a few seconds. The runtime owns drawing, placement, queueing,
+     * expiry and duplicates; a mod never draws anything itself. Text is UTF-8, copied and cleaned before this returns (the caller
+     * may free the buffer at once); a null pointer is ignored. Any thread, including workers and nxmod_init; drawn later on the
+     * presenting thread. `level`: 0 error, 1 warning, 2 info, 3 debug, 4 success; unknown values show as info. The
+     * runtime caps length and line count, merges identical notices, drops excess ones and puts errors first. */
+    void (*notice)(const struct NxModApi* api, int level, const char* text);
 } NxModApi;
 
 /* "obeliskchamber.list" (version 1): the list screen of version 4 (open_list), by name. size = sizeof(NxModListApi) of the runtime. */
