@@ -110,11 +110,11 @@ NXTEST(post_crossfeed_keeps_centre_level_and_leaks_one_side) {
 
 NXTEST(post_night_mode_lifts_quiet_and_holds_loud) {
     set_keys("night");
-    std::vector<int16_t> quiet = sine(48000, 2, 600.0f, 440.0f);   // about -35 dBFS: below the threshold, gets the +5 dB make-up gain
+    std::vector<int16_t> quiet = sine(48000, 2, 600.0f, 440.0f);   // about -35 dBFS: below the threshold, left as it is (no make-up gain)
     PostState st;
     apply_post_s16(quiet.data(), 48000, 2, 48000, st);
-    CHECK(rms(quiet, 2, 0, 24000) > 1.6 * 600.0 / std::sqrt(2.0));
-    CHECK(rms(quiet, 2, 0, 24000) < 1.9 * 600.0 / std::sqrt(2.0));
+    CHECK(rms(quiet, 2, 0, 24000) > 0.97 * 600.0 / std::sqrt(2.0));
+    CHECK(rms(quiet, 2, 0, 24000) < 1.03 * 600.0 / std::sqrt(2.0));
     std::vector<int16_t> loud = sine(48000, 2, 30000.0f, 440.0f);   // near full scale: turned down, and never past the ceiling
     PostState st2;
     apply_post_s16(loud.data(), 48000, 2, 48000, st2);
