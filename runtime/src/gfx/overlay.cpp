@@ -26,6 +26,8 @@
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 
+#include "nxrt/audio_post.h"
+#include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
 #include "nxrt/gpu_capture.h"
 #include "nxrt/input_source.h"
@@ -508,6 +510,23 @@ void Overlay::Impl::build_ui_inner() {
                     static_cast<unsigned long long>(rs.screenshots));
         const ValidationStats vs = ctx.device->validation_stats();
         ImGui::Text("validation: %llu errors, %llu warnings", static_cast<unsigned long long>(vs.errors), static_cast<unsigned long long>(vs.warnings));
+
+        ImGui::SeparatorText("Audio");
+        {
+            const audio::OutputLive al = audio::output_live();
+            const std::string st = audio::output_status();
+            ImGui::Text("Output: %s", st.empty() ? (al.name.empty() ? "not open yet" : al.name.c_str()) : st.c_str());
+            if (al.queued_ms >= 0) ImGui::Text("queued %d ms", al.queued_ms);
+            else ImGui::TextDisabled("queued: no device clock (no device playing, or the null sink)");
+            ImGui::SameLine();
+            ImGui::Text("  underruns %llu, dropped %llu frames", static_cast<unsigned long long>(al.stats.underruns),
+                        static_cast<unsigned long long>(al.stats.frames_dropped));
+            const audio::PostSettings ps = audio::post_settings();
+            static const char* const kNight[] = {"off", "reduced", "night"};
+            static const char* const kCross[] = {"off", "light", "strong"};
+            ImGui::TextDisabled("night mode %s, crossfeed %s, balance %+.0f%%%s", kNight[std::clamp(ps.night, 0, 2)], kCross[std::clamp(ps.crossfeed, 0, 2)],
+                                ps.balance * 100.0f, ps.test >= 0 ? ", speaker test on" : "");
+        }
 
         ImGui::SeparatorText("NVN front end");
         ImGui::Text("%zu entry points, %zu implemented; stub calls %llu (%zu distinct)", nvn::entry_count(), nvn::implemented_count(),
