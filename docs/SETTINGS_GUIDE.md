@@ -165,7 +165,7 @@ are tuned; change them only if you know what you're testing.
 | `bound_upload_defer` | `false` | `true` also spreads out the uploads a model on screen needs, which made models show black for a split second after loads | A weak PC with a long single frame after loads, if you don't mind the black flash |
 | `staging_ring_mb` | `256` | One persistent upload buffer instead of a new one per texture | Leave it. Lower it only if RAM is very tight |
 | `tex_prep_mb` | `1024` | Memory that finished background texture results may hold | Lower it on a 16 GB PC that runs short of RAM |
-| `standin_keep`, `standin_copy`, `standin_rows`, `tex_prep_keep_promised` | `true` | Cheaper stand-ins that stay until the real texture is ready | Leave them |
+| `standin_keep`, `standin_copy`, `standin_rows`, `gpu_standin_rows`, `tex_prep_keep_promised` | `true` | Cheaper stand-ins that stay until the real texture is ready | Leave them |
 | `mirror_spare` | `true` | The next 64 MiB GPU memory chunk is made ahead on a worker, not on the render thread at area arrivals | Leave it |
 | `untile_import` | `false` | `true` would import a whole 64 MiB chunk on the render thread for a GPU untile (16 to 90 ms) | Leave it |
 | `pool_mirror` | `on` | GPU copies of memory pools that draws read (launcher / F1 "Faster GPU memory") | `off` only to troubleshoot |
