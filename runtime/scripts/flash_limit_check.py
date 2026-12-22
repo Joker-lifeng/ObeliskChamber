@@ -16,7 +16,7 @@ CPP = r"""
 using std::min; using std::max; using std::exp;
 static float clamp(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 static struct { %s } st;
-static struct { struct { float x, y, z, w; } p; } pc;
+static struct { struct { float x, y, z, w; } p, q; } pc;
 static float s_l[144], s_r[144];
 static void update() {
 %s
@@ -29,6 +29,7 @@ static void run(const char* name, float seconds, At at, int want_on, int want_st
         for (int f = 0; f < int(seconds * fps); ++f) {
             for (int k = 0; k < 144; ++k) { s_l[k] = 0; s_r[k] = 0; at(float(f) / fps, k, s_l[k], s_r[k]); }
             pc.p = {f ? 1.0f / fps : 0.0f, 203.0f, float(strong), f ? 0.0f : 2.0f};
+            pc.q = {1.0f, 1.0f, 0.0f, 0.0f};
             update();
             low = min(low, st.gain);
             if (st.gain < 0.98f) dimmed += 1.0f / fps;

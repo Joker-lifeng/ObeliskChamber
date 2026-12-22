@@ -365,7 +365,7 @@ bool OutputPass::flash_limit(VkCommandBuffer cb, VkImageView src, VkExtent2D src
     // a second encode in the same present (frame generation's HUD-less colour, update false) reuses this frame's state: no second update
     if (!update) return flash_last_ns_ != 0;
     const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    const bool first = !flash_last_ns_;
+    const bool first = !flash_last_ns_ || now - flash_last_ns_ > 2000000000ull;   // also after a while off, when the plain present pass ran
     const bool reset = first || now - flash_last_ns_ > 500000000ull || src_extent.width != flash_extent_.width ||
                        src_extent.height != flash_extent_.height || mode != flash_mode_ || pq != flash_pq_;
     const double dt = flash_last_ns_ ? static_cast<double>(now - flash_last_ns_) * 1e-9 : 0.0;

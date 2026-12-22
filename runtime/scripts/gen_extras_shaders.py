@@ -581,6 +581,7 @@ void main() {
     int fallen = 0;   // darker than just before: another picture, not this one brighter
     int dark = 0;
     float now = max(0.06, 1.5 * dt);
+    float bright = 0.7 * min(pc.q.x, 1.0);   // full white stays a bright light with the exposure turned down
     for (int k = 0; k < 144; ++k) {
         float l_up = s_l[k] - st.m[k], r_up = s_r[k] - st.r[k];
         bool lit = l_up >= 0.1 && st.m[k] < 0.8, red = r_up >= 0.0625;
@@ -594,7 +595,7 @@ void main() {
             st.t2[k] = st.t1[k]; st.t1[k] = st.t0[k]; st.t0[k] = 0.0;
         }
         if (st.t0[k] < now && st.t2[k] - st.t0[k] < 1.0) ++again;
-        if ((lit && s_l[k] >= 0.7 && s_l[k] - st.b[k] >= 0.1) || (red && s_r[k] - st.br[k] >= 0.0625)) ++over;
+        if ((lit && s_l[k] >= bright && s_l[k] - st.b[k] >= 0.1) || (red && s_r[k] - st.br[k] >= 0.0625)) ++over;
         if (st.p[k] - s_l[k] >= 0.05) ++fallen;
         if (s_l[k] < 0.01) ++dark;
     }
