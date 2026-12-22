@@ -1163,14 +1163,13 @@ NXTEST(extras_picture_tone_keys) {
     nxrt::extras::PictureSettings only_dither;
     only_dither.dither = true;
     CHECK(only_dither.neutral());
-    // presets set the tone controls (neutral) and keep dither, the colour-blind filter and the flash limiter
+    // presets set the tone controls (neutral) and keep dither and the colour-blind filter
     nxrt::extras::PictureSettings p = r.extras.picture;
     p.colour_blind = 2;
-    p.flash_reduce = 1;
     CHECK(nxrt::extras::picture_preset("vivid", &p));
-    CHECK(p.tone_neutral() && p.dither && p.colour_blind == 2 && p.flash_reduce == 1 && p.contrast == 1.10);
+    CHECK(p.tone_neutral() && p.dither && p.colour_blind == 2 && p.contrast == 1.10);
     CHECK(nxrt::extras::picture_preset("neutral", &p));
-    CHECK(p.controls_neutral() && p.dither && p.flash_reduce == 1 && !p.neutral());
+    CHECK(p.controls_neutral() && p.dither);
 }
 
 NXTEST(extras_bad_enum_words_name_the_allowed_ones) {

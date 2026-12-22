@@ -49,7 +49,6 @@ std::atomic<float> g_pic_exposure{0.0f}, g_pic_shadows{0.0f}, g_pic_highlights{0
 std::atomic<bool> g_pic_active{false}, g_pic_dither{false};
 std::atomic<int> g_pic_cb{0};
 std::atomic<float> g_pic_cb_strength{1.0f};
-std::atomic<int> g_pic_flash{0};
 
 // The state is a handful of floats read by the render thread, the guest threads (hooks) and the UI. A seqlock keeps readers lock-free
 // and consistent without a mutex on the hot path.
@@ -123,7 +122,6 @@ Settings settings_from_config() {
     pic.dither = config_get_bool("picture", "dither", pic.dither);
     pic.colour_blind = std::max(0, colour_blind_index(lower(config_get_str("picture", "colour_blind", "off"))));
     pic.colour_blind_strength = config_get_double("picture", "colour_blind_strength", pic.colour_blind_strength);
-    pic.flash_reduce = std::max(0, flash_reduce_index(lower(config_get_str("picture", "flash_reduce", "off"))));
     s.picture = picture_clamped(pic);
     return s;
 }
@@ -166,7 +164,6 @@ PictureSettings picture_clamped(PictureSettings p) {
     p.highlight_saturation = std::clamp(p.highlight_saturation, 0.0, 2.0);
     p.colour_blind = std::clamp(p.colour_blind, 0, 3);
     p.colour_blind_strength = std::clamp(p.colour_blind_strength, 0.0, 1.0);
-    p.flash_reduce = std::clamp(p.flash_reduce, 0, 2);
     return p;
 }
 
@@ -183,7 +180,6 @@ void set_picture_live(const PictureSettings& in) {
     g_pic_dither.store(p.dither, std::memory_order_relaxed);
     g_pic_cb.store(p.colour_blind, std::memory_order_relaxed);
     g_pic_cb_strength.store(static_cast<float>(p.colour_blind_strength), std::memory_order_relaxed);
-    g_pic_flash.store(p.flash_reduce, std::memory_order_relaxed);
     g_pic_active.store(!p.neutral(), std::memory_order_release);
 }
 
@@ -220,7 +216,6 @@ PictureLive picture_live() {
         l.highlight_saturation = g_pic_hl_sat.load(std::memory_order_relaxed);
         l.colour_blind = g_pic_cb.load(std::memory_order_relaxed);
         l.colour_blind_strength = g_pic_cb_strength.load(std::memory_order_relaxed);
-        l.flash_reduce = g_pic_flash.load(std::memory_order_relaxed);
     }
     if (!g_mod_pic_any.load(std::memory_order_acquire)) return l;   // no mod grade: the player's picture as before, no lock
     std::lock_guard<std::mutex> lk(g_mod_pic_mu);

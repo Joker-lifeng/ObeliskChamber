@@ -637,15 +637,6 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
                 return true;
             }
             if (k == "colour_blind_strength") return set_real(0.0, 1.0, &c.colour_blind_strength);
-            if (k == "flash_reduce") {
-                const int i = extras::flash_reduce_index(lower(v));
-                if (i < 0) {
-                    *msg = "flash_reduce must be off, on or strong";
-                    return false;
-                }
-                c.flash_reduce = i;
-                return true;
-            }
             break;
         }
         case Sec::Switch: {
@@ -1077,7 +1068,6 @@ std::string format_settings(const Settings& s) {
     kv("dither", flag(s.extras.picture.dither));
     kv("colour_blind", extras::colour_blind_word(s.extras.picture.colour_blind));
     kv("colour_blind_strength", num_exact(s.extras.picture.colour_blind_strength));
-    kv("flash_reduce", extras::flash_reduce_word(s.extras.picture.flash_reduce));
     o += "\n[prompts]\n";
     kv("style", prompt_style_name(s.prompts.style));
 

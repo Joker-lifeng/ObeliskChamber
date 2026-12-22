@@ -161,7 +161,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `dispatch.h` (68) Indirect-call dispatch: guest address -> lifted function (hash table), and HLE thunks (placeholder guest addresses for host functions: imports, run-time handed-out function poin...
 - `eh.h` (160) C++ exception support for lifted code: the unwinder (the runtime IS _Unwind_RaiseException / _Unwind_Resume), Itanium-ABI typeinfo matching (__do_catch semantics) and the catch ...
 - `experimental.h` (54) Experimental features: off-by-default switches offered to players in the launcher's Settings > Experimental tab and the F1 menu's Experimental tab.
-- `extras.h` (266) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
+- `extras.h` (251) Display extras (S14): HDR output, upscaling, frame generation and low-latency modes.
 - `frame_limiter.h` (96) Frame limiter for the low-latency design: begin_frame() waits for the frame's scheduled start BEFORE the caller samples input, so input is read as late as possible and the displ...
 - `ftrace.h` (47) Frame trace: a tiny zone recorder for frame-time work.
 - `game.h` (103) The game boundary (docs/GAME_BOUNDARY.md): everything one title supplies to the game-independent base.
@@ -313,7 +313,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src/gfx/extras
 
-- `extras_state.cpp` (401) Settings and runtime state of the display extras (include/nxrt/extras.h).
+- `extras_state.cpp` (396) Settings and runtime state of the display extras (include/nxrt/extras.h).
 - `ffx_files.cpp` (172) The FidelityFX DLL search (ffx_files.h).
 - `ffx_files.h` (28) Where the AMD FidelityFX DLLs are (FSR 3 upscaling and FSR 3 frame generation), and which one is missing when they are not.
 - `framegen.cpp` (745) Frame generation (framegen.h, notes/framegen.md): DLSS-G through Streamline, or FSR 3 (framegen_ffx.cpp).
@@ -335,8 +335,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `lowlat.cpp` (465) Low-latency modes (include/nxrt/lowlat.h): NVIDIA Reflex (VK_NV_low_latency2) and AMD Anti-Lag 2 (VK_AMD_anti_lag).
 - `nis_spatial.cpp` (196) NVIDIA Image Scaling spatial upscaler (nis_spatial.h).
 - `nis_spatial.h` (48) NVIDIA Image Scaling (NIS v1.0.3, MIT) spatial upscaler: one compute pass (scale + sharpen) into a float16 image the size of the output.
-- `output_pass.cpp` (500) Output pass (output_pass.h).
-- `output_pass.h` (113) Output pass (S14): draws the game's final picture into the swapchain (or the headless frame image) like the present pass of the NVN back end, but able to encode it for HDR and t...
+- `output_pass.cpp` (343) Output pass (output_pass.h).
+- `output_pass.h` (93) Output pass (S14): draws the game's final picture into the swapchain (or the headless frame image) like the present pass of the NVN back end, but able to encode it for HDR and t...
 - `overlay_composite.cpp` (285) HDR overlay composite (overlay_composite.h).
 - `overlay_composite.h` (60) HDR overlay composite (overlay.cpp draws ImGui here when the swapchain is HDR).
 - `spatial_upscaler.h` (24) The common face of the spatial upscalers (AMD FSR 1 in fsr1_spatial.h, NVIDIA Image Scaling in nis_spatial.h), so the output pass and the scene upscaler can run either one.
@@ -407,7 +407,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_pipeline.h` (324) Pipeline layouts and pipelines of the NVN back end (render thread only).
 - `nvn_pipeline_stats.cpp` (154) [nvn] pipeline_stats: the driver's statistics of chosen pipelines next to the console's register counts (nvn_pipeline_stats.h).
 - `nvn_pipeline_stats.h` (34) [nvn] pipeline_stats (measurement, default empty): what the driver's compiler made of chosen shaders.
-- `nvn_present.cpp` (267) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
+- `nvn_present.cpp` (263) nvnQueuePresentTexture: the window texture is drawn into the Renderer's frame (swapchain or headless image) and presented.
 - `nvn_present_pass.cpp` (251) Present pass (declarations in nvn_present_pass.h): one graphics pipeline with dynamic rendering, a linear and a nearest sampler, and a ring of descriptor sets.
 - `nvn_present_pass.h` (56) Present pass of the NVN-on-Vulkan back end: draws a game's window texture (a VkImageView in SHADER_READ_ONLY_OPTIMAL) onto a destination image (the swapchain image or the headle...
 - `nvn_prewarm.cpp` (1280) Pipeline prewarm (S10). A graphics pipeline is created the first time a draw needs its combination of shaders and baked state, and on the real GPU that costs from a few to a few...
@@ -444,10 +444,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `pad_map.h` (45) Play mode: from a gamepad as SDL reports it to the Switch pad the game expects.
 - `pad_orient.cpp` (101) Play mode pad orientation, see pad_orient.h.
 - `pad_orient.h` (20) Play mode: the pad's orientation from its gyro and accelerometer.
-- `play.cpp` (1732) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
+- `play.cpp` (1731) Play mode: the glue. See include/nxrt/play.h for the start-up order and docs/S8.md for the design.
 - `play_camlook.cpp` (73) Play mode camera look maths, see play_camlook.h.
 - `play_camlook.h` (39) Play mode: mouse look that moves a camera and not the player's body.
-- `play_config.cpp` (1202) Play mode: factory settings and the settings file (reader and writer).
+- `play_config.cpp` (1192) Play mode: factory settings and the settings file (reader and writer).
 - `play_display.cpp` (108) Display options of play mode: see play_display.h.
 - `play_display.h` (51) Display options of play mode (S10): internal resolution, aspect ratio, field of view, dynamic resolution, filtering and post effects.
 - `play_engine.cpp` (349) Play mode binding engine, see play_engine.h for the rules.

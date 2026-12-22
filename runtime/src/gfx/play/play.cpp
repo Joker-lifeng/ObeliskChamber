@@ -1442,16 +1442,15 @@ extras::Settings merge_env(const extras::Settings& from_file) {
     if (config_has("picture", "preset") || config_has("picture", "contrast") || config_has("picture", "saturation") || config_has("picture", "black") ||
         config_has("picture", "gamma") || config_has("picture", "exposure") || config_has("picture", "shadows") || config_has("picture", "highlights") ||
         config_has("picture", "highlight_saturation")) {
-        const int cb = r.picture.colour_blind, fr = r.picture.flash_reduce;   // these two and dither are their own choices, kept unless their own keys are set
+        const int cb = r.picture.colour_blind;   // the colour-blind filter and dither are their own choices, kept unless their own keys are set
         const double cbs = r.picture.colour_blind_strength;
         const bool dither = r.picture.dither;
         r.picture = env.picture;
-        r.picture.colour_blind = cb, r.picture.colour_blind_strength = cbs, r.picture.dither = dither, r.picture.flash_reduce = fr;
+        r.picture.colour_blind = cb, r.picture.colour_blind_strength = cbs, r.picture.dither = dither;
     }
     if (config_has("picture", "dither")) r.picture.dither = env.picture.dither;
     if (config_has("picture", "colour_blind")) r.picture.colour_blind = env.picture.colour_blind;
     if (config_has("picture", "colour_blind_strength")) r.picture.colour_blind_strength = env.picture.colour_blind_strength;
-    if (config_has("picture", "flash_reduce")) r.picture.flash_reduce = env.picture.flash_reduce;
     return r;
 }
 

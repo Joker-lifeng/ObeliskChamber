@@ -331,7 +331,6 @@ int strength_get() {
         if (std::fabs(v - kStrengths[i]) < 0.01) return i;
     return -1;
 }
-constexpr const char* kFlashNames[] = {"Off", "On", "Strong"};
 constexpr const char* kShakeNames[] = {"100%", "75%", "50%", "25%", "Off"};
 constexpr const char* kShakeVals[] = {"1", "0.75", "0.5", "0.25", "0"};
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
@@ -716,10 +715,6 @@ const Row kRows[] = {
             "motion_blur", "full", kReflNames, kReflVals, nullptr),
     INI_ROW(kPageAccess, "Camera Shake", "How much the camera shakes in battles, cutscenes and events. Off can help with motion sickness. Applies at once.",
             "fefw", "camera_shake", "1", kShakeNames, kShakeVals, shake_live),
-    FN_ROW(kPageAccess, "Reduce Bright Flashes", "On dims the picture while big flashes repeat quickly. Strong also softens single big flashes. Applies at once.",
-           [] { return 3; }, [] { return std::clamp(settings().extras.picture.flash_reduce, 0, 2); },
-           [](int i) { edit([i](play::Settings& s) { s.extras.picture.flash_reduce = i; }); },
-           [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 3 ? kFlashNames[i] : "Other"); }),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
 int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }
