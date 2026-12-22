@@ -100,7 +100,8 @@ pub fn game_running_anywhere() -> bool {
     }
     #[cfg(not(windows))]
     {
-        std::process::Command::new("pgrep").args(["-f", "ObeliskChamber.exe"]).output().map(|o| o.status.success()).unwrap_or(false)
+        // [O]: matches the game but not this text, so two checks at once do not find each other's pgrep
+        std::process::Command::new("pgrep").args(["-f", "[O]beliskChamber.exe"]).output().map(|o| o.status.success()).unwrap_or(false)
     }
 }
 
@@ -746,6 +747,13 @@ mod tests {
     fn one_replace_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn checks_at_the_same_time_do_not_find_each_other() {
+        let checks: Vec<_> = (0..4).map(|_| std::thread::spawn(game_running_anywhere)).collect();
+        assert!(checks.into_iter().all(|c| !c.join().unwrap()));
     }
 
     #[test]
