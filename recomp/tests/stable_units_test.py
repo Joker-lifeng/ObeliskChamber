@@ -90,6 +90,12 @@ def main():
     assert program.made_by_sites({hook}, {p1, p2, p3}, {p1: {hook}, p2: {p1, funcs[3]}, p3: {p2}}) == {hook, p1}
     assert program.made_by_sites({hook}, {p1}, {hook: {funcs[9]}, p1: {hook}}) == set()     # discovery finds the hook's address anyway
     assert program.made_by_sites({hook}, set(), {}) == {hook}
+    # q (found without the mod too, before the hook) is cut short at a piece; its branch past the piece, and its fall-through
+    # into it, would stay inside q without the mod, so they don't count; a branch back before q does
+    q = funcs[41] + 0x4
+    ents = sorted(funcs + [q, p1, p2, hook])
+    assert program.made_by_sites({hook}, {p1, p2}, {p1: {q}, p2: {q}, hook: {q}}, ents) == {hook, p1, p2}
+    assert program.made_by_sites({hook}, {p1}, {p1: {hook}, hook: {funcs[42]}}, ents) == set()
 
     # the discovery scan reports who branches to an address inside such a function: a hook at +0x10 whose code branches back to
     # +0x4 (made-up code: nops, b, ret); the containing function itself branches nowhere outside

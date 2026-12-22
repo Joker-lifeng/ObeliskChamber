@@ -956,7 +956,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     # the same function, a cold part, another function) is one in the build without the mod as well and stays in funcs.h.
     env.site_made = set()
     mods = getattr(env, 'mod_sites', set())
-    containers = mod_site_containers({a: e for a, e in env.ends.items() if a not in set(mod_entries)},
+    skip = set(mod_entries)
+    containers = mod_site_containers({a: e for a, e in env.ends.items() if a not in skip},
                                      sorted(a for k, a in mods if k == 'midhook'))
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
@@ -1042,7 +1043,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                     env.ends[a] = end
             pending = sorted(new | set(again))
         all_funcs.sort()
-        env.site_made = made_by_sites(env.site_made, site_pieces(found - set(seeds) - set(mod_entries), containers), wanted_by)
+        env.site_made = made_by_sites(env.site_made, site_pieces(found - set(seeds) - set(mod_entries), containers), wanted_by,
+                                      all_funcs)
         # Entries a plain branch reaches, with the caller's temporaries live (opt.temps_local): what discovery found (no listed
         # function starts there) and the functions the hook sites make of their addresses. An entry hook on a real function entry
         # is in the set too, and so is a real function that only tail calls reach: a branch there then syncs x9..x17 as well,
@@ -1155,13 +1157,25 @@ def site_pieces(found, containers):
     return out
 
 
-def made_by_sites(hooks, pieces, wanted_by):
+def made_by_sites(hooks, pieces, wanted_by, entries=()):
     """The functions that exist only because of the mods' sites: of the mods' midhook functions (hooks) and the found entries inside
-    the functions holding them (pieces), those that nothing else branches to (wanted_by: target -> the functions branching there).
-    One that something outside the set branches to would be a function in the build without the mods too."""
+    the functions holding them (pieces), those that nothing else branches to (wanted_by: target -> the functions branching there;
+    entries: every function, sorted). One that something outside the set branches to would be a function in the build without the
+    mods too. A branch that would stay inside its function without the set (to an address before the next function not in the
+    set: the function was cut short at a piece, or falls through into one) does not count: the mods made it a branch."""
     made = set(hooks) | set(pieces)
+    entries = sorted(entries)
+
+    def inside_without(src, w):
+        if not entries or not src < w:
+            return False
+        i = bisect.bisect_right(entries, src)
+        while i < len(entries) and entries[i] in made:
+            i += 1
+        return i >= len(entries) or w < entries[i]
+
     while True:
-        drop = {w for w in made if any(src not in made for src in wanted_by.get(w, ()))}
+        drop = {w for w in made if any(src not in made and not inside_without(src, w) for src in wanted_by.get(w, ()))}
         if not drop:
             return made
         made -= drop
