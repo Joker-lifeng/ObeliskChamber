@@ -87,11 +87,13 @@ void ensure_loaded() { static Loaded once; }
 
 float db_to_gain(float db) { return std::pow(10.0f, db / 20.0f); }
 
-// Night mode presets: threshold (dBFS), ratio, make-up gain (dB).
+// Night mode presets: threshold (dBFS), ratio, make-up gain (dB). The make-up is kept small, so the mode's main effect is loud
+// moments turned down (battles, music swells: about -4 dB on Reduced, -10 dB on Night at -10 dBFS peaks) with quiet sounds only a
+// little louder (+2 / +5 dB): the whole is not louder than without it. (The first version used +4 / +10 dB, and Kai heard it as louder.)
 struct NightPreset {
     float threshold, ratio, makeup;
 };
-constexpr NightPreset kNight[3] = {{0, 1, 0}, {-22.0f, 2.0f, 4.0f}, {-30.0f, 4.0f, 10.0f}};
+constexpr NightPreset kNight[3] = {{0, 1, 0}, {-22.0f, 2.0f, 2.0f}, {-30.0f, 4.0f, 5.0f}};
 constexpr float kFullScale = 32768.0f;
 constexpr float kCeiling = 32000.0f;   // about -0.2 dBFS, as the volume boost's limiter
 

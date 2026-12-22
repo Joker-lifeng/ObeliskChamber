@@ -686,7 +686,7 @@ const Row kRows[] = {
             "audio", "upmix", "off", kUpmixNames, kUpmixVals, nullptr),
     INI_ROW(kPageAudio, "3D Sound Positions", "Places each 3D sound where it is around the camera instead of the game's own panning. Needs 5.1 "
             "Speakers; height speakers too with Spatial Audio on Atmos. Applies on restart.", "audio", "positional", "false", kSpatialNames, kSpatialVals, nullptr),
-    INI_ROW(kPageAudio, "Night Mode", "Quiet parts louder and loud parts softer. Reduced is gentle; Night is for late hours. Applies at once.",
+    INI_ROW(kPageAudio, "Night Mode", "Turns loud moments like battles and music swells down, and quiet voices and footsteps up a little, so you can play at a low volume without missing anything. Reduced is gentle; Night is strong. Applies at once.",
             "audio", "night_mode", "off", kNightNames, kNightVals, post_after),
     INI_ROW(kPageAudio, "Headphone Crossfeed", "Blends a little of each side into the other, so stereo on headphones sounds less inside your head. "
             "Stereo only. Applies at once.", "audio", "crossfeed", "off", kCrossNames, kCrossVals, post_after),
