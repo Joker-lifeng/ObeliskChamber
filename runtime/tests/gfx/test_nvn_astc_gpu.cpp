@@ -32,6 +32,7 @@
 #include "nvn_gpu.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_texdata.h"
+#include "nvn_texprep.h"
 #include "nvn_texture_layout.h"
 #include "nxrt/gfx.h"
 #include "tegra_tiling.h"
@@ -698,7 +699,7 @@ NXTEST(queued_texture_compact_standin_matches_whole) {
         return;
     }
     if (gpu_path(r)) {
-        Tex whole, compact;
+        Tex whole, compact, plain;
         std::vector<std::vector<uint8_t>> expect_w, expect_c, got_w, got_c;
         const std::vector<uint8_t> blocks = valid_blocks(8, 8, false, 123, false);
         if (make_tex(whole, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(whole, blocks, expect_w) &&
@@ -721,6 +722,20 @@ NXTEST(queued_texture_compact_standin_matches_whole) {
             const uint64_t bytes_c = upload_bytes() - b1;
             CHECK(read_image(*r.dev, compact.t.get(), compact.L, true, got_c));
             std::printf("    stand-in upload bytes: whole %llu, compact %llu\n", static_cast<unsigned long long>(bytes_w), static_cast<unsigned long long>(bytes_c));
+            // off, for a texture with no background result: its first prepare asks for a compact stand-in, and the switch must not undo that
+            std::vector<std::vector<uint8_t>> expect_p;
+            if (make_tex(plain, NVN_TEXTURE_TARGET_2D, 512, 512, 1, 10, NVN_FORMAT_RGBA_ASTC_8x8) && fill_and_decode(plain, blocks, expect_p)) {
+                if (be::texprep::wants_provisional(plain.t.get()) && be::texprep::async_standin()) {
+                    config_set("nvn", "gpu_standin_rows", "false");
+                    const uint64_t b2 = upload_bytes();
+                    gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(plain.t.get(), f); });
+                    CHECK_EQ(upload_bytes() - b2, bytes_c);
+                } else {
+                    std::printf("    (background preparation is off here: the case without a background result is not checked)\n");
+                }
+            } else {
+                CHECK(false);
+            }
             CHECK(bytes_w > 0);
             CHECK(bytes_c > 0);
             CHECK(bytes_c < bytes_w);   // about 0.6 of it here (a 64-row source); a 2048 texture is about a fifth
