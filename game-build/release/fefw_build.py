@@ -2398,8 +2398,8 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         # the lifter's process pool has been seen to stop making progress at random on one PC (the same input lifts in seconds
         # when started again, and the output does not depend on the run): a lift that prints nothing for LIFT_IDLE seconds
         # is stopped and started again, LIFT_TRIES times in all
-        # Normal priority, unlike the compilers: next to a program that keeps every CPU thread busy, a below-normal lift gets almost no
-        # CPU time and was stopped at 15 minutes, where a normal one took 2:17 (i7-13700K, main; about 45 s on a quiet PC)
+        # Normal priority, unlike the compilers: beside 24 busy normal-priority workers, a below-normal lift of main had not finished
+        # after 15 minutes (the test's own limit), where a normal one took 2:17 (i7-13700K; about 45 s on a quiet PC)
         for attempt in range(LIFT_TRIES):
             rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL)
             if rc != STALLED:
@@ -2858,7 +2858,7 @@ def main():
         ap.error('--exefs and --game are required')
     if not WINDOWS:
         try:
-            os.nice(10)                  # the BELOW_NORMAL of the Windows build: the lifter and the compilers inherit it
+            os.nice(10)                  # as BELOW_NORMAL on Windows; the lifter inherits it too here (raising it again needs rights)
         except OSError:
             pass
     game = os.path.abspath(a.game)
