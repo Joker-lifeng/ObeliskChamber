@@ -624,7 +624,13 @@ fn shader_key(p: &Paths) -> String {
 
 /// The first line of the harness's journal (its translator build and options), "" without one.
 fn journal_head(p: &Paths) -> String {
-    fs::read_to_string(p.spirv().join("journal.tsv")).ok().and_then(|t| t.lines().next().map(str::to_string)).unwrap_or_default()
+    // the first line only: the journal grows with every shader translated
+    let Ok(f) = fs::File::open(p.spirv().join("journal.tsv")) else { return String::new() };
+    let mut line = String::new();
+    if BufReader::new(f).read_line(&mut line).is_err() {
+        return String::new();
+    }
+    line.trim_end_matches(['\n', '\r']).to_string()
 }
 
 fn read_shader_stamp(p: &Paths) -> serde_json::Value {
