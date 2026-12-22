@@ -3742,12 +3742,14 @@ void tex_ensure_current(Texture* t, Frame& f) {
         caps.gpu_astc = false;
         caps.skip_entries = caps.skip_entries && gpu_queued;   // the stand-in of a queued transcode, as with no cache; Failed: the CPU path reads entries again
         caps.provisional = gpu_queued || texprep::wants_provisional(t);
-        // [nvn] gpu_standin_rows (default on): the stand-in of a queued GPU transcode is laid out as a compact stand-in (its big solid levels
-        // as their distinct block rows, copied in row by row), as the render thread's other stand-ins are with standin_rows. Off, it is
-        // whole levels: a 2048x2048 12-level texture is 5.6 MB allocated, zeroed and copied to staging on the render thread (about 2 ms each,
-        // eight of them in the two crowd bursts of the 0.5.0 review) instead of about 1 MB. The image content is the same. The prep's
-        // buffer went to the queued work (build_work moves it), so this one is always a fresh allocation.
-        caps.compact_standin = gpu_queued && gpu_standin_rows_on() && !g->sparse;
+        // [nvn] gpu_standin_rows (default on, needs standin_rows): the stand-in of every queued GPU transcode is laid out compact (its big
+        // solid levels as their distinct block rows, copied in row by row), as the render thread's other stand-ins are. Off, compact_standin
+        // stays as the prepare above left it: set when the texture had no background result, not when its ASTC blocks came from a background
+        // job. The latter then gets whole levels: a 2048x2048 12-level texture is 5.6 MB allocated, zeroed and copied to staging on the
+        // render thread instead of about 1 MB. The image content is the same. The prep's buffer went to the queued work (build_work moves
+        // it), so this one is always a fresh allocation.
+        static const bool standin_rows = nxrt::config_get_bool("nvn", "standin_rows", true);
+        if (gpu_queued && standin_rows && !g->sparse && gpu_standin_rows_on()) caps.compact_standin = true;
         ok = prepare_texture(*t, caps, prep);
         if (gpu_queued) {
             g_rt_prep_bytes.fetch_add(prep.data.size(), std::memory_order_relaxed);

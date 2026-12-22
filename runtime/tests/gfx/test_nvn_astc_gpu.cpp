@@ -707,6 +707,8 @@ NXTEST(queued_texture_compact_standin_matches_whole) {
             // the upload-buffer bytes of each stand-in: the compact one must be the smaller (proves the compact layout ran; the 512, 256,
             // 128, 64 and 32 levels are solid blocks, kept as their distinct rows)
             const auto upload_bytes = [] { return gpu::counters().texture_upload_bytes.load(); };
+            // both as a texture whose blocks came from a background job: its first prepare asks for no stand-in, so the switch alone decides
+            for (Texture* t : {whole.t.get(), compact.t.get()}) t->prep_prov.store(t->prep_gen.load() | 0x80000000u);
             config_set("nvn", "gpu_standin_rows", "false");
             const uint64_t b0 = upload_bytes();
             gpu::run_frame_sync([&](Frame& f) { gpu::tex_ensure_current(whole.t.get(), f); });
