@@ -49,7 +49,8 @@ The game's own options: output and render size, quality, the extra menu entries,
 The launcher's Picture tab, Recomp Options (Graphics) and the F1 menu (Graphics > Resolution) offer **Graphics preset**: Low, Handheld,
 Medium, High, Ultra. A preset is not a key: picking one writes the seven keys below, and the preset shown is the one whose values the file holds now
 (*Custom* when none matches). Output size, the upscaler and frame generation are left alone. The table lives in
-`games/ObeliskChamber/ObeliskChamber_presets.h` and `launcher/src/pages/settings.js` (`PRESETS`); keep both and this table in step.
+`games/ObeliskChamber/ObeliskChamber_presets.h`, `launcher/src/pages/settings.js` (`PRESETS`) and `recomplauncher.json`, and the Handheld row
+also in `launcher/src-tauri/src/settings.rs` (`HANDHELD_PRESET`); keep them and this table in step.
 
 | Preset | `[fefw] render_ratio` | `[fefw] shadow_size` | `[fefw] quality` | `reflections` | `ambient_occlusion` | `crowd_detail` | `scenery_detail` |
 |---|---|---|---|---|---|---|---|

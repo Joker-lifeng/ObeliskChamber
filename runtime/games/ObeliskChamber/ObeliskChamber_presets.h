@@ -26,6 +26,7 @@
 //
 // The launcher has the same table (launcher/src/pages/settings.js PRESETS) and runtime/docs/config/game-options.md describes it,
 // and recomplauncher.json (the preset setting) writes the same values: keep the four in step.
+// The launcher's first Set up on a handheld writes the Handheld row too (HANDHELD_PRESET in launcher/src-tauri/src/settings.rs).
 #pragma once
 
 #include <algorithm>

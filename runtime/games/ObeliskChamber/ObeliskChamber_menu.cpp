@@ -703,7 +703,7 @@ void preset_row(Menu& m) {
     row(m, "Graphics preset", When::Live,
         "Sets Render scale, Shadow resolution, Quality and the four detail rows below together. Low: 50% render, 1024 shadows, handheld "
         "effects, reduced reflections, no ambient occlusion, simpler crowds and scenery (the detail rows apply at the next start). "
-        "Handheld: for a handheld PC, 3D at 540p like the console's own handheld mode (75% of a 720p output, 50% of 1080p and up), 1536 shadows, "
+        "Handheld: for a handheld PC, 3D at 540p like the console's own handheld mode (75% of a 720p output, 50% of 1080p; larger outputs stay at 50%, so more than 540p), 1536 shadows, "
         "handheld effects, reduced reflections, no ambient occlusion, simpler scenery. Medium: the "
         "console's settings (the defaults). High: 67% render, docked effects. Ultra: native render (DLAA), docked "
         "effects. Changing one of them afterwards shows Custom. Output size and the upscaler are not touched.");

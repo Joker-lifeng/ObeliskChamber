@@ -273,8 +273,13 @@ fn ensure_play_paths_on(dir: &Path, p: &Paths, is_handheld: impl Fn() -> bool) -
         ini.set("fefw", "output", "screen");
         changed = true;
     }
-    // a handheld PC starts on the Handheld preset, unless the player already chose any of its settings
-    if first && HANDHELD_PRESET.iter().all(|(k, _)| ini.get("fefw", k).is_none()) && is_handheld() {
+    // a handheld PC starts on the Handheld preset, unless the player already chose any of its settings. [host] handheld decides as in the runtime
+    let forced = match ini.get("host", "handheld").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    };
+    if first && HANDHELD_PRESET.iter().all(|(k, _)| ini.get("fefw", k).is_none()) && forced.unwrap_or_else(&is_handheld) {
         for (k, v) in HANDHELD_PRESET {
             ini.set("fefw", k, v);
         }
@@ -347,6 +352,8 @@ mod tests {
             ("language_first", Some("[boot]\nlanguage = en\n"), true, Some("handheld")),
             ("chosen_first", Some("[fefw]\nshadow_size = 2048\n"), true, None),
             ("installed", Some("[fs]\nexefs = exefs\n"), true, None),
+            ("forced_off", Some("[host]\nhandheld = off\n"), true, None),
+            ("forced_on", Some("[host]\nhandheld = on\n"), false, Some("handheld")),
         ] {
             let dir = root.join(name);
             fs::create_dir_all(&dir).unwrap();

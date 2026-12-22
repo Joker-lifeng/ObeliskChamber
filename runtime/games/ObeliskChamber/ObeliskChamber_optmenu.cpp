@@ -609,7 +609,7 @@ const Row kRows[] = {
     // Graphics
     FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium uses the console's settings, Handheld suits a handheld PC. Applies at once.",
            preset_count, preset_get, preset_set, preset_name),
-    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Handheld: about 540p. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
+    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Handheld: 540p, or half an output above 1080p. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),
     INI_ROW(kPageGraphics, "Shadow Resolution", "The shadow map's base size. Larger is sharper and costs GPU time. Applies with two short pauses.", "fefw", "shadow_size", "0",
             kShadowNames, kShadowVals, rebuild_after),
