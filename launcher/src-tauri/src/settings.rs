@@ -223,6 +223,21 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 
 /// Writes ObeliskChamber.ini's paths (kept: every other key, and a save folder the player chose). Used by setup and before every Play.
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
+    ensure_play_paths_on(dir, p, crate::handheld::is_handheld)
+}
+
+/// The Handheld graphics preset: the same values as runtime/games/ObeliskChamber/ObeliskChamber_presets.h and src/pages/settings.js PRESETS.
+const HANDHELD_PRESET: [(&str, &str); 7] = [
+    ("render_ratio", "handheld"),
+    ("shadow_size", "0"),
+    ("quality", "handheld"),
+    ("reflections", "reduced"),
+    ("ambient_occlusion", "0"),
+    ("crowd_detail", "full"),
+    ("scenery_detail", "reduced"),
+];
+
+fn ensure_play_paths_on(dir: &Path, p: &Paths, is_handheld: impl Fn() -> bool) -> Result<(), String> {
     let path = game_ini(dir);
     let new = !path.exists();
     let mut ini = load_for_write(&path)?.unwrap_or_else(|| {
@@ -256,6 +271,13 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
         // the picture at the size of the display the game starts on, read by the runtime at each start (a docked handheld gets the
         // big screen's). A smaller default on a small screen is the idea of fefw-recomp #159 (metrist38)
         ini.set("fefw", "output", "screen");
+        changed = true;
+    }
+    // a handheld PC starts on the Handheld preset, unless the player already chose any of its settings
+    if first && HANDHELD_PRESET.iter().all(|(k, _)| ini.get("fefw", k).is_none()) && is_handheld() {
+        for (k, v) in HANDHELD_PRESET {
+            ini.set("fefw", k, v);
+        }
         changed = true;
     }
     if changed {
@@ -311,6 +333,34 @@ mod tests {
             }
             ensure_play_paths(&dir, &paths_with(&dir, &dir)).unwrap();
             assert_eq!(load(&game_ini(&dir)).unwrap().get("fefw", "output").as_deref(), want, "{name}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_first_set_up_on_a_handheld_picks_the_handheld_preset() {
+        let root = std::env::temp_dir().join(format!("oc_handheld_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (name, before, handheld, want) in [
+            ("fresh", None, true, Some("handheld")),
+            ("desktop", None, false, None),
+            ("language_first", Some("[boot]\nlanguage = en\n"), true, Some("handheld")),
+            ("chosen_first", Some("[fefw]\nshadow_size = 2048\n"), true, None),
+            ("installed", Some("[fs]\nexefs = exefs\n"), true, None),
+        ] {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            if let Some(text) = before {
+                fs::write(game_ini(&dir), text).unwrap();
+            }
+            ensure_play_paths_on(&dir, &paths_with(&dir, &dir), || handheld).unwrap();
+            let ini = load(&game_ini(&dir)).unwrap();
+            assert_eq!(ini.get("fefw", "render_ratio").as_deref(), want, "{name}");
+            if want.is_some() {
+                for (k, v) in HANDHELD_PRESET {
+                    assert_eq!(ini.get("fefw", k).as_deref(), Some(v), "{name}: {k}");
+                }
+            }
         }
         let _ = fs::remove_dir_all(&root);
     }

@@ -62,10 +62,11 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `diag.rs` (264) Bug report: one .zip the player attaches to a GitHub issue, made on their request (About page, the Play page's report card) and saved in `<run folder>/bug-reports/`.
 - `diskspace.rs` (72) Free disk space and whether a folder can be written, for the Setup and Play pages' warnings: Set up needs about 30 GB free the first time (README), and a launcher unpacked into ...
 - `dump.rs` (491) Checks the player's own decrypted dump. Read-only: nothing here writes to the dump.
+- `handheld.rs` (73) Whether this PC is a gaming handheld, so a first Set up can pick the Handheld graphics preset (settings.rs).
 - `ini.rs` (281) A careful line editor for the runtime's ini files (ObeliskChamber.ini, controls.ini).
 - `layout.rs` (216) Each supported update of the game keeps its own saves, save backups and mods: the newest update (1.2.0) uses the plain folders (`save`, `save-backups`, `mods`), an older one the...
 - `locale.rs` (112) Language packs: plain data files next to the launcher, `<launcher folder>/locales/<code>.json`.
-- `main.rs` (1528) Launcher for the fefw recomp (ObeliskChamber.exe).
+- `main.rs` (1529) Launcher for the fefw recomp (ObeliskChamber.exe).
 - `mod_browse.rs` (872) The Mods page's Browse tab: mods from GameBanana's public apiv11 for Fire Emblem: Fortune's Weave (game 26274), and optionally a curated JSON list (the launcher's `mods_registry...
 - `mod_install.rs` (1681) Installing a mod from an archive (.zip, .7z) or a folder into mods/, for the Mods page.
 - `mods.rs` (1038) The launcher's Mods page: the installed mods as the game finds them, their parts, their RomFS clashes, and the changes a player makes to them (switch a part on or off, change wh...
@@ -74,7 +75,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `play.rs` (487) Starts ObeliskChamber.exe in the run folder, watches it, and reports how it ended.
 - `prepare.rs` (366) `ObeliskChamber-launcher.exe --prepare --game <dump folder or .nup>`: Set up without a window, for RecompLauncher (recomplauncher.json at the top of the release;
 - `saves.rs` (981) Save backups: copies of the game's save folder in `save-backups/` of the run folder, made by the launcher before Play when something changed (the first Play, a new launcher vers...
-- `settings.rs` (406) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
+- `settings.rs` (486) Reads and edits the runtime's ini files in the run folder: ObeliskChamber.ini (every key: runtime/docs/CONFIG.md) and controls.ini (the play-mode file the game writes on its fir...
 - `setup.rs` (1721) First-run setup from a source checkout. The repository ships no game code: every step runs one of the repository's own scripts on the player's PC, against the player's own dump,...
 - `steam.rs` (534) Linux: adds ObeliskChamber.exe to Steam as a non-Steam game (userdata/<account>/config/shortcuts.vdf), so it can be started from Steam and from the Steam Deck's Game Mode.
 - `trinity.rs` (707) Trinity Core (XiØN's shared plugin layer, github.com/XiONDiGiTaL/Trinity) as a bundled code mod with updates.
@@ -82,15 +83,15 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## launcher/src/locales
 
-- `en.js` (754) English: the source text. Every key here is the fallback for the other packs.
-- `zh.js` (752) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
+- `en.js` (757) English: the source text. Every key here is the fallback for the other packs.
+- `zh.js` (755) 简体中文。键与 en.js 一一对应；缺的键回退英文，不会显示原始 key。
 
 ## launcher/src/pages
 
 - `about.js` (161)
 - `mods.js` (770)
 - `play.js` (210)
-- `settings.js` (699)
+- `settings.js` (707)
 - `setup.js` (304)
 - `trinity.js` (92) The launcher's Trinity page (ours; see ../trinity/README.md).
 
@@ -173,7 +174,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `haptic.h` (105) Haptic feedback for the play-mode gamepads (S-haptic).
 - `hipc.h` (64) HIPC message encoding/decoding (the wire format of the Horizon IPC command buffer, thread-local region +0).
 - `hooks.h` (53) Site hooks: the runtime half of the lifter's site lists (recomp nxrecomp/program.py load_sites).
-- `host_device.h` (20) The machine the runtime runs on, where it changes a default (src/host_device.cpp).
+- `host_device.h` (21) The machine the runtime runs on, where it changes a default (src/host_device.cpp).
 - `input.h` (85) Input event queue of the platform layer (S4b).
 - `input_source.h` (144) Where the hid service gets its controller state from (S3c).
 - `ipc.h` (141) HIPC/CMIF service framework: sessions, domains, the service base class, the service registry, the `sm:` service manager and stub services that log every command and answer with ...
@@ -222,7 +223,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## runtime/src
 
-- `host_device.cpp` (84) The machine the runtime runs on (include/nxrt/host_device.h).
+- `host_device.cpp` (89) The machine the runtime runs on (include/nxrt/host_device.h).
 
 ## runtime/src/core
 

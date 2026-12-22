@@ -317,8 +317,8 @@ int aniso_get() {
 }
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
-constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
+constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%", "Handheld"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0", "handheld"};
 constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
 // Accessibility
@@ -606,9 +606,9 @@ const Row kRows[] = {
     FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
            cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
-    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium uses the console's settings. Applies at once.",
+    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium uses the console's settings, Handheld suits a handheld PC. Applies at once.",
            preset_count, preset_get, preset_set, preset_name),
-    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
+    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Handheld: about 540p. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),
     INI_ROW(kPageGraphics, "Shadow Resolution", "The shadow map's base size. Larger is sharper and costs GPU time. Applies with two short pauses.", "fefw", "shadow_size", "0",
             kShadowNames, kShadowVals, rebuild_after),

@@ -495,8 +495,9 @@ export const en = {
 
     // picture
     'settings.preset.label': "Graphics preset",
-    'settings.preset.hint': "Sets Render scale, Shadow map size, Quality and the four detail settings together. Low: 50% render, 1024 shadows, handheld effects, reduced reflections, no ambient occlusion, simpler crowds and scenery, for a slower GPU (the detail settings apply at the next start). Medium: the console's settings (the defaults). High: 67% render, docked effects. Ultra: native render (DLAA), docked effects. Changing one of them afterwards shows Custom. Output resolution and the upscaler are not changed. The same presets are in the game's Recomp Options and the F1 menu.",
+    'settings.preset.hint': "Sets Render scale, Shadow map size, Quality and the four detail settings together. Low: 50% render, 1024 shadows, handheld effects, reduced reflections, no ambient occlusion, simpler crowds and scenery, for a slower GPU (the detail settings apply at the next start). Handheld: for a handheld PC, 3D at 540p like the console's own handheld mode (75% on a Steam Deck's screen, 50% on 1080p and up), 1536 shadows, handheld effects, reduced reflections, no ambient occlusion, simpler scenery. Medium: the console's settings (the defaults). High: 67% render, docked effects. Ultra: native render (DLAA), docked effects. Changing one of them afterwards shows Custom. Output resolution and the upscaler are not changed. The same presets are in the game's Recomp Options and the F1 menu.",
     'settings.preset.low': "Low",
+    'settings.preset.handheld': "Handheld",
     'settings.preset.medium': "Medium (console)",
     'settings.preset.high': "High",
     'settings.preset.ultra': "Ultra",
@@ -527,6 +528,7 @@ export const en = {
     'settings.renderRatio.hint': '3D render size per side, as a share of the output. The upscaler fills in the rest. The F1 menu (Display, Resolution) offers the same steps; a [fefw] render size written in ObeliskChamber.ini takes priority over this.',
     'settings.renderRatio.game': "Game's own (50%)",
     'settings.renderRatio.full': '100% (native, sharpest)',
+    'settings.renderRatio.handheld': 'Handheld (540p, at least 50%)',
     'settings.srTier.label': 'Upscaling tier',
     'settings.srTier.hint': 'The DLSS quality tier, the same list as Render scale in the F1 menu. Writes the same render_ratio key as Render scale and stays in step with it: DLAA=100%, Near native=98%, Ultra Quality=75%, 85%=85%, Quality=67%, Balanced=59%, Performance=50%, Ultra Performance=33%.',
     'settings.srTier.game': 'Game native',

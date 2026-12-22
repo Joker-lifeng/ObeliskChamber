@@ -491,8 +491,9 @@ export const zh = {
 
     // 画面
     'settings.preset.label': "画质预设",
-    'settings.preset.hint': "同时设置渲染比例、阴影贴图尺寸、画质与四项细节设置。低：50% 渲染、1024 阴影、掌机特效、降低反射、关闭环境光遮蔽、简化人群与场景，适合较慢的显卡（细节设置在下次启动时生效）。中：主机的设置（默认值）。高：67% 渲染、底座特效。极高：原生渲染（DLAA）、底座特效。之后单独修改其中任何一项会显示为“自定义”。不会改动输出分辨率与超分方式。游戏内的 Recomp Options 与 F1 菜单中有相同的预设。",
+    'settings.preset.hint': "同时设置渲染比例、阴影贴图尺寸、画质与四项细节设置。低：50% 渲染、1024 阴影、掌机特效、降低反射、关闭环境光遮蔽、简化人群与场景，适合较慢的显卡（细节设置在下次启动时生效）。掌机：适合掌机电脑，3D 画面约 540p，与主机的掌机模式相同（Steam Deck 屏幕为 75%，1080p 及以上为 50%）、1536 阴影、掌机特效、降低反射、关闭环境光遮蔽、简化场景。中：主机的设置（默认值）。高：67% 渲染、底座特效。极高：原生渲染（DLAA）、底座特效。之后单独修改其中任何一项会显示为“自定义”。不会改动输出分辨率与超分方式。游戏内的 Recomp Options 与 F1 菜单中有相同的预设。",
     'settings.preset.low': "低",
+    'settings.preset.handheld': "掌机",
     'settings.preset.medium': "中（主机）",
     'settings.preset.high': "高",
     'settings.preset.ultra': "极高",
@@ -523,6 +524,7 @@ export const zh = {
     'settings.renderRatio.hint': '每边 3D 渲染尺寸占输出画面的比例，其余部分由放大器补齐。F1 菜单（显示 → 分辨率）里是同一套档位；ObeliskChamber.ini 里若写死了 [fefw] render 尺寸，则以该尺寸为准。',
     'settings.renderRatio.game': '游戏原生（50%）',
     'settings.renderRatio.full': '100%（原生，最清晰）',
+    'settings.renderRatio.handheld': '掌机（540p，至少 50%）',
     'settings.srTier.label': '超分档位',
     'settings.srTier.hint': 'DLSS 画质档，与 F1 菜单里的「渲染比例」同一套档位，写同一个 render_ratio 键，两边始终同步：DLAA=100%、接近原生=98%、超质量=75%、85%=85%、质量=67%、平衡=59%、性能=50%、超级性能=33%。',
     'settings.srTier.game': '游戏原生',

@@ -115,7 +115,7 @@
     {
       "id": "preset",
       "label": "Graphics preset",
-      "help": "Sets render scale, shadow map size, quality and the four detail settings together. Medium is the console's picture. Output resolution and the upscaler are not changed.",
+      "help": "Sets render scale, shadow map size, quality and the four detail settings together. Medium is the console's picture; Handheld is for handheld PCs. Output resolution and the upscaler are not changed.",
       "group": "Picture",
       "defaults": {
         "fefw/render_ratio": "0",
@@ -136,6 +136,18 @@
             "fefw/reflections": "reduced",
             "fefw/ambient_occlusion": "0",
             "fefw/crowd_detail": "reduced",
+            "fefw/scenery_detail": "reduced"
+          }
+        },
+        {
+          "label": "Handheld",
+          "set": {
+            "fefw/render_ratio": "handheld",
+            "fefw/shadow_size": "0",
+            "fefw/quality": "handheld",
+            "fefw/reflections": "reduced",
+            "fefw/ambient_occlusion": "0",
+            "fefw/crowd_detail": "full",
             "fefw/scenery_detail": "reduced"
           }
         },
@@ -344,6 +356,12 @@
           "label": "100% (native, sharpest)",
           "set": {
             "fefw/render_ratio": "1.0"
+          }
+        },
+        {
+          "label": "Handheld (540p, at least 50%)",
+          "set": {
+            "fefw/render_ratio": "handheld"
           }
         }
       ]

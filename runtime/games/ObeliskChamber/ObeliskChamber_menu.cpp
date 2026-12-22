@@ -179,8 +179,11 @@ std::string normalized(const IniKey& k, const std::string& v) {
     switch (k.norm) {
         case Norm::Bool: return (l == "1" || l == "true" || l == "yes" || l == "on") ? "1" : "0";
         case Norm::Number: {
+            char* end = nullptr;
+            const double d = std::strtod(l.c_str(), &end);
+            if (end == l.c_str() && !l.empty()) return l;   // a word: render_ratio = handheld is not 0
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%g", std::atof(l.c_str()));
+            std::snprintf(buf, sizeof buf, "%g", d);
             return buf;
         }
         default: return l;
@@ -645,8 +648,9 @@ const OutputList& output_list() {
 constexpr const char* kWideNames[] = {"Auto (outputs wider than 16:9)", "Off (16:9, stretched)"};
 constexpr const char* kWideVals[] = {"auto", "off"};
 constexpr const char* kRatioNames[] = {"Game default (half per side)", "33% (ultra performance)", "50% (performance)", "59% (balanced)",
-                                       "67% (quality)", "75%", "85%", "98% (near native)", "100% (native: anti-aliasing only)"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
+                                       "67% (quality)", "75%", "85%", "98% (near native)", "100% (native: anti-aliasing only)",
+                                       "Handheld (540p, at least half per side)"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0", "handheld"};
 constexpr const char* kShadowNames[] = {"Game default (2048 docked)", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
 constexpr const char* kShadowVals[] = {"0", "1024", "1536", "2048", "3072", "4096", "6144", "8192"};
 constexpr const char* kQualityNames[] = {"Console (handheld configs keep their cuts)", "Docked quality in every config",
@@ -698,7 +702,9 @@ void preset_row(Menu& m) {
     for (int i = 0; i < 7; ++i) keys[i] = ini_key("fefw", kPresetKeys[i]);
     row(m, "Graphics preset", When::Live,
         "Sets Render scale, Shadow resolution, Quality and the four detail rows below together. Low: 50% render, 1024 shadows, handheld "
-        "effects, reduced reflections, no ambient occlusion, simpler crowds and scenery (the detail rows apply at the next start). Medium: the "
+        "effects, reduced reflections, no ambient occlusion, simpler crowds and scenery (the detail rows apply at the next start). "
+        "Handheld: for a handheld PC, 3D at 540p like the console's own handheld mode (75% of a 720p output, 50% of 1080p and up), 1536 shadows, "
+        "handheld effects, reduced reflections, no ambient occlusion, simpler scenery. Medium: the "
         "console's settings (the defaults). High: 67% render, docked effects. Ultra: native render (DLAA), docked "
         "effects. Changing one of them afterwards shows Custom. Output size and the upscaler are not touched.");
     for (const IniKey* k : keys)
@@ -779,7 +785,7 @@ void resolution_group(Menu& m) {
         ini_combo_row(m, *ini_key("fefw", "render_ratio"), "Render scale",
                       "The 3D render size per side as a share of the output; the game's upscaler (Graphics > Upscaler) fills the rest. "
                       "100% renders at the output size and only anti-aliases; 98% looks nearly the same and was a little faster at 4K with DLSS.",
-                      kRatioNames, kRatioVals, 9);
+                      kRatioNames, kRatioVals, static_cast<int>(std::size(kRatioVals)));
         {
             ini_combo_row(m, *ini_key("nvn", "dynres"), "Dynamic resolution",
                           "Lowers the 3D render size in 10% steps when the frame rate stays under the target below, and raises it again "
@@ -856,7 +862,8 @@ void resolution_group(Menu& m) {
     int ow = 0, oh = 0;
     const bool wide_next = lower(ini_now(*ini_key("fefw", "ultrawide"))) != "off";
     output_size(ini_now(*ini_key("fefw", "output")), wide_next, &ow, &oh);
-    const double ratio = std::atof(ini_now(*ini_key("fefw", "render_ratio")).c_str());
+    const std::string ratio_text = ini_now(*ini_key("fefw", "render_ratio"));
+    const double ratio = render_ratio_is_handheld(ratio_text) ? handheld_render_ratio(oh) : std::atof(ratio_text.c_str());
     if (ow > 0 && oh > 0) {
         int rw = ratio > 0 ? 2 * static_cast<int>(std::lround(ow * std::clamp(ratio, 0.25, 1.0) / 2)) : (ow + 1) / 2;
         int rh = ratio > 0 ? 2 * static_cast<int>(std::lround(oh * std::clamp(ratio, 0.25, 1.0) / 2)) : (oh + 1) / 2;
