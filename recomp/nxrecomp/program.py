@@ -174,6 +174,8 @@ class Env:
         self.cfa_cs = set()           # 'nvlocal': entries whose CFI computes the CFA from one of x19..x28 (load_eh)
         self.cs_alien = frozenset()   # 'nvlocal': functions that touch x19..x28 before saving them (touches_cs_unsaved)
         self.last_cs_alien = False    # touches_cs_unsaved of the function lift_function lifted last
+        self.last_ends_open = False   # whether it runs on into the code after it
+        self.table_hi = 0             # the end of the code in the module's table (write_module_files) when it is not code_hi (delta.Facts)
         self._syms = None
         # function-level optimisation of the output (opt.py): the game config's `opt`, or NXRECOMP_OPT (comma-separated: flags, xregs,
         # vregs, nvlocal ...; 'none' for none). Functions whose flags are live at their entry or after a call keep the context flags (noted here).
@@ -535,7 +537,7 @@ def lift_function(env, entry, scan=False):
     branch targets (env.wanted), the calls in the text and env.last_cs_alien, all known before the opt.py passes ('flags', 'vstore',
     'tregs', 'nvlocal'), and drops the text: those passes, more than half of the call's time, are left out."""
     img = env.img
-    env.last_cs_alien = False                        # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
+    env.last_cs_alien = env.last_ends_open = False   # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
     if env.full and env.plt_entry(entry):
         sym, shndx, value = env.plt_entry(entry)
         if shndx:                                    # symbol defined inside this module
@@ -619,7 +621,7 @@ def lift_function(env, entry, scan=False):
     for pc, stmt in lines:
         out.append(('L_%x: %s' % (pc, stmt)) if pc in needed else '  ' + stmt)
     last = lines[-1][1]
-    ends_open = not last.startswith(TAILS)
+    ends_open = env.last_ends_open = not last.startswith(TAILS)
     listed = env.ends
     if ends_open and (env.is_code(end) if env.code_extra else end < env.text_hi) and end in listed:
         out.append('  f_%x(c); return;' % end)           # falls through into the next listed function
@@ -856,7 +858,9 @@ def _worker_scan(entries):
     wanted = collections.OrderedDict()
     total = bad = 0
     alien = {}
-    kept = {} if getattr(env, 'keep_scan', False) else None      # for lift_module's `facts`: entry -> (its targets, its calls)
+    # for lift_module's `facts`: entry -> (its calls, whether it runs on into the code after it: a call too once that is an entry, which it
+    # may only become after this scan)
+    kept = {} if getattr(env, 'keep_scan', False) else None
     boxes = getattr(env, 'site_boxes', ())
     by = []                               # (target, source) for the targets inside a function holding a mod's midhook
     for a, end in entries:
@@ -871,7 +875,7 @@ def _worker_scan(entries):
         if boxes:
             by += [(w, a) for w in site_pieces(env.wanted, boxes)]
         if kept is not None:
-            kept[a] = (tuple(env.wanted), tuple(dict.fromkeys(int(x, 16) for x in _DIRECT_CALL.findall(t))))
+            kept[a] = (tuple(dict.fromkeys(int(x, 16) for x in _DIRECT_CALL.findall(t))), env.last_ends_open)
         wanted.update(env.wanted)
     return total, bad, list(wanted), alien, by, kept
 
@@ -1294,7 +1298,7 @@ def write_module_files(env, outdir, all_funcs, resume, catchers):
     m.append('extern const uint32_t nxmod_%s_abi;' % name)
     m.append('const uint32_t nxmod_%s_abi = NXRECOMP_ABI_VERSION;' % name)
     m.append('const NxModule nxmod_%s = { "%s", %du, 0x%xULL, 0x%xULL, fns, %d, syms, %d, resume, %d, %s };'
-             % (name, img.name, env.module_index, env.base, env.code_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
+             % (name, img.name, env.module_index, env.base, env.table_hi or env.code_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
     m.append('}')
     m.append('')
     text = '\n'.join(m)

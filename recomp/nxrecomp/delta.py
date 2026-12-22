@@ -43,15 +43,16 @@ class Facts:
         if env.plain or env.layout or env.code_extra or getattr(env, 'mod_sites', None):
             raise ValueError('facts are saved from a lift without mods only')
         self.env = env
+        # A mod's code may go in the padding after the text (Set up lets the text grow over it): the program's module table includes it.
+        env.table_hi = min((env.base + s for s, _, _ in env.img.segments if env.base + s >= env.code_hi), default=env.code_hi)
         self.scan = {}
         self.front = {'jt': dict(env.jt), 'tailbr': sorted(env.tailbr), 'pads': list(env.pads), 'catchers': sorted(env.catchers),
                       'cfa_cs': sorted(env.cfa_cs), 'patches': dict(env.patches), 'sites': {k: sorted(v) for k, v in env.sites.items()}}
 
     def scanned(self, scans, alien, ends):
         """One batch of _worker_scan: a later scan of a function (its end moved) replaces the earlier one."""
-        for a, (wanted, calls) in scans.items():
-            more = tuple(w for w in wanted if w not in calls)
-            self.scan[a] = (ends[a], bool(alien.get(a, (False,))[0]), calls, more)
+        for a, (calls, runs_on) in scans.items():
+            self.scan[a] = (ends[a], bool(alien.get(a, (False,))[0]), calls, runs_on)
 
     def write(self, path, spec, units, resume, log):
         env = self.env
@@ -151,8 +152,8 @@ class Delta:
             if not todo:
                 break
             _, _, wanted, alien, _, scans = program._worker_scan([(a, ends[a]) for a in todo])
-            for a, (want, calls) in scans.items():
-                self.scan[a] = (ends[a], bool(alien.get(a, (False,))[0]), calls, ())
+            for a, (calls, runs_on) in scans.items():
+                self.scan[a] = (ends[a], bool(alien.get(a, (False,))[0]), calls, runs_on)
             self.lifted.update(todo)
             new = {t for t in wanted if t not in known and env.is_code(t)}
             known |= new
@@ -170,7 +171,7 @@ class Delta:
             % (env.img.name, len(self.at), len(self.lifted), len(known - set(old['ends'])), time.time() - t0))
 
     def of(self, a):
-        """(end, touches_cs_unsaved, calls, other targets) of a function: this lift's, else the facts'."""
+        """(end, touches_cs_unsaved, calls, whether it runs on into the code at its end) of a function: this lift's, else the facts'."""
         return self.scan.get(a) or self.old['scan'][a]
 
     def current(self, a):
@@ -188,11 +189,11 @@ class Delta:
         has = set(old['ends'])
         out = set(self.lifted) | self.classes
         for a in self.funcs:
-            _, _, calls, more = self.of(a)
             if a in out:
                 continue
-            # a changed class of something it calls, or a new function where it ends (it may fall through into it)
-            if (self.classes and not self.classes.isdisjoint(calls)) or (self.ends[a] not in has and self.ends[a] in self.ends):
+            end, _, calls, runs_on = self.of(a)
+            # a changed class of something it calls, or a new function where it ends, which it now runs on into
+            if (self.classes and not self.classes.isdisjoint(calls)) or (runs_on and (end in self.classes or end not in has and end in self.ends)):
                 out.add(a)
         # inlined copies the lifter makes (GameConfig.inline_edges: fi_<callee> in the caller's file)
         copies = {a: [c for c in cs if c in old['ends']] for a, cs in env.inline_edges.items()}
@@ -200,12 +201,15 @@ class Delta:
         # the same file's callers, and theirs
         unit_of = {a: k for k, fs in old['units'].items() for a in fs}
         units = {unit_of[a] for a in out if a in unit_of}
+        def old_calls(a):
+            end, _, calls, runs_on = old['scan'][a]
+            return calls + (end,) if runs_on else calls
         callers = collections.defaultdict(set)
         for k in units:
             for g in old['units'][k]:
-                calls = set(old['scan'][g][2])
+                calls = set(old_calls(g))
                 for c in copies.get(g, ()):                     # fi_<c>'s own calls are in g's file too
-                    calls.update(old['scan'][c][2])
+                    calls.update(old_calls(c))
                 for t in calls:
                     if unit_of.get(t) == k:
                         callers[t].add(g)
@@ -218,7 +222,7 @@ class Delta:
         out = sorted(a for a in out if a in self.ends)
         native = [a for a in out if a in env.cfg.inline_replace or a in env.overrides]
         if native:
-            raise Refused('a mod changes code the program replaces with its own (%s)' % ', '.join('0x%x' % a for a in native[:8]))
+            raise Refused('a mod changes code that has a native version, or that such code uses (%s)' % ', '.join('0x%x' % a for a in native[:8]))
         return out
 
     def landings(self, rows):
