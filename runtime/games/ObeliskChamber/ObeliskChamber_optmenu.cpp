@@ -331,6 +331,8 @@ int strength_get() {
         if (std::fabs(v - kStrengths[i]) < 0.01) return i;
     return -1;
 }
+constexpr const char* kShakeNames[] = {"100%", "75%", "50%", "25%", "Off"};
+constexpr const char* kShakeVals[] = {"1", "0.75", "0.5", "0.25", "0"};
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
 constexpr const char* kOnOffAoVals[] = {"1", "0"};
 constexpr const char* kDetailNames[] = {"Full", "Reduced"};
@@ -711,6 +713,8 @@ const Row kRows[] = {
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kStrengthNames[i] : "Other"); }),
     INI_ROW(kPageAccess, "Motion Blur", "Camera blur on fast moves. The game's own is already subtle and only in towns. Off can help with motion sickness. Applies on restart.", "fefw",
             "motion_blur", "full", kReflNames, kReflVals, nullptr),
+    INI_ROW(kPageAccess, "Camera Shake", "How much the camera shakes in battles, cutscenes and events. Off can help with motion sickness. Applies at once.",
+            "fefw", "camera_shake", "1", kShakeNames, kShakeVals, shake_live),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
 int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }

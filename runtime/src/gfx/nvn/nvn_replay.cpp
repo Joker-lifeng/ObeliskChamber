@@ -6212,7 +6212,8 @@ bool bind_is_same(const RecordReader& r) {
                 if (p.kind == kBufVertex && k < 16) b = &S.vtx[k];
                 else if (p.kind == kBufUniform && p.stage < 6 && k < 16) b = &S.ubo[p.stage][k];
                 else if (p.kind == kBufStorage && p.stage < 6 && k < 16) b = &S.ssbo[p.stage][k];
-                if (b && (b->addr != rg[i].address || b->size != rg[i].size)) return false;
+                const uint64_t size = p.kind == kBufUniform ? uniform_bind_size(rg[i].address, rg[i].size) : rg[i].size;   // as exec stores it
+                if (b && (b->addr != rg[i].address || b->size != size)) return false;
             }
             return true;
         }
@@ -6351,7 +6352,7 @@ void run_list(const CmdList& list, int depth) {
                         g_bm_vtx = (g_bm_vtx & ~bit) | set;
                         out_slot_changed(static_cast<int>(k));
                     } else if (p.kind == kBufUniform && p.stage < 6 && k < 16) {
-                        S.ubo[p.stage][k] = {rg[i].address, rg[i].size};
+                        S.ubo[p.stage][k] = {rg[i].address, uniform_bind_size(rg[i].address, rg[i].size)};
                         g_bm_ubo[p.stage] = (g_bm_ubo[p.stage] & ~bit) | set;
                         if (p.stage < kCompute) out_slot_changed(16 + static_cast<int>(p.stage) * 32 + static_cast<int>(k));
                     } else if (p.kind == kBufStorage && p.stage < 6 && k < 16) {
