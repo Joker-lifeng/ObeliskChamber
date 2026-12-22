@@ -192,13 +192,28 @@ def flows(game):
     assert s.run()[0] == ["delta game[('a', '2')]", 'dll'] and s.loaded() == s.dll() != first
     s.mods = {'a': '1'}
     assert s.run() == ([], first)                                  # back to an earlier set: its DLL is still there
+
+    # a DLL or .swap that is damaged or gone, and an exe that is another build's: --check sees it and Set up mends it
     dll = os.path.join(game, 'mod_swap', f.read_json(os.path.join(game, 'build', 'done.json'))['swap']['dll'])
-    with open(dll, 'a', encoding='utf-8') as o:                    # but not when it was damaged
+    swap, bad = os.path.join(game, 'ObeliskChamber.swap'), (False, 'the code of the installed mods is missing or damaged (mod_swap)')
+    with open(dll, 'a', encoding='utf-8') as o:
         o.write('x')
-    assert s.run() == (['delta ' + one, 'dll'], first)
-    os.remove(os.path.join(game, 'mod_swap', f.read_json(os.path.join(game, 'build', 'done.json'))['swap']['dll']))
-    assert s.current() == (False, 'the code of the installed mods is missing (mod_swap)')
-    assert s.run() == (['delta ' + one, 'dll'], first)
+    assert s.current() == bad and s.run() == (['delta ' + one, 'dll'], first) and s.current()[0]
+    os.remove(dll)
+    assert s.current() == bad and s.run() == (['delta ' + one, 'dll'], first) and s.current()[0]
+    for text in (None, '', '# only this\n', 'other.dll\n'):
+        os.remove(swap)
+        if text is not None:
+            with open(swap, 'w', encoding='utf-8') as o:
+                o.write(text)
+        assert s.current() == bad and s.run() == ([], first) and s.current()[0], text
+
+    # stopped after the first of the game's files changed: never current, also when the player goes back to the mods from before
+    write_lifted_sites, s.mods = f.write_lifted_sites, {'a': '2'}
+    f.write_lifted_sites = lambda *a: 1 / 0
+    s.run(1)
+    f.write_lifted_sites, s.mods = write_lifted_sites, {'a': '1'}
+    assert s.current() == bad and s.run() == ([], first) and s.live() == one
     s.mods = {}
     assert s.run() == ([], None) and s.live() == 'game' and s.current()[0]        # no mods: the exe alone
 
@@ -207,19 +222,24 @@ def flows(game):
     nine = "game[('a', '9')]"
     assert s.run() == (['delta ' + nine, 'lift ' + nine, 'link'], None) and s.live() == nine and s.current()[0]
     assert os.listdir(os.path.join(game, 'mod_swap')) == []        # the DLLs of the exe before
+    s.mods = {'a': '8'}                                            # another one: the unmodded game is not lifted first
+    assert s.run()[0] == ["delta game[('a', '8')]", "lift game[('a', '8')]", 'link']
+    with open(os.path.join(game, 'ObeliskChamber.swap'), 'w', encoding='utf-8') as o:
+        o.write('x.dll')                                           # and a leftover .swap
+    assert s.current() == bad
     s.mods, s.refuse = {}, None
     assert s.run() == (['lift game', 'link'], None)
     s.mods, s.other = {'a': '1'}, True                             # another module's code
     assert s.run() == (['lift ' + one, 'link'], None)
     s.other = False
-    assert s.run() == (['lift game', 'delta ' + one, 'link', 'dll'], s.dll())
+    assert s.run() == (['delta ' + one, 'lift game', 'link', 'dll'], s.dll())
 
     # a DLL that can't be built leaves the finished build as it was, with the exe already linked or not
     s.mods, s.refuse = {'a': '9'}, 'no'
     s.run()
     s.mods, s.refuse, s.fail = {'a': '3'}, None, 'compiler'
     exe = f.sha256(os.path.join(game, 'ObeliskChamber.exe'))
-    assert s.run(1)[0] == ['lift game', "delta game[('a', '3')]", 'link', 'dll']
+    assert s.run(1)[0] == ["delta game[('a', '3')]", 'lift game', 'link', 'dll']
     assert f.sha256(os.path.join(game, 'ObeliskChamber.exe')) == exe and s.live() == nine and s.loaded() is None
     s.fail = None
     assert s.run()[1] == s.dll()
@@ -228,9 +248,10 @@ def flows(game):
     assert s.run(1) == (["delta game[('a', '4')]", 'dll'], before)
     s.fail = None
 
-    # an exe that is not the one Set up made: all of it again
+    # an exe that is not the one Set up made
     exe_file(os.path.join(game, 'ObeliskChamber.exe'), 99)
-    assert s.run() == (['lift game', "delta game[('a', '4')]", 'link', 'dll'], s.dll())
+    s.mods = {'a': '3'}
+    assert s.current() == bad and s.run() == (["delta game[('a', '3')]", 'lift game', 'link', 'dll'], s.dll())
     with open(os.path.join(game, 'build', 'objcache.facts'), 'a', encoding='utf-8') as o:
         o.write('x')                                               # damaged facts
     s.mods = {'a': '5'}

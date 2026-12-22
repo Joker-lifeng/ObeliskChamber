@@ -393,6 +393,11 @@ fn mods_exefs_stamp(p: &Paths) -> u64 {
             }
         }
     }
+    // what the mods' code was built into with mod swap (fefw_build.py swap_in_place)
+    if let Ok(m) = fs::metadata(p.in_game(&["ObeliskChamber.swap"])) {
+        files.push((p.in_game(&["ObeliskChamber.swap"]), m.len(), m.modified().ok()));
+    }
+    exefs_files_stamped(&p.in_game(&["mod_swap"]), &mut files);
     files.sort();
     files.hash(&mut h);
     h.finish()

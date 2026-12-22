@@ -443,9 +443,8 @@ def check(game, variant, want_bid=None):
     changed = [k for k in sorted(set(want) | set(done['tools'])) if done['tools'].get(k) != want.get(k)]
     if changed == ['mod_sites'] and mod_sites_lifted(game, collect_mod_sites(game, bid), bid):
         changed = []                     # mods only took sites away: the build still has every site the installed mods need
-    swap = done.get('swap')
-    if isinstance(swap, dict) and swap.get('dll') and not os.path.isfile(os.path.join(game, 'mod_swap', swap['dll'])):
-        return False, 'the code of the installed mods is missing (mod_swap)'
+    if not swap_in_place(game, done.get('swap')):
+        return False, 'the code of the installed mods is missing or damaged (mod_swap)'
     if changed == ['exefs_patches']:
         return False, 'the exefs patches in mods changed (Set up applies them)'
     if changed and set(changed) <= {'exefs_patches', 'mod_sites'}:
@@ -2874,6 +2873,7 @@ def unshelve(game, shelf, stamp):
     for d in ('exefs', 'mod_swap'):       # left by a build that never finished: made from the dump again any time
         if os.path.isdir(os.path.join(game, d)):
             shutil.rmtree(os.path.join(game, d))
+    set_swap(game, None)
     for n in SHELVED:
         if os.path.exists(os.path.join(shelf, n)):
             replace_retry(os.path.join(shelf, n), os.path.join(game, n))
@@ -2930,6 +2930,24 @@ def swap_exe_current(game, stamp, base, facts):
     if not facts_saved(facts, swap.get('lift')) or not os.path.isfile(exe) or sha256(exe) != done.get('exe_sha256'):
         return None
     return done
+
+
+def swap_in_place(game, swap):
+    """Whether ObeliskChamber.swap names what the finished build recorded (done.json's `swap`, None without mod swap), and that DLL and the exe
+    are the ones it made."""
+    swap = swap if isinstance(swap, dict) else {}
+    try:
+        with open(os.path.join(game, 'ObeliskChamber.swap'), encoding='utf-8') as f:
+            name = f.read().splitlines()[-1]
+    except FileNotFoundError:
+        name = None
+    except (OSError, UnicodeDecodeError, IndexError):
+        name = ''
+    try:
+        return (name == swap.get('dll') and (not name or sha256(os.path.join(game, 'mod_swap', name))[:12] == name.split('.')[1])
+                and (not swap or list(exe_header(os.path.join(game, 'ObeliskChamber.exe'))) == swap.get('exe')))
+    except (OSError, IndexError, Fail):
+        return False
 
 
 def exe_header(exe):
@@ -3017,7 +3035,8 @@ def set_swap(game, name, new=None):
         replace_retry(new, os.path.join(game, 'mod_swap', name))
     if name is None:
         if os.path.isfile(path):
-            os.remove(path)
+            replace_retry(path, path + '.tmp')
+            os.remove(path + '.tmp')
         return
     with open(path + '.tmp', 'w', encoding='utf-8') as f:
         f.write('# The code of the installed mods, in mod_swap/ (written by Set up)\n%s\n' % name)
@@ -3217,19 +3236,23 @@ def main():
             lift(runner, source[0], gen, a.jobs, *source[1:], kept=kept, facts=facts, facts_key=keys['main'])
             return keys, kept
 
-        if not exe_done:
-            units_keys, kept = translate()
-        swap_src = os.path.join(gen, 'swap')
+        modded = (plain, sites, plain_ranges, layout_path, entry_paths)
+        swap_src, why, delta = os.path.join(gen, 'swap'), None, False
+        if facts:
+            base_key = exe_done['swap']['lift'] if exe_done else lift_keys(*source, facts=True)['main']
         if facts and with_mods:
-            swap_key = hashlib.sha256(json.dumps([base, lift_keys(plain, sites, plain_ranges, layout_path, entry_paths)['main']]).encode()).hexdigest()[:16]
-            why = None
-            if not (exe_done and kept_swap(game, swap_key + exe_done['exe_sha256'][:8])):
-                why = lift_swap(runner, plain, swap_src, facts, sites, plain_ranges, layout_path, entry_paths)
-            if why:
-                progress('lift', 0, 1, 'Note: the mods are built into ObeliskChamber.exe, which takes longer: %s' % why)
-                source = (plain, sites, plain_ranges, layout_path, entry_paths)
-                facts, base, exe_done = None, None, None
-                units_keys, kept = translate()
+            swap_key = hashlib.sha256(json.dumps([base, lift_keys(*modded)['main']]).encode()).hexdigest()[:16]
+            delta = not (exe_done and kept_swap(game, swap_key + exe_done['exe_sha256'][:8]))
+        if delta and facts_saved(facts, base_key):       # before the exe's own lift, which a mod that can't be swapped in makes useless
+            why, delta = lift_swap(runner, plain, swap_src, facts, *modded[1:]), False
+        if not (exe_done or why):
+            units_keys, kept = translate()
+        if delta:
+            why = lift_swap(runner, plain, swap_src, facts, *modded[1:])
+        if why:
+            progress('lift', 0, 1, 'Note: the mods are built into ObeliskChamber.exe, which takes longer: %s' % why)
+            source, facts, base, exe_done = modded, None, None, None
+            units_keys, kept = translate()
         times['lift'] = round(time.time() - t, 1)
         t = time.time()
         swap_new = None
@@ -3263,6 +3286,9 @@ def main():
             prune_objects(cache, objects)
             if not pgo:
                 write_units(cache, units_keys, shared, objects)
+        # First of the files the game reads: stopped after this, the build is not the one done.json records (swap_in_place), whichever mods
+        # are installed then
+        set_swap(game, swap_dll, swap_new)
         live = os.path.join(game, 'exefs')
         os.makedirs(live, exist_ok=True)
         for n in EXEFS_FILES:
@@ -3270,7 +3296,6 @@ def main():
                 replace_retry(os.path.join(plain, n), os.path.join(live, n))
         write_exefs_record(live, applied, left_out_all, unused, patch_notes)
         write_lifted_sites(game, sites, want['main_build_id'])
-        set_swap(game, swap_dll, swap_new)
         prune_swaps(game, swap_dll, not exe_done)
         if not exe_done:
             times['link'] = round(time.time() - t - times.get('swap', 0), 1)
@@ -3279,8 +3304,8 @@ def main():
             for d in ('lift', 'obj', 'zig-local', 'dump_exefs', 'exefs_base'):
                 shutil.rmtree(os.path.join(build, d), ignore_errors=True)
         done = dict(stamp, exe_sha256=sha256(exe), seconds=times, finished=time.strftime('%Y-%m-%d %H:%M:%S'))
-        if facts:
-            done['swap'] = {'base': base, 'lift': exe_done['swap']['lift'] if exe_done else units_keys['main'], 'dll': swap_dll}
+        if TUNE['mod_swap']:             # base: None when the mods are in the exe
+            done['swap'] = {'base': base, 'lift': base_key if facts else None, 'dll': swap_dll, 'exe': exe_header(exe)}
         write_json(os.path.join(build, 'done.json'), done)
         progress('finish', 1, 1, '%s ready (%d s)' % ('The mods are' if exe_done else 'ObeliskChamber.exe is', time.time() - t0))
         return 0

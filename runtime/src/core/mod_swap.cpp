@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <map>
 #include <vector>
 
@@ -121,9 +120,8 @@ bool mod_swap_apply(const NxSwap& s, std::string* why) {
 
 bool mod_swap_load(std::string* why) {
     namespace stdfs = std::filesystem;
-    wchar_t exe[MAX_PATH * 2];
-    const DWORD n = GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(std::size(exe)));
-    if (n == 0 || n >= std::size(exe)) return true;
+    std::wstring exe(32768, L'\0');                // the longest path Windows has
+    exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     const stdfs::path record = stdfs::path(exe).replace_extension(L".swap");
     std::error_code ec;
     if (!stdfs::exists(record, ec) && !ec) return true;

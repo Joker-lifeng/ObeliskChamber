@@ -202,6 +202,15 @@ class Versions(unittest.TestCase):
         self.assertTrue(fb.unshelve(game, fb.build_paths(game, OLD)[1], stamp))
         self.assertEqual(read(os.path.join(game, 'ObeliskChamber.swap')), b'old')
         self.assertEqual(os.listdir(os.path.join(game, 'mod_swap')), ['old.dll'])
+        # a later build of the same version leaves its .swap when the shelved one, without mods, comes back over it
+        os.remove(os.path.join(game, 'ObeliskChamber.swap'))
+        fb.shelve_other(game, NEW)
+        self.finished(game, OLD, b'exe-mods')
+        with open(os.path.join(game, 'ObeliskChamber.swap'), 'wb') as f:
+            f.write(b'mods')
+        self.assertTrue(fb.unshelve(game, fb.build_paths(game, OLD)[1], stamp))
+        self.assertEqual(read(os.path.join(game, 'ObeliskChamber.exe')), b'exe-old')
+        self.assertFalse(os.path.exists(os.path.join(game, 'ObeliskChamber.swap')))
 
     def test_unshelve_sets_the_other_build_aside_itself(self):
         game = os.path.join(self.tmp, 'game')
