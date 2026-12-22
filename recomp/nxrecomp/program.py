@@ -530,9 +530,9 @@ def touches_cs_unsaved(text):
 
 
 def lift_function(env, entry, scan=False):
-    """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)]). scan: for discovery, which reads only the branch targets
-    (env.wanted), the calls in the text and env.last_cs_alien, all known before the function-level optimisation (GameConfig.opt),
-    and drops the text: that optimisation, more than half of the call's time, is left out."""
+    """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)]). scan: for discovery, which reads the counts, the
+    branch targets (env.wanted), the calls in the text and env.last_cs_alien, all known before the opt.py passes ('flags', 'vstore',
+    'tregs', 'nvlocal'), and drops the text: those passes, more than half of the call's time, are left out."""
     img = env.img
     env.last_cs_alien = False                        # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
     if env.full and env.plt_entry(entry):
