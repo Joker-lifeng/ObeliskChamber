@@ -15,6 +15,7 @@ Generated files, in <outdir>:
 """
 import bisect
 import collections
+import hashlib
 import multiprocessing
 import os
 import re
@@ -814,6 +815,7 @@ def make_env(spec):
     env.pads = spec['pads']
     env.catchers = set(spec['catchers'])
     env.cfa_cs = set(spec.get('cfa_cs', ()))
+    env.keep_scan = bool(spec.get('keep_scan'))
     env.cs_alien = frozenset(spec.get('cs_alien', ()))
     env.layout = [tuple(m) for m in spec.get('layout') or ()]
     env.code_extra = [tuple(r) for r in spec.get('code_extra') or ()]
@@ -854,6 +856,7 @@ def _worker_scan(entries):
     wanted = collections.OrderedDict()
     total = bad = 0
     alien = {}
+    kept = {} if getattr(env, 'keep_scan', False) else None      # for lift_module's `facts`: entry -> (its targets, its calls)
     boxes = getattr(env, 'site_boxes', ())
     by = []                               # (target, source) for the targets inside a function holding a mod's midhook
     for a, end in entries:
@@ -867,8 +870,10 @@ def _worker_scan(entries):
             alien[a] = (env.last_cs_alien, [int(x, 16) for x in _DIRECT_CALL.findall(t)])
         if boxes:
             by += [(w, a) for w in site_pieces(env.wanted, boxes)]
+        if kept is not None:
+            kept[a] = (tuple(env.wanted), tuple(dict.fromkeys(int(x, 16) for x in _DIRECT_CALL.findall(t))))
         wanted.update(env.wanted)
-    return total, bad, list(wanted), alien, by
+    return total, bad, list(wanted), alien, by, kept
 
 
 def _worker_text(entries):
@@ -921,10 +926,9 @@ def _write_if_changed(path, content):
     return True
 
 
-def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
-    """Lift every function of the module described by `spec` into outdir.
-    spec: dict(kind, path, base, name, game, patches). shards > 0: exactly that many c_NNN.cpp files (balanced by
-    instruction count, contiguous in address order); shards == 0: one c_<bucket>.cpp per `bucket` bytes of guest code."""
+def analyse_module(spec, log=print):
+    """What lift_module (and delta.py) works out before lifting: the function list, landing pads and jump tables.
+    -> (env, spec for the workers, mod_entries, containers, seeds, late); see the comments below for the last four."""
     from .config import load_game
     t0 = time.time()
     img = open_image(spec)
@@ -991,6 +995,21 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
     spec = dict(spec, site_boxes=containers, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
+    return env, spec, mod_entries, containers, seeds, late
+
+
+def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print, facts=None):
+    """Lift every function of the module described by `spec` into outdir.
+    spec: dict(kind, path, base, name, game, patches). shards > 0: exactly that many c_NNN.cpp files (balanced by
+    instruction count, contiguous in address order); shards == 0: one c_<bucket>.cpp per `bucket` bytes of guest code.
+    facts: a file to save what the lift learned to (delta.py), so a mod's changes can be lifted alone later."""
+    t0 = time.time()
+    env, spec, mod_entries, containers, seeds, late = analyse_module(spec, log)
+    img, starts = env.img, env.starts
+    if facts:
+        from . import delta
+        kept = delta.Facts(env)
+        spec['keep_scan'] = True
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
@@ -1019,12 +1038,14 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
             tick = max(1, len(parts) // 10)
-            for i, (n, b, wanted, al, by) in enumerate(mapper(_worker_scan, parts)):
+            for i, (n, b, wanted, al, by, scans) in enumerate(mapper(_worker_scan, parts)):
                 if len(parts) >= 20 and (i + 1) % tick == 0:   # a sign of life (fefw_build.py restarts a silent lift)
                     log('discovery: %d of %d batches  (%.1fs)' % (i + 1, len(parts), time.time() - t0))
                 total += n
                 bad += b
                 alien_of.update(al)
+                if facts:
+                    kept.scanned(scans, al, env.ends)
                 for w, src in by:
                     wanted_by[w].add(src)
                 new.update(w for w in wanted if w not in known and env.is_code(w))
@@ -1052,19 +1073,12 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         # is in the set too, and so is a real function that only tail calls reach: a branch there then syncs x9..x17 as well,
         # which costs a few stores and is always right. PLT stubs are left out: a branch to one is a tail call of an import, and
         # they are most of what discovery finds (5,509 branches to one stub in Fortune's Weave's main).
-        nonabi = sorted(a for a in found | set(env.sites['midhook']) | set(env.sites['entryhook']) if env.plt_symbol(a) is None)
+        nonabi = nonabi_entries(env, found)
         # workers must know the new entries too (their extents are by the next start): rebuild the spec
         nonabi_set = set(nonabi)
         cs_alien = []
         if 'nvlocal' in env.opt:
-            # also a function that branches into a piece of another listed function (a cold part returning into its hot part through
-            # a nonabi entry): the piece reads the hot part's x19..x28, so the hot part (this function's caller) must keep the plain code
-            fde = sorted(a for a in all_funcs if a not in found)
-            def piece_of_other(t, a):
-                i = bisect.bisect_right(fde, t) - 1
-                return i >= 0 and fde[i] != t and fde[i] != a and t < env.ends.get(fde[i], fde[i])
-            cs_alien = sorted(a for a, (v, calls) in alien_of.items()
-                              if v or any(t in nonabi_set and piece_of_other(t, a) for t in calls))
+            cs_alien = alien_entries(alien_of, nonabi_set, [a for a in all_funcs if a not in found], env.ends)
             log('nvlocal: %d functions touch x19..x28 unsaved or branch into another function; they and their callers stay plain'
                 % len(cs_alien))
         if len(all_funcs) != len(starts) or nonabi or cs_alien:
@@ -1112,6 +1126,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     listed_set = set(all_funcs)
     catchers = sorted(a for a in env.catchers if a in listed_set)   # one set, not one per catcher
     write_module_files(env, outdir, all_funcs, resume, catchers)
+    if facts:
+        kept.write(facts, spec, groups, resume, log)
     keep = set(files) | {'funcs.h', 'module_%s.cpp' % img.name}
     for n in os.listdir(outdir):
         if (n.endswith('.cpp') and n.startswith('c_')) and n not in keep:
@@ -1129,6 +1145,22 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             '; NOT replaced (instruction words differ or a mod patches the function; lifted as usual): ' + ' '.join('%x' % a for a in sorted(mism))) if mism else ''))
     return {'functions': len(all_funcs), 'files': files, 'instructions': insns, 'not_translated': bad, 'opt_flag_notes': sorted(notes),
             'replace_mismatch': sorted(mism)}
+
+
+def nonabi_entries(env, found):
+    """The entries a plain branch may reach with the caller's temporaries live (see lift_module), sorted."""
+    return sorted(a for a in found | set(env.sites['midhook']) | set(env.sites['entryhook']) if env.plt_symbol(a) is None)
+
+
+def alien_entries(alien_of, nonabi, fde, ends):
+    """'nvlocal': the functions whose callers must keep x19..x28 in the context, sorted: those that touch them unsaved (alien_of:
+    entry -> (touches_cs_unsaved, calls)), and also a function that branches into a piece of another listed function (a cold part
+    returning into its hot part through a nonabi entry): the piece reads the hot part's x19..x28, so the hot part (this function's
+    caller) must keep the plain code. `fde`: the listed functions, sorted; `ends`: entry -> end."""
+    def piece_of_other(t, a):
+        i = bisect.bisect_right(fde, t) - 1
+        return i >= 0 and fde[i] != t and fde[i] != a and t < ends.get(fde[i], fde[i])
+    return sorted(a for a, (v, calls) in alien_of.items() if v or any(t in nonabi and piece_of_other(t, a) for t in calls))
 
 
 def map_ordered(pool, fn, items):
@@ -1255,7 +1287,9 @@ def write_module_files(env, outdir, all_funcs, resume, catchers):
     if not resume:
         m.append('  { 0, 0 },')
     m.append('};')
+    n = len(m)
     eh_name = emit_eh_tables(env, m)
+    env.eh_digest = hashlib.sha256('\n'.join(m[n:]).encode()).hexdigest()       # delta.py: whether a patch changed the unwind data
     m.append('extern const NxModule nxmod_%s;' % name)
     m.append('extern const uint32_t nxmod_%s_abi;' % name)
     m.append('const uint32_t nxmod_%s_abi = NXRECOMP_ABI_VERSION;' % name)
