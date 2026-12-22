@@ -86,6 +86,7 @@ struct Page {
     std::string out_err[kActCount];        // parse error of each field; empty when its text is valid
     bool aspect_custom = false;            // Display tab: the Custom aspect entry is picked (local, not saved)
     bool fps_capture = false;              // Display tab: the frame rate counter's hotkey waits for a key (local, not saved)
+    bool shot_capture = false;             // Display tab: the screenshot key waits for a key (local, not saved)
     std::string notice;                    // a line under the buttons: a refused or conflicting binding (cleared by the next rebind)
     bool notice_warn = false;              // the notice is a warning (drawn in orange), not information
     std::vector<std::string> monitors;     // Display page: "1: name (w x h @ hz)", refreshed every couple of seconds while the page is open
@@ -106,10 +107,11 @@ void stop_rebind(UiHost& host, Page& p) {
     p.rebind = -1;
 }
 
-// Ends the frame rate counter's hotkey capture. The host's capture is cancelled only when it is ours.
+// Ends the frame rate counter's hotkey capture and the screenshot key's. The host's capture is cancelled only when it is ours.
 void stop_fps_capture(UiHost& host, Page& p) {
-    if (p.fps_capture && host.capturing()) host.cancel_capture();
+    if ((p.fps_capture || p.shot_capture) && host.capturing()) host.cancel_capture();
     p.fps_capture = false;
+    p.shot_capture = false;
 }
 
 // The bindings of the working copy that share row `row`'s input in the same context and trigger: pressing that input would do both.
@@ -130,30 +132,39 @@ void set_notice(Page& p, const std::string& text, bool warn) {
 }
 
 // Takes the captured input, if the host has one. Results are taken every frame, so a stale one never reaches a later rebind.
-// Only one capture runs at a time (the binding row or the frame rate hotkey), so a result goes to whichever one is waiting.
-// The key that opens the menu cannot be bound (and the frame rate hotkey cannot be bound to an action): the page says so and keeps waiting.
+// Only one capture runs at a time (the binding row, the frame rate hotkey or the screenshot key), so a result goes to whichever one is
+// waiting. The key that opens the menu cannot be bound, and the frame rate hotkey and the screenshot key cannot share a key with each
+// other or be bound to an action: the page says so and keeps waiting.
 void poll_capture(UiHost& host, Page& p) {
     InputId id;
     if (host.capture_result(&id)) {
         const std::string name = input_name(id);
         const bool reserved = host.reserved_key(id);
-        if (p.fps_capture) {
-            // The frame rate hotkey takes keyboard keys only; a mouse button or a wheel notch is dropped and the capture ends.
-            if (reserved) {
-                set_notice(p, name + " opens this menu or the Mods window and cannot be the frame rate hotkey. Press another key, Escape cancels.", true);
+        if (p.fps_capture || p.shot_capture) {
+            // Both hotkeys take keyboard keys only; a mouse button or a wheel notch is dropped and the capture ends.
+            const bool fps = p.fps_capture;
+            const char* what = fps ? "the frame rate hotkey" : "the screenshot key";
+            Settings cur = host.settings();
+            const InputId other = fps ? cur.shot.key : cur.fps.key;
+            if (reserved || (id.kind == InKind::Key && other.kind == InKind::Key && id == other)) {
+                set_notice(p, name + (reserved ? " opens this menu or the Mods window" : fps ? " is the screenshot key" : " is the frame rate counter hotkey") +
+                                  " and cannot be " + what + ". Press another key, Escape cancels.", true);
                 host.begin_capture();
                 return;
             }
             p.fps_capture = false;
+            p.shot_capture = false;
             if (id.kind == InKind::Key) {
-                Settings cur = host.settings();
-                cur.fps.key = id;
+                (fps ? cur.fps.key : cur.shot.key) = id;
                 host.apply(cur);   // live: not part of the working copy
             }
         } else if (p.rebind >= 0 && p.rebind < static_cast<int>(p.edit.bindings.size())) {
             const Settings cur = host.settings();
-            if (reserved || (id.kind == InKind::Key && id == cur.fps.key)) {
-                set_notice(p, name + (reserved ? " opens this menu or the Mods window" : " is the frame rate counter hotkey") + " and cannot be bound. Press another input, Escape cancels.", true);
+            const bool is_fps = id.kind == InKind::Key && id == cur.fps.key;
+            const bool is_shot = id.kind == InKind::Key && cur.shot.key.kind == InKind::Key && id == cur.shot.key;
+            if (reserved || is_fps || is_shot) {
+                set_notice(p, name + (reserved ? " opens this menu or the Mods window" : is_fps ? " is the frame rate counter hotkey" : " is the screenshot key") +
+                                  " and cannot be bound. Press another input, Escape cancels.", true);
                 host.begin_capture();
                 return;
             }
@@ -168,9 +179,10 @@ void poll_capture(UiHost& host, Page& p) {
             }
         }
         p.rebind = -1;
-    } else if ((p.rebind >= 0 || p.fps_capture) && !host.capturing()) {
+    } else if ((p.rebind >= 0 || p.fps_capture || p.shot_capture) && !host.capturing()) {
         p.rebind = -1;   // Escape, or the host ended the capture without a result
         p.fps_capture = false;
+        p.shot_capture = false;
         set_notice(p, "Rebinding cancelled.", false);
     }
 }
@@ -208,11 +220,12 @@ void sanitize(Settings& s) {
     if (s.audio.device.empty()) s.audio.device = "default";
 }
 
-// The frame rate counter is live (the hotkey changes it in the game), so the working copy always takes it from the host, never from a
-// stale copy: Apply and save, Revert and Factory defaults leave the counter as it is.
+// The frame rate counter and the screenshot key are live (the hotkey changes the counter in the game; both apply when picked), so the
+// working copy always takes them from the host, never from a stale copy: Apply and save, Revert and Factory defaults leave them as they are.
 void apply_now(UiHost& host, Page& p) {
     stop_rebind(host, p);
     p.edit.fps = host.settings().fps;
+    p.edit.shot = host.settings().shot;
     sanitize(p.edit);
     host.apply(p.edit);
     p.dirty = false;
@@ -222,6 +235,7 @@ void revert_to_saved(UiHost& host, Page& p) {
     stop_rebind(host, p);
     p.edit = host.settings();
     p.edit.fps = host.settings().fps;
+    p.edit.shot = host.settings().shot;
     extras::set_picture_live(p.edit.extras.picture);   // the colour sliders preview live: back to the saved values
     refresh_out_text(p);
     p.dirty = false;
@@ -231,6 +245,7 @@ void load_factory(UiHost& host, Page& p) {
     stop_rebind(host, p);
     p.edit = host.factory();
     p.edit.fps = host.settings().fps;
+    p.edit.shot = host.settings().shot;
     extras::set_picture_live(p.edit.extras.picture);
     refresh_out_text(p);
     mark(p);
@@ -547,6 +562,7 @@ void fps_group(UiHost& host, Page& p) {
     ImGui::SameLine();
     if (ImGui::Button("Change##fps_key")) {
         stop_rebind(host, p);
+        stop_fps_capture(host, p);
         p.fps_capture = true;
         host.begin_capture();
     }
@@ -554,6 +570,36 @@ void fps_group(UiHost& host, Page& p) {
         ImGui::SameLine();
         ImGui::TextDisabled("press a keyboard key...");
     }
+}
+
+// The screenshot key (play.cpp take_screenshot): live, like the frame rate hotkey.
+void screenshot_group(UiHost& host, Page& p) {
+    const ScreenshotSettings shot = host.settings().shot;
+    ImGui::SeparatorText("Screenshots");
+    const bool on = shot.key.kind == InKind::Key;
+    const std::string key = on ? input_name(shot.key) : std::string();
+    ImGui::Text("Screenshot key: %s", on ? (key.empty() ? "?" : key.c_str()) : "none");
+    ImGui::SameLine();
+    if (ImGui::Button("Change##shot_key")) {
+        stop_rebind(host, p);
+        stop_fps_capture(host, p);
+        p.shot_capture = true;
+        host.begin_capture();
+    }
+    if (on) {
+        ImGui::SameLine();
+        if (ImGui::Button("None##shot_key")) {
+            stop_fps_capture(host, p);
+            Settings cur = host.settings();
+            cur.shot.key = InputId{};
+            host.apply(cur);
+        }
+    }
+    if (p.shot_capture) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("press a keyboard key...");
+    }
+    ImGui::TextDisabled("Pictures are saved in the screenshots folder next to the game.");
 }
 
 // ---- Display page groups (HDR, upscaling, low latency) ----------------------------------------------------------------------------------
@@ -881,6 +927,7 @@ void framerate_group(UiHost& host, const LiveStatus& live, Page& p) {
     else ImGui::TextDisabled("display refresh rate unknown");
 
     fps_group(host, p);
+    screenshot_group(host, p);
 }
 
 void resolution_group(Page& p) {
@@ -1417,6 +1464,7 @@ void draw_settings_page(UiHost& host) {
     if (!p.loaded) {
         p.edit = host.settings();
         p.edit.fps = host.settings().fps;
+        p.edit.shot = host.settings().shot;
         refresh_out_text(p);
         p.loaded = true;
     }

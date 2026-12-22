@@ -588,6 +588,21 @@ void display_page(UiHost& host, Menu& m, const play::LiveStatus& live) {
         ImGui::TextUnformatted(key.empty() ? tr("none") : key.c_str());
         end_rows();
     }
+    section("Screenshots");
+    if (begin_rows("shot")) {
+        play::ScreenshotSettings& sh = m.edit.shot;
+        bool on = sh.key.kind == play::InKind::Key;
+        row(m, "Screenshot key", When::Live, "Saves a picture in the screenshots folder next to the game. Steam's overlay also uses F12.");
+        if (check(m, "##shot_on", &on)) {
+            sh.key = on ? play::InputId{play::InKind::Key, play::kScancodeF12} : play::InputId{};
+            apply(host, m);
+        }
+        row(m, "Key", When::Info, "[screenshot] key in controls.ini.");
+        const std::string key = on ? play::input_name(sh.key) : std::string();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(key.empty() ? tr("none") : key.c_str());
+        end_rows();
+    }
 }
 
 // ---- Graphics ---------------------------------------------------------------------------------------------------------------------------
