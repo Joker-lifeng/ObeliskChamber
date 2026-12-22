@@ -943,8 +943,13 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     # them (each stays in its containing function's unit). So a mod's sites leave funcs.h and the split as they are, and Set up
     # recompiles only the units whose code they change instead of all of main. Our own main.sites midhooks are lifted as before,
     # so a build without mod sites is unchanged.
+    # The entries discovery then finds inside the function that holds a mod's midhook count as made by the site too: the new function
+    # runs to that function's end, its branches back into the code before the hook become found entries there (none of them is
+    # one in the build without the site, unless something outside branches there as well; then funcs.h changes and every unit
+    # recompiles, as before this change). See mod_site_containers / site_pieces.
     env.site_made = set()
     mods = getattr(env, 'mod_sites', set())
+    containers = mod_site_containers(env.ends, sorted(a for k, a in mods if k == 'midhook'))
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
@@ -1026,6 +1031,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                     env.ends[a] = end
             pending = sorted(new | set(again))
         all_funcs.sort()
+        env.site_made |= site_pieces(found - set(seeds) - set(mod_entries), containers)
         # Entries a plain branch reaches, with the caller's temporaries live (opt.temps_local): what discovery found (no listed
         # function starts there) and the functions the hook sites make of their addresses. An entry hook on a real function entry
         # is in the set too, and so is a real function that only tail calls reach: a branch there then syncs x9..x17 as well,
@@ -1113,6 +1119,29 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
 def map_ordered(pool, fn, items):
     """fn over items in order, each result as soon as it and the ones before it are done (so progress can be shown)."""
     return pool.imap(fn, items) if pool else (fn(i) for i in items)
+
+
+def mod_site_containers(ends, hooks):
+    """The (start, end) of the function in `ends` (entry -> end, before the hook sites add theirs) that holds each of the mods'
+    midhook addresses `hooks` past its entry, sorted. A hook at a function's entry or outside every function holds nothing."""
+    heads = sorted(ends)
+    out = set()
+    for a in hooks:
+        i = bisect.bisect_right(heads, a) - 1
+        if i >= 0 and heads[i] < a < ends[heads[i]]:
+            out.add((heads[i], ends[heads[i]]))
+    return sorted(out)
+
+
+def site_pieces(found, containers):
+    """The found entries (discovery) that lie inside one of `containers` (sorted (start, end) from mod_site_containers)."""
+    starts = [c[0] for c in containers]
+    out = set()
+    for w in found:
+        i = bisect.bisect_right(starts, w) - 1
+        if i >= 0 and w < containers[i][1]:
+            out.add(w)
+    return out
 
 
 def split_units(funcs, sizes, shards, made=()):

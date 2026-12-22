@@ -44,6 +44,24 @@ def main():
     moved = program.split_units(with_hook, big, 8)
     assert any(k != unit_of[a] for k, v in moved.items() for a in v)
 
+    # the function a mod's midhook sits in, and the entries discovery finds inside it (the hook's function branching back
+    # before the hook), count as made by the site; entries elsewhere, and a hook at a function's entry, do not
+    ends = {a: a + 0x40 for a in funcs}
+    assert program.mod_site_containers(ends, [hook]) == [(funcs[41], funcs[41] + 0x40)]
+    assert program.mod_site_containers(ends, [funcs[7]]) == []
+    assert program.mod_site_containers(ends, [funcs[-1] + 0x80]) == []
+    cont = program.mod_site_containers(ends, [hook, funcs[60] + 0x10])
+    inside = {funcs[41] + 0x8, funcs[41] + 0x10, funcs[60] + 0x30}
+    outside = {funcs[40] + 0x8, funcs[42] + 0x4, funcs[61]}
+    assert program.site_pieces(inside | outside, cont) == inside
+    assert program.site_pieces(inside, []) == set()
+    pieces = sorted(funcs + [hook] + sorted(inside))
+    sizes3 = dict(sizes); sizes3.update({a: 4 for a in inside | {hook}})
+    split3 = program.split_units(pieces, sizes3, 8, inside | {hook})
+    unit3 = {a: k for k, v in split3.items() for a in v}
+    assert {a: k for k, v in plain.items() for a in v} == {a: unit3[a] for a in funcs}
+    assert all(unit3[a] == unit3[funcs[41] if a < funcs[42] else funcs[60]] for a in inside)
+
     env = Env()
     env.site_made = {hook}
     text = 'void f_%x(Ctx *c) { if (nx_site_midhook(c, 0x%xULL)) return; f_%x(c); }' % (funcs[41], hook, hook)
