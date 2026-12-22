@@ -16,8 +16,8 @@ The package ships no game code. This script
   3. compiles the generated C++ with the bundled Zig (zig c++, mingw target) into <game>/build/objcache, in parallel; an object
      an earlier build made from the same inputs is reused (fefw-recomp #208, metrist38),
   4. links ObeliskChamber.exe = sdk/fefw_stub.cpp + the lifted objects + sdk/fefw_rt.lib (the runtime, fefw_rt.dll in the package),
-  5. deletes the generated sources and other build files, keeping the lifted code's objects (all of build/ with --keep), and
-     records the result in <game>/build/done.json.
+  5. deletes the generated sources and other build files, keeping the lifted code's objects and Zig's own libraries (all of build/
+     with --keep), and records the result in <game>/build/done.json.
 A build for another version of main than the finished one moves the finished files to build/versions/<build ID>/ once it is
 linked, and a later build of that version with the same tools puts them back instead of building again (shelve_other, unshelve).
 
@@ -2711,26 +2711,33 @@ def clear_high_entropy_va(exe):
 # 100 MB: <game>/build/zig-cache, which stays from one build to the next. What it caches per build goes to build/zig-local, deleted
 # with the other build files.
 def open_zig_cache(build, version):
-    """Get <game>/build/zig-cache ready -> whether it holds the libraries of an earlier build. It is emptied when it was filled by
-    another Zig or by one in another folder (Zig finds its libraries by the path of its own files, so they would only pile up), and
-    when there is no finished build (build/done.json), so the launcher's Rebuild makes these libraries again too."""
+    """Get <game>/build/zig-cache and zig-local ready for a build -> whether zig-cache holds libraries from before. It is emptied when
+    another package's Zig filled it (another version, folder or unpacking: Zig would build its libraries again beside the old ones),
+    and when there is no finished build (build/done.json), so the launcher's Rebuild makes them again too."""
     d = os.path.join(build, 'zig-cache')
     mark = os.path.join(d, 'made_by.json')
-    zig = {'zig': version.strip(), 'path': os.path.normcase(ZIG)}
-    if os.path.isfile(os.path.join(build, 'done.json')) and read_json(mark) == zig:
+    shutil.rmtree(os.path.join(build, 'zig-local'), ignore_errors=True)
+    try:
+        st = os.stat(ZIG)                # st_ino: unpacking again makes new files, with the old times when the zip's are restored
+        zig = {'zig': version.strip(), 'path': os.path.normcase(ZIG), 'file': [st.st_ino, st.st_mtime_ns]}
+        if os.path.isfile(os.path.join(build, 'done.json')) and read_json(mark) == zig:
+            return True
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d, exist_ok=True)
+        left = bool(os.listdir(d))
+        write_json(mark, zig)
+        return left
+    except OSError:                      # an antivirus holds a file there: the build goes on with what is left, the next one empties it
         return True
-    shutil.rmtree(d, ignore_errors=True)
-    os.makedirs(d, exist_ok=True)
-    write_json(mark, zig)
-    return False
 
 
 def empty_zig_cache(build):
-    """The kept libraries, removed: Zig does not notice a damaged one (a power loss while it was written), so every link would fail."""
+    """Zig's caches, removed: it does not notice a damaged library (a power loss while it was written), so every link would fail."""
     d = os.path.join(build, 'zig-cache')
-    for n in os.listdir(d):
+    for n in os.listdir(d) if os.path.isdir(d) else ():
         if n != 'made_by.json':
             shutil.rmtree(os.path.join(d, n), ignore_errors=True)
+    shutil.rmtree(os.path.join(build, 'zig-local'), ignore_errors=True)
 
 
 def link(runner, objects, obj, game, env, variant, before_replace=None, before_retry=None):
@@ -2786,7 +2793,8 @@ def link(runner, objects, obj, game, env, variant, before_replace=None, before_r
            [os.path.join(SDK, 'fefw_rt.lib'), '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'])
     rc, tail = runner.run(cmd, env=env, cwd=SDK)
     if rc != 0 and before_retry:
-        print('The link failed (exit %d). Trying once more with new copies of the compiler\'s own libraries:\n%s' % (rc, tail), flush=True)
+        print('The link failed (exit %d):\n%s' % (rc, tail), flush=True)
+        progress('link', 0, 1, 'The link failed: trying once more with new copies of the compiler\'s own libraries')
         before_retry()
         rc, tail = runner.run(cmd, env=env, cwd=SDK)
     if rc != 0:

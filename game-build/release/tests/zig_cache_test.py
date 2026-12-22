@@ -26,23 +26,48 @@ def check_kept(build):
         write(lib)
         return kept
 
+    zig = f.ZIG
+    f.ZIG = os.path.join(build, 'package', 'zig')
+    write(f.ZIG)
     write(lib)                                       # an earlier release's leftover, which does not say who made it
     write(done, '{}')
     assert not opened()
     assert opened()
     assert not opened('1.1\n')                       # another Zig
     assert opened('1.1\n')
-    zig = f.ZIG
-    f.ZIG = os.path.join(build, 'elsewhere', 'zig')
-    assert not opened('1.1\n')                       # the same one in another folder
-    f.ZIG = zig
+    os.utime(f.ZIG, (1, 1))                          # the same one unpacked again (the launcher's update)
     assert not opened('1.1\n')
+    write(f.ZIG + '.new')
+    os.utime(f.ZIG + '.new', (1, 1))
+    os.replace(f.ZIG + '.new', f.ZIG)                # with the zip's times
+    assert not opened('1.1\n')
+    assert opened('1.1\n')
+    f.ZIG = os.path.join(build, 'elsewhere', 'zig')
+    write(f.ZIG)
+    os.utime(f.ZIG, (1, 1))
+    assert not opened('1.1\n')                       # or in another folder
     os.remove(done)                                  # no finished build, or the launcher's Rebuild
     assert not opened('1.1\n')
     write(done, '{}')
     assert opened('1.1\n')
+    local = os.path.join(build, 'zig-local', 'o', 'stub.obj')
+    write(local)
     f.empty_zig_cache(build)
-    assert os.listdir(os.path.join(build, 'zig-cache')) == ['made_by.json']
+    assert os.listdir(os.path.join(build, 'zig-cache')) == ['made_by.json'] and not os.path.exists(local)
+    write(local)                                     # a stopped build's leftover
+    assert f.open_zig_cache(build, '1.1\n') and not os.path.exists(local)
+
+    write(lib)                                       # files an antivirus holds: the build goes on, and may try the link twice
+    real = f.shutil.rmtree
+    f.shutil.rmtree = lambda *a, **kw: None
+    assert f.open_zig_cache(build, '1.2\n')
+    f.shutil.rmtree = real
+    write_json = f.write_json
+    f.write_json = lambda *a: (_ for _ in ()).throw(PermissionError())
+    assert f.open_zig_cache(build, '1.3\n')
+    f.write_json = write_json
+    assert not f.open_zig_cache(build, '1.3\n')
+    f.ZIG = zig
 
 
 class FakeZig:
