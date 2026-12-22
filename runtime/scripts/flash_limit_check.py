@@ -66,6 +66,7 @@ int main() {
     run("white strobe, 10 a second, a third of the screen", 4, [&](float t, int k, float& l, float&) { l = t > 1 && k < 48 && phase(t, 10) ? 0.95f : scene(k, 1, 0.2f); }, 1, 1);
     run("picture and its negative, 6 a second", 4, [&](float t, int k, float& l, float&) { l = scene(k, 1, 0.5f); if (t > 1 && phase(t, 6)) l = 1 - l; }, 1, 1);
     run("red strobe, 5 a second", 4, [&](float t, int, float& l, float& r) { bool on = t > 1 && phase(t, 5); l = on ? 0.21f : 0.15f; r = on ? 1.0f : 0.0f; }, 1, 1);
+    run("red strobe over a mid grey picture, 5 a second", 4, [&](float t, int, float& l, float& r) { bool on = t > 1 && phase(t, 5); l = on ? 0.21f : 0.5f; r = on ? 1.0f : 0.0f; }, 1, 1);
     printf(bad ? "%%d FAILED\n" : "all passed\n", bad);
     return bad != 0;
 }

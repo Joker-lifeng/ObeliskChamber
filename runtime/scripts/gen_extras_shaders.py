@@ -411,12 +411,13 @@ void main() {
 # red is tracked the same way (a rise of 1/16 counts): the red flash test of WCAG 2.0, red 80% of the colour or more and a change of more
 # than 20 in (R - G - B) x 320.
 # When 20% of the tiles rise together, each for the third time within a second, the gain is chosen so that no more than 20% of the tiles
-# show more than their minimum + 0.08 (under the 0.1 of a flash; red + 0.05), until a second after the last such rise. It falls at once
-# and recovers at 0.5 a second meanwhile (so the recovery is no flash of its own), then at 2 a second. Counting per tile leaves camera
+# show more than their minimum + 0.08 (red + 0.05), until a second after the last such rise. It falls at once
+# and recovers at 0.5 a second meanwhile, then at 2 a second. The whole picture dims, its dark moments too, so repeated flashes get much
+# weaker but do not end up under the 0.1 of the definition. Counting per tile leaves camera
 # turns, cuts, a growing explosion and something dark crossing the view alone: there a tile rises once or twice.
 # "strong" also limits a single flash: 20% of the tiles very bright (0.7 or more) or red, above their usual level. Left alone there too: a
 # cut (an eighth as many tiles got darker as brighter), a dark moment ending (the tiles only come back to their usual level) and a picture
-# coming up from black. A cut or a menu to a nearly white picture still counts as a flash.
+# coming up from black. A cut or a menu that makes 20% of the screen that bright (a bright sky, a white page) still counts as a flash.
 FLASH_LIMIT_COMP = r"""#version 450
 layout(local_size_x = 16, local_size_y = 9) in;
 layout(set = 0, binding = 0) uniform sampler2D u_src;
@@ -430,7 +431,7 @@ layout(set = 0, binding = 1, std430) buffer FlashState {
     float b[144];    // per tile: usual level of the light (an average: 1.5 s up, 5 s down)
     float br[144];   // per tile: usual level of the saturated red
     float p[144];    // per tile: the light just before (an average over about 0.3 s)
-    float up[144];   // per tile: 1 from a rise until it came down again
+    float up[144];   // per tile: 1 from a rise in light, 2 from one in red, until that came down again; else 0
     float t0[144];   // per tile: seconds since its last three rises, newest first (9 = long ago)
     float t1[144];
     float t2[144];
@@ -523,9 +524,9 @@ void main() {
         st.t1[k] = min(st.t1[k] + dt, 9.0);
         st.t2[k] = min(st.t2[k] + dt, 9.0);
         if (st.up[k] > 0.5) {
-            if (l_up < 0.05 && r_up < 0.03) st.up[k] = 0.0;
+            if (st.up[k] > 1.5 ? r_up < 0.03 : l_up < 0.05) st.up[k] = 0.0;
         } else if (lit || red) {
-            st.up[k] = 1.0;
+            st.up[k] = red ? 2.0 : 1.0;
             st.t2[k] = st.t1[k]; st.t1[k] = st.t0[k]; st.t0[k] = 0.0;
         }
         if (st.t0[k] < now && st.t2[k] - st.t0[k] < 1.0) ++again;
