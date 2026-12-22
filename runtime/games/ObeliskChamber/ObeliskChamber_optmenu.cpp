@@ -421,15 +421,16 @@ void output_set(int i) {
     const std::string v = output_val(i);
     if (!v.empty()) ini_write("fefw", "output", v);
 }
-// Graphics Preset: render scale, shadow resolution and quality together (ObeliskChamber_presets.h); -1 (Custom) when they hold anything else.
+// Graphics Preset: output size, render scale, shadow resolution, quality and the detail keys together (ObeliskChamber_presets.h); -1 (Custom) when they hold anything else.
 int preset_count() { return kGraphicsPresetCount; }
 int preset_get() { return graphics_preset_current(); }
 void preset_set(int i) {
     const GraphicsPreset& p = kGraphicsPresets[std::clamp(i, 0, kGraphicsPresetCount - 1)];
-    for (int k = 0; k < 7; ++k) ini_write("fefw", kPresetKeys[k], preset_value(p, k));
-    NXLOG_I(kTag, "graphics preset %s: render_ratio %s, shadow_size %s, quality %s, reflections %s, ambient_occlusion %s, crowd_detail %s, scenery_detail %s", p.name,
-                p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail);
-    rebuild_after();     // one live rebuild for all three
+    const std::string output_was = ini("fefw", "output", "console");
+    for (int k = 0; k < kPresetKeyCount; ++k) ini_write("fefw", kPresetKeys[k], preset_value(p, k, output_was));
+    NXLOG_I(kTag, "graphics preset %s: output %s, render_ratio %s, shadow_size %s, quality %s, reflections %s, ambient_occlusion %s, crowd_detail %s, scenery_detail %s", p.name,
+                preset_output(p, output_was).c_str(), p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail);
+    rebuild_after();     // one live rebuild for the live ones; the output and the detail keys apply at the next start
 }
 void preset_name(int i, char* out, size_t n) { std::snprintf(out, n, "%s", i >= 0 && i < kGraphicsPresetCount ? kGraphicsPresets[i].name : "Custom"); }
 int fg_get() {
@@ -606,7 +607,7 @@ const Row kRows[] = {
     FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
            cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
-    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium is the console's picture. Applies at once.",
+    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Output Size, Render Scale, shadows and detail together. Console is the console's picture. Output Size and detail apply on restart.",
            preset_count, preset_get, preset_set, preset_name),
     INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),

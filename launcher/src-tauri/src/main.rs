@@ -18,6 +18,7 @@ mod pipelines;
 mod play;
 mod prepare;
 mod saves;
+mod screen;
 mod settings;
 mod setup;
 mod steam;

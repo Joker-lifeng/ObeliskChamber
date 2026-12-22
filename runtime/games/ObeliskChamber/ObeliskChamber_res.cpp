@@ -31,6 +31,7 @@
 // one of them cannot share its image), and above 1440p output the render is capped at half per side.
 #include "ObeliskChamber_game.h"
 #include "ObeliskChamber_build.h"
+#include "ObeliskChamber_presets.h"
 
 #include "nxrt/gfx_tuning.h"
 
@@ -88,6 +89,7 @@ struct Res {
     uint64_t base = 0;
     uint64_t sdk_fn = 0;
     int out_w = 0, out_h = 0;      // 0: the config's own
+    std::string out_key;           // [fefw] output as read at start
     int render_w = 0, render_h = 0;
     double ratio = 0;              // 0: the config's own
     int shadow = 0;
@@ -380,6 +382,13 @@ void read_live_options(Res& r) {
     for (const double f : {1.0 / 3.0, 2.0 / 3.0})   // 0.33 / 0.67 mean thirds (1440p -> 1706x960, as the console's config 2)
         if (std::fabs(ratio - f) < 0.006) ratio = f;
     r.ratio = ratio > 0 ? std::clamp(ratio, 0.25, 1.0) : 0;
+    // The output is read at start only, but a preset (ObeliskChamber_presets.h) writes it together with the render scale, which applies at
+    // once. With another output in the file the scale is a share of that one, so the running game renders the pixels it will have after
+    // the restart (at most its output): without this, Low (720p at 100 %) picked on a 1440p output would render 1440p until then.
+    if (const std::string next = config_get_str("fefw", "output", "console"); next != r.out_key) {
+        const int next_h = output_drawn_height(next), now_h = r.out_h > 0 ? r.out_h : output_drawn_height(r.out_key);
+        if (next_h > 0 && now_h > 0 && next_h != now_h) r.ratio = std::clamp((r.ratio > 0 ? r.ratio : 0.5) * next_h / now_h, 0.25, 1.0);
+    }
     r.render_w = r.render_h = 0;
     parse_wxh(config_get_str("fefw", "render", ""), &r.render_w, &r.render_h);
     const int64_t sh = config_get_int("fefw", "shadow_size", 0);
@@ -391,6 +400,7 @@ void read_live_options(Res& r) {
 
 void read_options(Res& r) {
     std::string o = config_get_str("fefw", "output", "console");
+    r.out_key = o;
     for (char& ch : o) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     const bool wide = wide_mode() != "off";
     if (o == "720p") r.out_w = 1280, r.out_h = 720;

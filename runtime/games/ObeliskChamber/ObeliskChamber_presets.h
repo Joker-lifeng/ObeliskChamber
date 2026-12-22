@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fire Emblem: Fortune's Weave: the graphics presets (Low, Medium, High, Ultra) and the output sizes the menus offer.
+// Fire Emblem: Fortune's Weave: the graphics presets (Low, Console, Medium, High, Ultra) and the output sizes the menus offer.
 //
-// A preset is not a key of its own: picking one writes seven ObeliskChamber.ini keys, and the preset shown is the one whose seven values
+// A preset is not a key of its own: picking one writes eight ObeliskChamber.ini keys, and the preset shown is the one whose eight values
 // the file holds now ("Custom" when none matches). So a file edited by hand, the launcher, the F1 menu and Recomp Options always agree.
-// Output size, the upscaler and frame generation are left alone: they depend on the display and the GPU, not on how much detail is wanted.
+// The upscaler and frame generation are left alone: they depend on the GPU, not on how much detail is wanted.
 //
-//            [fefw] render_ratio   [fefw] shadow_size   [fefw] quality
-//   Low      0.5 (half per side)   1024                 handheld (the handheld config's lighter shadows and effects)
-//   Medium   0 (the game's own)    0 (the game's own)   console       = the defaults: the console's picture
-//   High     0.67                  4096                 docked
-//   Ultra    1.0 (native, DLAA)    8192                 docked
+//            [fefw] output   [fefw] render_ratio   [fefw] shadow_size   [fefw] quality
+//   Low      720p            1.0                   1024                 handheld (the handheld config's lighter shadows and effects)
+//   Console  console         0 (the game's own)    0 (the game's own)   console       = the defaults: the console's picture
+//   Medium   1080p           1.0                   0 (the game's own)   console
+//   High     1440p           1.0                   2048                 docked
+//   Ultra    2160p           1.0                   2048                 docked
+//
+// The output applies at the next start, the render scale at once: until then the running game keeps the preset's render size in pixels
+// (ObeliskChamber_res.cpp, read_live_options). An output wider than 16:9 keeps its shape: a preset sets its height only (preset_output).
+// Shadow maps above 2048 are the player's own choice: they cost a lot for what they show.
 //
 // and the graphics data (ObeliskChamber_detail.cpp, applies at the next start):
 //            [fefw] reflections    ambient_occlusion    crowd_detail    scenery_detail
 //   Low      reduced (8 rays)      0                    reduced         reduced
 //   others   full                  1                    full            full
 //
-// The launcher has the same table (launcher/src/pages/settings.js PRESETS) and runtime/docs/config/game-options.md describes it: keep the three in step.
+// The launcher has the same table (launcher/src/pages/settings.js PRESETS) and runtime/docs/config/game-options.md describes it: keep the three in step
+// (and LOW_PRESET in launcher/src-tauri/src/settings.rs, which a first Set up writes on a small screen).
 #pragma once
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -30,6 +37,7 @@ namespace nxrt::games::ObeliskChamber {
 
 struct GraphicsPreset {
     const char* name;
+    const char* output;               // at 16:9; written through preset_output
     const char* render_ratio;
     const char* shadow_size;
     const char* quality;
@@ -39,20 +47,54 @@ struct GraphicsPreset {
     const char* scenery_detail;
 };
 inline constexpr GraphicsPreset kGraphicsPresets[] = {
-    {"Low", "0.5", "1024", "handheld", "reduced", "0", "reduced", "reduced"},
-    {"Medium", "0", "0", "console", "full", "1", "full", "full"},
-    {"High", "0.67", "4096", "docked", "full", "1", "full", "full"},
-    {"Ultra", "1.0", "8192", "docked", "full", "1", "full", "full"},
+    {"Low", "720p", "1.0", "1024", "handheld", "reduced", "0", "reduced", "reduced"},
+    {"Console", "console", "0", "0", "console", "full", "1", "full", "full"},
+    {"Medium", "1080p", "1.0", "0", "console", "full", "1", "full", "full"},
+    {"High", "1440p", "1.0", "2048", "docked", "full", "1", "full", "full"},
+    {"Ultra", "2160p", "1.0", "2048", "docked", "full", "1", "full", "full"},
 };
-// The seven keys a preset writes, in the order of GraphicsPreset's fields after the name.
-inline constexpr const char* kPresetKeys[7] = {"render_ratio", "shadow_size", "quality", "reflections", "ambient_occlusion", "crowd_detail",
-                                               "scenery_detail"};
-inline const char* preset_value(const GraphicsPreset& p, int i) {
-    const char* const v[7] = {p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail};
-    return v[i];
-}
-inline constexpr const char* kPresetDefaults[7] = {"0", "0", "console", "full", "1", "full", "full"};
 inline constexpr int kGraphicsPresetCount = static_cast<int>(sizeof kGraphicsPresets / sizeof kGraphicsPresets[0]);
+// The keys a preset writes, in the order of GraphicsPreset's fields after the name.
+inline constexpr int kPresetKeyCount = 8;
+inline constexpr const char* kPresetKeys[kPresetKeyCount] = {"output", "render_ratio", "shadow_size", "quality", "reflections",
+                                                             "ambient_occlusion", "crowd_detail", "scenery_detail"};
+
+// An [fefw] output value as a size: console is the docked 2560x1440. False for "window" (known at start only) and unknown words.
+inline bool output_value_size(std::string v, int* w, int* h) {
+    for (char& c : v) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    if (v.empty() || v == "console" || v == "1440p") return *w = 2560, *h = 1440, true;
+    if (v == "720p") return *w = 1280, *h = 720, true;
+    if (v == "1080p") return *w = 1920, *h = 1080, true;
+    if (v == "2160p" || v == "4k") return *w = 3840, *h = 2160, true;
+    int a = 0, b = 0;
+    if (std::sscanf(v.c_str(), "%dx%d", &a, &b) != 2 || a < 64 || b < 64) return false;
+    return *w = a, *h = b, true;
+}
+// The height the game draws an output value at: a shape wider than 3840 x 2160 allows is kept and drawn smaller. 0: unknown.
+inline int output_drawn_height(const std::string& v) {
+    int w = 0, h = 0;
+    if (!output_value_size(v, &w, &h)) return 0;
+    const double s = std::fmin(1.0, std::fmin(3840.0 / w, 2160.0 / h));
+    return static_cast<int>(std::lround(h * s));
+}
+// The output a preset writes over `current`: its own 16:9 size, or, over a size wider than 16:9 (3440x1440), that shape at its height.
+inline std::string preset_output(const GraphicsPreset& p, const std::string& current) {
+    int w = 0, h = 0, pw = 0, ph = 0;
+    if (!output_value_size(current, &w, &h) || w * 9.0 <= h * 16.0 * 1.01 || !output_value_size(p.output, &pw, &ph)) return p.output;
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%dx%d", 2 * static_cast<int>(std::lround(static_cast<double>(ph) * w / h / 2)), ph);
+    return buf;
+}
+inline bool preset_output_is(const GraphicsPreset& p, const std::string& current) {
+    int w = 0, h = 0, pw = 0, ph = 0;
+    return output_value_size(current, &w, &h) && output_value_size(preset_output(p, current), &pw, &ph) && w == pw && h == ph;
+}
+// The value of key i (kPresetKeys) in a preset; `output_now`: the [fefw] output in the file.
+inline std::string preset_value(const GraphicsPreset& p, int i, const std::string& output_now) {
+    const char* const v[kPresetKeyCount] = {p.output, p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion,
+                                            p.crowd_detail, p.scenery_detail};
+    return i == 0 ? preset_output(p, output_now) : v[i];
+}
 
 namespace preset_detail {
 inline bool same_number(const std::string& a, const char* b) { return std::atof(a.c_str()) == std::atof(b); }
@@ -69,6 +111,7 @@ inline bool same_bool(std::string a, const char* b) {
 
 // The preset ObeliskChamber.ini holds now, -1 for none (Custom).
 inline int graphics_preset_current() {
+    const std::string output = config_get_str("fefw", "output", "console");
     const std::string ratio = config_get_str("fefw", "render_ratio", "0");
     const std::string shadow = config_get_str("fefw", "shadow_size", "0");
     const std::string quality = config_get_str("fefw", "quality", "console");
@@ -76,7 +119,7 @@ inline int graphics_preset_current() {
     const std::string crowd = config_get_str("fefw", "crowd_detail", "full"), scenery = config_get_str("fefw", "scenery_detail", "full");
     for (int i = 0; i < kGraphicsPresetCount; ++i) {
         const GraphicsPreset& p = kGraphicsPresets[i];
-        if (preset_detail::same_number(ratio, p.render_ratio) && preset_detail::same_number(shadow, p.shadow_size) &&
+        if (preset_output_is(p, output) && preset_detail::same_number(ratio, p.render_ratio) && preset_detail::same_number(shadow, p.shadow_size) &&
             preset_detail::same_text(quality, p.quality) && preset_detail::same_text(refl, p.reflections) &&
             preset_detail::same_bool(ao, p.ambient_occlusion) && preset_detail::same_text(crowd, p.crowd_detail) &&
             preset_detail::same_text(scenery, p.scenery_detail))

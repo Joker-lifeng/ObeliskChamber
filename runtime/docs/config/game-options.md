@@ -46,21 +46,26 @@ The game's own options: output and render size, quality, the extra menu entries,
 
 ## Fortune's Weave graphics presets
 
-The launcher's Picture tab, Recomp Options (Graphics) and the F1 menu (Graphics > Resolution) offer **Graphics preset**: Low, Medium, High,
-Ultra. A preset is not a key: picking one writes the seven keys below, and the preset shown is the one whose values the file holds now
-(*Custom* when none matches). Output size, the upscaler and frame generation are left alone. The table lives in
-`games/ObeliskChamber/ObeliskChamber_presets.h` and `launcher/src/pages/settings.js` (`PRESETS`); keep both and this table in step.
+The launcher's Picture tab, Recomp Options (Graphics) and the F1 menu (Graphics > Resolution) offer **Graphics preset**: Low, Console,
+Medium, High, Ultra. A preset is not a key: picking one writes the eight keys below, and the preset shown is the one whose values the file
+holds now (*Custom* when none matches). The upscaler and frame generation are left alone. The table lives in
+`games/ObeliskChamber/ObeliskChamber_presets.h` and `launcher/src/pages/settings.js` (`PRESETS`); keep both and this table in step (Low also
+in `launcher/src-tauri/src/settings.rs`, `LOW_PRESET`: the first Set up writes it when the largest screen is smaller than 1920x1080).
 
-| Preset | `[fefw] render_ratio` | `[fefw] shadow_size` | `[fefw] quality` | `reflections` | `ambient_occlusion` | `crowd_detail` | `scenery_detail` |
-|---|---|---|---|---|---|---|---|
-| Low | `0.5` | `1024` | `handheld` | `reduced` | `0` | `reduced` | `reduced` |
-| Medium (the defaults, the console's picture) | `0` | `0` | `console` | `full` | `1` | `full` | `full` |
-| High | `0.67` | `4096` | `docked` | `full` | `1` | `full` | `full` |
-| Ultra | `1.0` (DLAA) | `8192` (about 1.3 GB more video memory) | `docked` | `full` | `1` | `full` | `full` |
+| Preset | `[fefw] output` | `[fefw] render_ratio` | `[fefw] shadow_size` | `[fefw] quality` | `reflections` | `ambient_occlusion` | `crowd_detail` | `scenery_detail` |
+|---|---|---|---|---|---|---|---|---|
+| Low | `720p` | `1.0` | `1024` | `handheld` | `reduced` | `0` | `reduced` | `reduced` |
+| Console (the defaults) | `console` | `0` | `0` | `console` | `full` | `1` | `full` | `full` |
+| Medium | `1080p` | `1.0` | `0` | `console` | `full` | `1` | `full` | `full` |
+| High | `1440p` | `1.0` | `2048` | `docked` | `full` | `1` | `full` | `full` |
+| Ultra | `2160p` | `1.0` | `2048` | `docked` | `full` | `1` | `full` | `full` |
 
-Recomp Options and the F1 menu apply the first three to the running game at once (two short pauses while the game rebuilds its render
-targets); the four detail keys edit the game's graphics data files and apply at the next start.
-Above a 1440p output the render is held to half per side unless the render-target pool is extended, so High and Ultra render at 50% there.
+An output wider than 16:9 keeps its shape: over `3440x1440`, Medium writes `2580x1080`. Recomp Options and the F1 menu apply
+`render_ratio`, `shadow_size` and `quality` to the running game at once (two short pauses while the game rebuilds its render targets); the
+output and the four detail keys apply at the next start. While the file holds another output than the running one, the render scale is taken
+as a share of the new output, so the game renders the pixels it will have after the restart (at most its current output).
+Above a 1440p output the render is held to half per side unless the render-target pool is extended (`rt_pool_overflow_mb`, on by default),
+so with that off Ultra renders at 50%.
 
 ## Fortune's Weave: what the menus change live
 

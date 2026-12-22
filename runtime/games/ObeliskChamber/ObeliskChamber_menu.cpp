@@ -685,16 +685,17 @@ void output_size(const std::string& v, bool wide, int* w, int* h) {
     }
 }
 
-// Graphics preset: writes render scale, shadow resolution and quality together (ObeliskChamber_presets.h). The row shows the preset the
-// three keys hold now, Custom when they hold anything else.
+// Graphics preset: writes output size, render scale, shadow resolution, quality and the detail keys together (ObeliskChamber_presets.h).
+// The row shows the preset the keys hold now, Custom when they hold anything else.
 void preset_row(Menu& m) {
-    const IniKey* keys[7];
-    for (int i = 0; i < 7; ++i) keys[i] = ini_key("fefw", kPresetKeys[i]);
+    const IniKey* keys[kPresetKeyCount];
+    for (int i = 0; i < kPresetKeyCount; ++i) keys[i] = ini_key("fefw", kPresetKeys[i]);
     row(m, "Graphics preset", When::Live,
-        "Sets Render scale, Shadow resolution, Quality and the four detail rows below together. Low: 50% render, 1024 shadows, handheld "
-        "effects, reduced reflections, no ambient occlusion, simpler crowds and scenery (the detail rows apply at the next start). Medium: the "
-        "console's picture (the defaults). High: 67% render, 4096 shadows, docked effects. Ultra: native render (DLAA), 8192 shadows, docked "
-        "effects. Changing one of them afterwards shows Custom. Output size and the upscaler are not touched.");
+        "Sets Output size, Render scale, Shadow resolution, Quality and the four detail rows below together. Low: 720p, 1024 shadows, "
+        "handheld effects, reduced reflections, no ambient occlusion, simpler crowds and scenery. Console: the console's picture, 1440p drawn "
+        "from 720p (the defaults). Medium: 1080p. High: 1440p, docked effects. Ultra: 4K, docked effects. All but Console render at 100%: "
+        "lower Render scale for more frames. An ultrawide output keeps its shape. Output size and the detail rows apply at the next start. "
+        "Changing one of them afterwards shows Custom. The upscaler is not touched.");
     for (const IniKey* k : keys)
         if (env_locked(*k)) return;
     static const char* names[kGraphicsPresetCount];
@@ -702,11 +703,12 @@ void preset_row(Menu& m) {
     int idx = graphics_preset_current();
     if (combo(m, "##preset", &idx, names, kGraphicsPresetCount, "Custom")) {
         const GraphicsPreset& p = kGraphicsPresets[idx];
-        for (int i = 0; i < 7; ++i) ini_put(m, *keys[i], preset_value(p, i), false);
-        live_rebuild();   // one rebuild for the three live ones; the detail keys apply at the next start
-        NXLOG_I(kTag, "graphics preset %s: render_ratio %s, shadow_size %s, quality %s, reflections %s, ambient_occlusion %s, crowd_detail %s, scenery_detail %s", p.name,
-                p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail);
-        notify(m, std::string(tr("Graphics preset")) + ": " + tr(p.name));
+        const std::string output_was = ini_now(*keys[0]);
+        for (int i = 0; i < kPresetKeyCount; ++i) ini_put(m, *keys[i], preset_value(p, i, output_was), false);
+        live_rebuild();   // one rebuild for the three live ones; the output and the detail keys apply at the next start
+        NXLOG_I(kTag, "graphics preset %s: output %s, render_ratio %s, shadow_size %s, quality %s, reflections %s, ambient_occlusion %s, crowd_detail %s, scenery_detail %s", p.name,
+                preset_output(p, output_was).c_str(), p.render_ratio, p.shadow_size, p.quality, p.reflections, p.ambient_occlusion, p.crowd_detail, p.scenery_detail);
+        notify(m, std::string(tr("Graphics preset")) + ": " + tr(p.name) + (ini_pending(m, *keys[0]) ? std::string("  (") + tr("output size on restart") + ")" : std::string()));
     }
 }
 
@@ -738,8 +740,8 @@ void wide_notes() {
 
 void resolution_group(Menu& m) {
     section("Resolution");
-    ImGui::TextWrapped("%s", tr("Output size and Ultrawide apply on restart (the game builds its picture size once). The preset, render scale, "
-                                "shadows and quality apply at once, with a short pause while the game rebuilds its render targets."));
+    ImGui::TextWrapped("%s", tr("Output size and Ultrawide apply on restart (the game builds its picture size once), also when a preset sets them. "
+                                "Render scale, shadows and quality apply at once, with a short pause while the game rebuilds its render targets."));
     if (begin_rows("res")) {
         preset_row(m);
         // the output: the entries, or a WxH from the ini shown as it is

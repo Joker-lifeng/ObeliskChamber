@@ -495,9 +495,10 @@ export const en = {
 
     // picture
     'settings.preset.label': "Graphics preset",
-    'settings.preset.hint': "Sets Render scale, Shadow map size, Quality and the four detail settings together. Low: 50% render, 1024 shadows, handheld effects, reduced reflections, no ambient occlusion, simpler crowds and scenery, for a slower GPU (the detail settings apply at the next start). Medium: the console's picture (the defaults). High: 67% render, 4096 shadows, docked effects. Ultra: native render (DLAA), 8192 shadows, docked effects, about 1.3 GB more video memory. Changing one of them afterwards shows Custom. Output resolution and the upscaler are not changed. The same presets are in the game's Recomp Options and the F1 menu.",
+    'settings.preset.hint': "Sets Output resolution, Render scale, Shadow map size, Quality and the four detail settings together. Low: 720p, 1024 shadows, handheld effects, reduced reflections, no ambient occlusion, simpler crowds and scenery, for a handheld or a slower GPU. Console: the console's picture, 1440p drawn from 720p (the defaults). Medium: 1080p. High: 1440p, docked effects. Ultra: 4K, docked effects, for a fast GPU. All but Console render at 100%: lower Render scale here or in the game for more frames. An ultrawide output keeps its shape. Changing one of them afterwards shows Custom. The upscaler is not changed. The same presets are in the game's Recomp Options and the F1 menu.",
     'settings.preset.low': "Low",
-    'settings.preset.medium': "Medium (console)",
+    'settings.preset.console': "Console (default)",
+    'settings.preset.medium': "Medium",
     'settings.preset.high': "High",
     'settings.preset.ultra': "Ultra",
     'settings.preset.custom': "Custom",

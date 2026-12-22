@@ -505,6 +505,7 @@
     "settings.preset.label": "",
     "settings.preset.hint": "",
     "settings.preset.low": "",
+    "settings.preset.console": "",
     "settings.preset.medium": "",
     "settings.preset.high": "",
     "settings.preset.ultra": "",
