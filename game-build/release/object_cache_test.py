@@ -162,6 +162,25 @@ def main():
         assert f.kept_objects(cache, keys, f.compile_inputs(zig, {}, 'fma')) == {}
         zig.version = '1.1'
         assert f.kept_objects(cache, keys, f.compile_inputs(zig, {}, 'compat')) == {}
+
+        # a build that is to lift everything keeps nothing, and neither does the next one if it is paused or fails
+        units = os.path.join(cache, 'units.json')
+        done = os.path.join(d, 'done.json')
+        write(done, '{}')
+        assert same(f.modules_to_keep(d, cache, keys, shared), objects)
+        os.environ['FEFW_BUILD_ALWAYS_LIFT'] = '0'
+        assert same(f.modules_to_keep(d, cache, keys, shared), objects)
+        os.environ['FEFW_BUILD_ALWAYS_LIFT'] = '1'
+        assert f.modules_to_keep(d, cache, keys, shared) == {} and not os.path.exists(units)
+        del os.environ['FEFW_BUILD_ALWAYS_LIFT']
+        assert f.modules_to_keep(d, cache, keys, shared) == {}
+        f.write_units(cache, keys, shared, objects)                      # a finished build records them again
+        os.remove(done)                                                  # the launcher's Rebuild
+        assert f.modules_to_keep(d, cache, keys, shared) == {} and not os.path.exists(units)
+        write(done, '{}')                                                # paused: the launcher puts it back
+        assert f.modules_to_keep(d, cache, keys, shared) == {}
+        f.write_units(cache, keys, shared, objects)
+
         os.remove(objects['subsdk1'][0])                                 # an object gone, another damaged: those modules
         with open(objects['rtld'][0], 'ab') as o:
             o.write(b'x')

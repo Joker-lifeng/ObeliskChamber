@@ -17,8 +17,8 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## game-build/release
 
-- `fefw_build.py` (3000) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
-- `object_cache_test.py` (175) Ported from fefw-recomp #208 (metrist38).
+- `fefw_build.py` (3013) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `object_cache_test.py` (194) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
 

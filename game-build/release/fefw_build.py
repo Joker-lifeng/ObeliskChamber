@@ -2552,6 +2552,20 @@ def kept_objects(cache, keys, shared):
     return objects
 
 
+def modules_to_keep(build, cache, keys, shared):
+    """kept_objects, or nothing when this build is to lift everything: FEFW_BUILD_ALWAYS_LIFT, or no done.json (the launcher's
+    "Rebuild the game code" moves it aside). The record goes then too: the launcher puts done.json back when such a build is
+    paused or fails, and the next one must not keep the modules the player wanted lifted again."""
+    always = os.environ.get('FEFW_BUILD_ALWAYS_LIFT', '').strip() not in ('', '0')
+    if not always and os.path.isfile(os.path.join(build, 'done.json')):
+        return kept_objects(cache, keys, shared)
+    try:
+        os.remove(os.path.join(cache, 'units.json'))
+    except OSError:                      # there is none, or an antivirus holds it: this build lifts everything all the same
+        pass
+    return {}
+
+
 def write_units(cache, keys, shared, objects):
     """Record what the objects of a finished build were made from (kept_objects)."""
     write_json(os.path.join(cache, 'units.json'), {'format': UNITS_FORMAT, 'shared': shared, 'modules': {
@@ -2809,7 +2823,8 @@ def main():
     ap.add_argument('--base-exefs', help='the exefs of a dump of the base build, for a patch dump (the update\'s main and main.npdm only)')
     ap.add_argument('--game')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
-    ap.add_argument('--keep', action='store_true', help='keep the generated sources and all build files')
+    ap.add_argument('--keep', action='store_true', help='keep the generated sources and all build files (of the modules this build lifts: all of them with '
+                    'FEFW_BUILD_ALWAYS_LIFT=1)')
     ap.add_argument('--check', action='store_true', help='only say whether <game>/build/done.json matches these tools')
     ap.add_argument('--cpu', default='auto', help='the build for the processor: fma, compat or auto (CPU_VARIANTS)')
     ap.add_argument('--pgo-gen', help='developer: build instrumented for a profile, linking this profile runtime library (.a)')
@@ -2949,9 +2964,7 @@ def main():
         # a module with the same code as in the last finished build (lift_keys), compiled the same way: its objects are linked as they are
         units_keys = lift_keys(plain, sites, plain_ranges, layout_path, entry_paths)
         shared = compile_inputs(runner, env, variant)
-        # the launcher's "Rebuild the game code" moves done.json aside: that build lifts and compiles whatever the record says
-        always = os.environ.get('FEFW_BUILD_ALWAYS_LIFT', '').strip() not in ('', '0')
-        kept = {} if pgo or always or not os.path.isfile(os.path.join(build, 'done.json')) else kept_objects(cache, units_keys, shared)
+        kept = {} if pgo else modules_to_keep(build, cache, units_keys, shared)
         if len(kept) == len(MODULES):
             objects = kept
             progress('lift', len(MODULES), len(MODULES), 'The game code is unchanged since the last build: nothing to translate or compile')
