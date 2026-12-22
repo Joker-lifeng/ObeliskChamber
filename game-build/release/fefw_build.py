@@ -2399,7 +2399,7 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         # when started again, and the output does not depend on the run): a lift that prints nothing for LIFT_IDLE seconds
         # is stopped and started again, LIFT_TRIES times in all
         # Normal priority, unlike the compilers: beside 24 busy normal-priority workers, a below-normal lift of main had not finished
-        # after 15 minutes (the test's own limit), where a normal one took 2:17 (i7-13700K; about 45 s on a quiet PC)
+        # after 15 minutes (the test's own limit), where a normal one took 2 to 4 (i7-13700K; about 45 s on a quiet PC)
         for attempt in range(LIFT_TRIES):
             rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL)
             if rc != STALLED:
