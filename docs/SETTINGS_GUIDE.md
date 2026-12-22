@@ -286,7 +286,7 @@ Both keys are off by default, listed in the Experimental tab, and meant for test
 | `[picture] colour_blind_strength` | `1` | How much of that shift is applied (0 to 1) | The colours look too strong: try `0.5` |
 | `[fefw] motion_blur` | `full` | The camera motion blur: `full`, `reduced` (half) or `off` | Motion sickness, or you just prefer a sharper picture in motion |
 | `[fefw] camera_shake` | `1` | How much the camera shakes in battles, Gambits, cutscenes and events (0 to 1; `0` = none) | Motion sickness, or shakes bother you |
-| `[picture] flash_reduce` | `off` | `on` dims the picture while large bright or red flashes repeat quickly; `strong` also softens a single big flash. Camera cuts and dark moments are left alone | You are sensitive to flashing light |
+| `[picture] flash_reduce` | `off` | `on` dims the picture while large bright or red flashes repeat quickly; `strong` also softens a single big flash. Camera cuts and dark moments are left alone, except that `strong` can dim for a moment when a nearly white picture or menu appears | You are sensitive to flashing light |
 | `[audio] mono` (`controls.ini`) | `0` | The same sound on every speaker | You hear on one side only, or use one earbud |
 | `[fefw] options_accessibility_tab` | `true` | Recomp Options has the Accessibility tab (five narrower tabs) | `false` puts these rows at the end of Graphics, four tabs as before |
 

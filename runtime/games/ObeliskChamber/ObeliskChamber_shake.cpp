@@ -133,7 +133,7 @@ void shake_install(uint64_t base) {
 
 void shake_live() {
     const float k = setting();
-    if (k == g_live.exchange(k, std::memory_order_relaxed)) return;
+    if (k == g_live.exchange(k, std::memory_order_relaxed) || !g_ids[0] || g_state.load() < 0) return;
     NXLOG_I(kTag, "camera shake now %.0f%%", static_cast<double>(k) * 100.0);
 }
 

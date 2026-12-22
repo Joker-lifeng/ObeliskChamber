@@ -52,8 +52,16 @@ int main() {
     run("dark cover, then another scene", 5, [](float t, int k, float& l, float&) { l = t < 2 ? scene(k, 1, 0.3f) : t < 2.5f ? 0.02f : scene(k, 2, 0.4f); }, 0, 0);
     run("fade to black, 1 s black, fade in over 0.4 s", 6, [](float t, int k, float& l, float&) { float f = t < 2 ? 1 : t < 2.4f ? (2.4f - t) / 0.4f : t < 3.4f ? 0 : min(1.0f, (t - 3.4f) / 0.4f); l = f * scene(k, t < 3 ? 1 : 2, 0.4f); }, 0, 0);
     run("camera turns fast (new tiles all the time)", 5, [](float t, int k, float& l, float&) { int s = int(t * 6); float f = t * 6 - s; l = (1 - f) * scene(k + s, 3, 0.4f) + f * scene(k + s + 1, 3, 0.4f); }, 0, 0);
+    for (float d : {0.1f, 0.2f, 0.3f}) run("a bright edge crosses the view once", 4, [d](float t, int k, float& l, float&) { l = t > 2 && (t - 2) / d * 16 > k %% 16 ? 0.6f : 0.15f; }, 0, 0);
+    run("whip turn to a brighter scene, 0.2 s", 4, [](float t, int k, float& l, float&) { float x = clamp((t - 2) / 0.2f, 0, 1) * 16; l = k %% 16 < x ? scene(k, 2, 0.4f) : scene(k, 1, 0.15f); }, 0, 0);
+    run("an explosion grows over 0.25 s (not white)", 4, [](float t, int k, float& l, float&) { float x = float(k %% 16) - 7.5f, y = float(k / 16) - 4, q = t > 2 && t < 2.8f ? min(1.0f, (t - 2) / 0.25f) * 7 : 0; l = x * x + y * y < q * q ? 0.6f : 0.12f; }, 0, 0);
+    run("cut from dark to bright", 4, [](float t, int k, float& l, float&) { l = t < 2 ? scene(k, 1, 0.1f) : scene(k, 2, 0.4f); }, 0, 0);
+    run("something dark covers the view for 3 s", 7, [](float t, int k, float& l, float&) { l = t > 2 && t < 5 ? 0.02f : scene(k, 1, 0.4f); }, 0, 0);
+    run("dark cover twice within a second", 5, [](float t, int k, float& l, float&) { l = (t > 2 && t < 2.3f) || (t > 2.6f && t < 2.8f) ? 0.02f : scene(k, 1, 0.4f); }, 0, 0);
+    run("white flash on a third, 1 s after a cut to dark", 5, [](float t, int k, float& l, float&) { l = t < 2 ? scene(k, 1, 0.45f) : scene(k, 2, 0.15f); if (t > 3 && t < 3.15f && k < 48) l = 0.95f; }, 0, 1);
+    run("white strobe, 3 a second", 5, [&](float t, int k, float& l, float&) { l = t > 1 && phase(t, 3) ? 0.95f : scene(k, 1, 0.2f); }, 1, 1);
     run("a red panel over 15%% of the screen", 4, [](float t, int k, float& l, float& r) { l = scene(k, 1, 0.3f); if (t > 2 && k < 21) l = 0.21f, r = 1; }, 0, 0);
-    run("one white flash, 0.15 s", 4, [](float t, int k, float& l, float&) { l = scene(k, 1, 0.2f); if (t > 2 && t < 2.15f) l = 0.95f; }, 0, 1);
+    run("one white flash, 0.15 s", 4, [](float t, int k, float& l, float&) { l = t > 2 && t < 2.15f ? 0.95f : scene(k, 1, 0.2f); }, 0, 1);
     run("white strobe, 5 a second", 4, [&](float t, int k, float& l, float&) { l = t > 1 && phase(t, 5) ? 0.95f : scene(k, 1, 0.2f); }, 1, 1);
     run("white strobe, 10 a second, a third of the screen", 4, [&](float t, int k, float& l, float&) { l = t > 1 && k < 48 && phase(t, 10) ? 0.95f : scene(k, 1, 0.2f); }, 1, 1);
     run("picture and its negative, 6 a second", 4, [&](float t, int k, float& l, float&) { l = scene(k, 1, 0.5f); if (t > 1 && phase(t, 6)) l = 1 - l; }, 1, 1);

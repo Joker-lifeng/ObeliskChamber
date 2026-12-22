@@ -31,7 +31,7 @@ struct FlashPush {
     float src[4];    // whole source size, z = mode, w = 1: PQ source
     float p[4];      // x = seconds since the last update, y = paper white nits, z = 1: strong, w = 1: restart (the gain kept), 2: first
 };
-constexpr VkDeviceSize kFlashStateBytes = (8 + 5 * 144) * sizeof(float);   // kFlashLimitComp's FlashState
+constexpr VkDeviceSize kFlashStateBytes = (8 + 9 * 144) * sizeof(float);   // kFlashLimitComp's FlashState
 VkShaderModule make_module(VkDevice d, const uint32_t* code, size_t bytes) {
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = bytes;
@@ -101,7 +101,7 @@ bool OutputPass::init(gfx::Device& dev) {
     }
 
     // the flash limiter's state: written only by kFlashLimitComp (its first run resets it), read by the encode only after that run. The
-    // encode sets bind it too (binding 1), so it is needed for the output pass as a whole (a 2912-byte buffer)
+    // encode sets bind it too (binding 1), so it is needed for the output pass as a whole (a 5216-byte buffer)
     if (dev.create_buffer(kFlashStateBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gfx::MemoryUse::GpuOnly, &flash_buf_, "flash limiter state") != VK_SUCCESS)
         return fail("flash limiter state buffer");
 

@@ -407,27 +407,33 @@ void main() {
 # Our own design, following the flash definition of WCAG 2.3.1 and Xbox Accessibility Guideline 118: a flash is an opposing pair of
 # changes of 10% or more of full-white luminance (darker side below 0.8) over at least about 20% of the screen; more than three a
 # second fails. Per tile the state keeps the recent minimum of its light (it falls at once and rises at 1.0 a second) and its usual level
-# (an average: 1.5 s up, 5 s down). 20% of the tiles rising together to 0.1 or more above their minimum is a flash event; a tile counts
-# again only after it came down. Saturated red is tracked the same way (a rise of 1/16 counts): the red flash test of WCAG 2.0, red
-# 80% of the colour or more and a change of more than 20 in (R - G - B) x 320.
-# From the third event within a second the gain is chosen so that no more than 20% of the tiles show more than their minimum + 0.08
-# (under the 0.1 of a flash; red + 0.05). It falls at once and recovers at 0.5 a second, so the recovery is never a flash of its own. One
-# or two events are camera cuts, scene changes or something dark crossing the view, and are left alone.
-# "strong" also limits a single flash: 20% of the tiles bright (0.5 or more) or red, above their usual level. Left alone there too: a cut
-# (an eighth as many tiles got darker as brighter), a dark moment ending (the tiles only come back to their usual level) and a picture coming up from black.
+# (an average: 1.5 s up, 5 s down). A tile rises when it gets 0.1 or more above its minimum, and again only after it came down. Saturated
+# red is tracked the same way (a rise of 1/16 counts): the red flash test of WCAG 2.0, red 80% of the colour or more and a change of more
+# than 20 in (R - G - B) x 320.
+# When 20% of the tiles rise together, each for the third time within a second, the gain is chosen so that no more than 20% of the tiles
+# show more than their minimum + 0.08 (under the 0.1 of a flash; red + 0.05), until a second after the last such rise. It falls at once
+# and recovers at 0.5 a second meanwhile (so the recovery is no flash of its own), then at 2 a second. Counting per tile leaves camera
+# turns, cuts, a growing explosion and something dark crossing the view alone: there a tile rises once or twice.
+# "strong" also limits a single flash: 20% of the tiles very bright (0.7 or more) or red, above their usual level. Left alone there too: a
+# cut (an eighth as many tiles got darker as brighter), a dark moment ending (the tiles only come back to their usual level) and a picture
+# coming up from black. A cut or a menu to a nearly white picture still counts as a flash.
 FLASH_LIMIT_COMP = r"""#version 450
 layout(local_size_x = 16, local_size_y = 9) in;
 layout(set = 0, binding = 0) uniform sampler2D u_src;
 layout(set = 0, binding = 1, std430) buffer FlashState {
     float gain;      // what the encode pass applies (1 = unchanged)
-    float age0, age1, age2;   // seconds since the last three flash events, newest first (9 = long ago)
+    float hit;       // seconds since repeated flashes were last seen (9 = long ago)
     float black;     // seconds since a black screen
-    float pad0, pad1, pad2;
+    float pad0, pad1, pad2, pad3, pad4;
     float m[144];    // per tile: recent minimum of the light (relative: 1.0 = full SDR white / paper white)
     float r[144];    // per tile: recent minimum of the saturated red (see red_of)
     float b[144];    // per tile: usual level of the light (an average: 1.5 s up, 5 s down)
     float br[144];   // per tile: usual level of the saturated red
-    float up[144];   // per tile: -1 while down, else seconds since it rose (9 = long ago, or counted in an event)
+    float p[144];    // per tile: the light just before (an average over about 0.3 s)
+    float up[144];   // per tile: 1 from a rise until it came down again
+    float t0[144];   // per tile: seconds since its last three rises, newest first (9 = long ago)
+    float t1[144];
+    float t2[144];
 } st;
 layout(push_constant) uniform PushConstants {
     vec4 crop;   // the source crop in texels: origin xy, size zw
@@ -496,39 +502,40 @@ void main() {
         for (int k = 0; k < 144; ++k) {
             st.m[k] = s_l[k]; st.r[k] = s_r[k];
             st.b[k] = s_l[k]; st.br[k] = s_r[k];
-            st.up[k] = -1.0;
+            st.p[k] = s_l[k]; st.up[k] = 0.0;
+            st.t0[k] = 9.0; st.t1[k] = 9.0; st.t2[k] = 9.0;
         }
         st.gain = fresh ? 1.0 : min(1.0, st.gain + 0.5 * dt);
-        st.age0 = 9.0; st.age1 = 9.0; st.age2 = 9.0;
-        st.black = 9.0;
+        st.hit = 9.0;
+        st.black = 0.0;   // a new picture, like one coming up from black
         return;
     }
-    // what changed, in tiles. Risen: brighter (0.1 or more, the darker side below 0.8) or redder (1/16 or more) than the recent minimum
-    int rising = 0;   // risen just now, not counted in an event yet
-    int over = 0;     // risen, and a bright or red light well above the usual level: more than a dark moment ending
-    int fallen = 0;   // darker than the usual level: another picture, not this one brighter
+    // what changed, in tiles. A rise: brighter (0.1 or more, the darker side below 0.8) or redder (1/16 or more) than the recent minimum
+    int again = 0;    // rose just now, for the third time within a second
+    int over = 0;     // risen, and a very bright or red light well above the usual level: more than a dark moment ending
+    int fallen = 0;   // darker than just before: another picture, not this one brighter
     int dark = 0;
     float now = max(0.06, 1.5 * dt);
     for (int k = 0; k < 144; ++k) {
         float l_up = s_l[k] - st.m[k], r_up = s_r[k] - st.r[k];
         bool lit = l_up >= 0.1 && st.m[k] < 0.8, red = r_up >= 0.0625;
-        if (st.up[k] >= 0.0) st.up[k] = l_up < 0.05 && r_up < 0.03 ? -1.0 : min(st.up[k] + dt, 9.0);
-        else if (lit || red) st.up[k] = 0.0;
-        if (st.up[k] >= 0.0 && st.up[k] < now) ++rising;
-        if ((lit && s_l[k] >= 0.5 && s_l[k] - st.b[k] >= 0.1) || (red && s_r[k] - st.br[k] >= 0.0625)) ++over;
-        if (st.b[k] - s_l[k] >= 0.05) ++fallen;
+        st.t0[k] = min(st.t0[k] + dt, 9.0);
+        st.t1[k] = min(st.t1[k] + dt, 9.0);
+        st.t2[k] = min(st.t2[k] + dt, 9.0);
+        if (st.up[k] > 0.5) {
+            if (l_up < 0.05 && r_up < 0.03) st.up[k] = 0.0;
+        } else if (lit || red) {
+            st.up[k] = 1.0;
+            st.t2[k] = st.t1[k]; st.t1[k] = st.t0[k]; st.t0[k] = 0.0;
+        }
+        if (st.t0[k] < now && st.t2[k] - st.t0[k] < 1.0) ++again;
+        if ((lit && s_l[k] >= 0.7 && s_l[k] - st.b[k] >= 0.1) || (red && s_r[k] - st.br[k] >= 0.0625)) ++over;
+        if (st.p[k] - s_l[k] >= 0.05) ++fallen;
         if (s_l[k] < 0.01) ++dark;
     }
     st.black = dark >= 130 ? 0.0 : min(st.black + dt, 9.0);   // seconds since a black screen (90% of the tiles)
-    // events: 20% of the tiles (29 of 144) rose together; a tile counts again only after it came down
-    st.age0 = min(st.age0 + dt, 9.0);
-    st.age1 = min(st.age1 + dt, 9.0);
-    st.age2 = min(st.age2 + dt, 9.0);
-    if (rising >= 29) {
-        st.age2 = st.age1; st.age1 = st.age0; st.age0 = 0.0;
-        for (int k = 0; k < 144; ++k) if (st.up[k] >= 0.0) st.up[k] = 9.0;
-    }
-    bool repeats = st.age0 < 1.0 && st.age2 - st.age0 < 1.0;   // three events within a second, the last under a second ago
+    st.hit = again >= 29 ? 0.0 : min(st.hit + dt, 9.0);       // 20% of the tiles (29 of 144) flash together
+    bool repeats = st.hit < 1.0;
     // strong: also a single flash, but not a cut to another picture, a dark moment ending or a picture coming up from black
     bool single = strong && over >= 29 && fallen * 8 < over && st.black >= 1.0;
     // limiting: the gain that keeps all but 20% of the tiles at or under the reference + 0.08 (red: + 0.05), i.e. the 29th smallest per-tile
@@ -557,6 +564,7 @@ void main() {
         st.r[k] = min(s_r[k], st.r[k] + dt);
         st.b[k] += (s_l[k] - st.b[k]) * (s_l[k] > st.b[k] ? ease_up : ease_down);   // usual level: slower down, so it outlasts a dark moment
         st.br[k] += (s_r[k] - st.br[k]) * (s_r[k] > st.br[k] ? ease_up : ease_down);
+        st.p[k] += (s_l[k] - st.p[k]) * (1.0 - exp(-dt / 0.3));
     }
 }
 """
@@ -655,7 +663,7 @@ HEADER = """// GENERATED by scripts/gen_extras_shaders.py: do not edit
 //   (one invocation per screen tile). Reads the same source as kOutEncodeFrag and updates the state buffer kOutEncodeFrag reads;
 //   record it before that frame's encode, with a compute-write to fragment-read barrier on the buffer.
 //   Descriptors: set 0, binding 0, COMBINED_IMAGE_SAMPLER (sampler2D u_src), compute stage. Clamp-to-edge.
-//   set 0, binding 1, STORAGE_BUFFER (8 + 720 floats: gain, 7 of state, then per tile the minimum of light and of saturated red, the usual level of both and the rise time), compute stage.
+//   set 0, binding 1, STORAGE_BUFFER (8 + 1296 floats: gain, 7 of state, then nine values per tile, see FlashState in the script), compute stage.
 //   Push constants: 48 bytes, VK_SHADER_STAGE_COMPUTE_BIT.
 //     offset 0   vec4 crop  the source crop in texels: origin xy, size zw
 //     offset 16  vec4 src   xy: the whole source size, z: mode as in kOutEncodeFrag, w: 1 = PQ source
