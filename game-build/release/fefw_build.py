@@ -2706,8 +2706,36 @@ def clear_high_entropy_va(exe):
         f.write(dc.to_bytes(2, 'little'))
 
 
-def link(runner, objects, obj, game, env, variant, before_replace=None):
-    """ObeliskChamber.exe from the lifted code's objects (compile_all) and the SDK; the archives and other objects go to obj."""
+# The first link with an empty Zig cache builds Zig's own Windows libraries (libc++, compiler-rt, MinGW's start code), which took 66 to
+# 109 s of a link command that takes 0.5 s once they are there (i7-13700K, 3 runs each). Zig keeps them in its global cache, about
+# 100 MB: <game>/build/zig-cache, which stays from one build to the next. What it caches per build goes to build/zig-local, deleted
+# with the other build files.
+def open_zig_cache(build, version):
+    """Get <game>/build/zig-cache ready -> whether it holds the libraries of an earlier build. It is emptied when it was filled by
+    another Zig or by one in another folder (Zig finds its libraries by the path of its own files, so they would only pile up), and
+    when there is no finished build (build/done.json), so the launcher's Rebuild makes these libraries again too."""
+    d = os.path.join(build, 'zig-cache')
+    mark = os.path.join(d, 'made_by.json')
+    zig = {'zig': version.strip(), 'path': os.path.normcase(ZIG)}
+    if os.path.isfile(os.path.join(build, 'done.json')) and read_json(mark) == zig:
+        return True
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+    write_json(mark, zig)
+    return False
+
+
+def empty_zig_cache(build):
+    """The kept libraries, removed: Zig does not notice a damaged one (a power loss while it was written), so every link would fail."""
+    d = os.path.join(build, 'zig-cache')
+    for n in os.listdir(d):
+        if n != 'made_by.json':
+            shutil.rmtree(os.path.join(d, n), ignore_errors=True)
+
+
+def link(runner, objects, obj, game, env, variant, before_replace=None, before_retry=None):
+    """ObeliskChamber.exe from the lifted code's objects (compile_all) and the SDK; the archives and other objects go to obj.
+    before_retry: called when the link command fails, which is then run once more (empty_zig_cache)."""
     progress('link', 0, 1, 'Linking ObeliskChamber.exe')
     os.makedirs(obj, exist_ok=True)
     libs = []
@@ -2757,6 +2785,10 @@ def link(runner, objects, obj, game, env, variant, before_replace=None):
            [os.path.join(SDK, 'fefw_stub.cpp'), os.path.join(SDK, 'fefw.rc')] + extra + libs + ([PGO['gen']] if PGO['gen'] else []) +
            [os.path.join(SDK, 'fefw_rt.lib'), '-o', tmp, '-Wl,--stack,134217728', '-Wl,--subsystem,windows'])
     rc, tail = runner.run(cmd, env=env, cwd=SDK)
+    if rc != 0 and before_retry:
+        print('The link failed (exit %d). Trying once more with new copies of the compiler\'s own libraries:\n%s' % (rc, tail), flush=True)
+        before_retry()
+        rc, tail = runner.run(cmd, env=env, cwd=SDK)
     if rc != 0:
         raise Fail('Linking ObeliskChamber.exe failed (exit %d):\n%s' % (rc, tail))
     clear_high_entropy_va(tmp)
@@ -2958,7 +2990,7 @@ def main():
         runner = Runner(cancel_file)
         env = dict(os.environ)
         env['ZIG_GLOBAL_CACHE_DIR'] = os.path.join(build, 'zig-cache')
-        env['ZIG_LOCAL_CACHE_DIR'] = os.path.join(build, 'zig-cache')
+        env['ZIG_LOCAL_CACHE_DIR'] = os.path.join(build, 'zig-local')
         gen, obj = os.path.join(build, 'lift'), os.path.join(build, 'obj')
         t = time.time()
         # a profile-guided build's objects are not kept: the key does not cover the profile's contents
@@ -2967,6 +2999,7 @@ def main():
         # a module with the same code as in the last finished build (lift_keys), compiled the same way: its objects are linked as they are
         units_keys = lift_keys(plain, sites, plain_ranges, layout_path, entry_paths)
         shared = compile_inputs(runner, env, variant)
+        zig_kept = open_zig_cache(build, shared[0])
         kept = {} if pgo else modules_to_keep(build, cache, units_keys, shared)
         if len(kept) == len(MODULES):
             objects = kept
@@ -2981,7 +3014,8 @@ def main():
             objects = compile_all(runner, gen, cache, a.jobs, env, variant, kept)
             times['compile'] = round(time.time() - t, 1)
         t = time.time()
-        exe = link(runner, objects, obj, game, env, variant, lambda: shelve_other(game, want['main_build_id']))
+        exe = link(runner, objects, obj, game, env, variant, lambda: shelve_other(game, want['main_build_id']),
+                   (lambda: empty_zig_cache(build)) if zig_kept else None)
         prune_objects(cache, objects)
         if not pgo:
             write_units(cache, units_keys, shared, objects)
@@ -2995,7 +3029,7 @@ def main():
         times['link'] = round(time.time() - t, 1)
         if not a.keep:
             progress('finish', 0, 1, 'Removing the build files')
-            for d in ('lift', 'obj', 'zig-cache', 'dump_exefs'):
+            for d in ('lift', 'obj', 'zig-local', 'dump_exefs'):
                 shutil.rmtree(os.path.join(build, d), ignore_errors=True)
         done = dict(stamp, exe_sha256=sha256(exe), seconds=times, finished=time.strftime('%Y-%m-%d %H:%M:%S'))
         write_json(os.path.join(build, 'done.json'), done)
