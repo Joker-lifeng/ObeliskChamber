@@ -296,6 +296,7 @@ CREATE_NO_WINDOW = 0x08000000
 # subprocess's creationflags exist on Windows only: elsewhere a non-zero value raises ValueError (fefw-recomp #172, metrist38)
 NO_WINDOW = {'creationflags': CREATE_NO_WINDOW} if WINDOWS else {}
 BELOW_NORMAL = 0x00004000
+NORMAL = 0x00000020     # must be asked for: a process started without a class by a below-normal one is below normal too
 
 
 def say(kind, *parts):
@@ -1774,9 +1775,9 @@ def write_lifted_sites(game, sites, build_id):
     os.replace(tmp, dst)
 
 
-def popen(cmd, **kw):
+def popen(cmd, priority=BELOW_NORMAL, **kw):
     if WINDOWS:
-        kw['creationflags'] = CREATE_NO_WINDOW | BELOW_NORMAL
+        kw['creationflags'] = CREATE_NO_WINDOW | priority
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
 
 
@@ -1804,11 +1805,11 @@ class Runner:
             self.cancelled = True
             raise Cancelled()
 
-    def run(self, cmd, env=None, cwd=None, on_line=None, idle=None):
+    def run(self, cmd, env=None, cwd=None, on_line=None, idle=None, priority=BELOW_NORMAL):
         """(exit code, last 30 lines). idle: seconds the process may print nothing; past that it is killed (with what it started)
-        and the exit code is STALLED."""
+        and the exit code is STALLED. priority: its Windows priority class, which the processes it starts inherit."""
         self.check()
-        p = popen(cmd, env=env, cwd=cwd)
+        p = popen(cmd, priority, env=env, cwd=cwd)
         with self.lock:
             self.procs.add(p)
         tail = []
@@ -2406,8 +2407,10 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
         # the lifter's process pool has been seen to stop making progress at random on one PC (the same input lifts in seconds
         # when started again, and the output does not depend on the run): a lift that prints nothing for LIFT_IDLE seconds
         # is stopped and started again, LIFT_TRIES times in all
+        # Normal priority, unlike the compilers: beside 24 busy normal-priority workers, a below-normal lift of main had not finished
+        # after 15 minutes (the test's own limit), where a normal one took 2 to 4 (i7-13700K; about 45 s on a quiet PC)
         for attempt in range(LIFT_TRIES):
-            rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE)
+            rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE, priority=NORMAL)
             if rc != STALLED:
                 break
             progress('lift', k, len(MODULES), 'Translating %s stopped making progress: starting it again (%d of %d)'
@@ -2864,7 +2867,7 @@ def main():
         ap.error('--exefs and --game are required')
     if not WINDOWS:
         try:
-            os.nice(10)                  # the BELOW_NORMAL of the Windows build: the lifter and the compilers inherit it
+            os.nice(10)                  # as BELOW_NORMAL on Windows; the lifter inherits it too here (raising it again needs rights)
         except OSError:
             pass
     game = os.path.abspath(a.game)
