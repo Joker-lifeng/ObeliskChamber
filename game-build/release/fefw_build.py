@@ -3049,19 +3049,17 @@ def build_swap(runner, src, obj, exe, jobs, env, variant, before_retry=None):
     return tmp
 
 
-SWAP_GONE = ('The code Set up built for your mods (mod_swap\\%s) was removed or locked right after it was made (%s). An antivirus may do '
-             'that: allow the game\'s folder there and press Set up again. Or set "mod_swap" to false in build_options.json and press Set up: the '
-             'mods are then built into the game.')
-
-
 def place_swap(game, name, new):
-    """The DLL Set up just built (`new`) to <game>/mod_swap under its name; None when it was there already."""
+    """The DLL Set up just built (`new`; None when it was there already) to <game>/mod_swap under its name, and ObeliskChamber.swap naming it.
+    The first of the game's files to change, before the exe: from here to the end of Set up the two SWAP_RECORDS differ when a DLL comes or
+    goes, so the runtime does not start what is half done."""
     if new:
         try:
             os.makedirs(os.path.join(game, 'mod_swap'), exist_ok=True)
             replace_retry(new, os.path.join(game, 'mod_swap', name))
         except OSError as e:
-            raise Fail(SWAP_GONE % (name, e))
+            raise SwapFailed(str(e))
+    write_swap(os.path.join(game, SWAP_RECORDS[0]), name)
 
 
 def prune_swaps(game, name, new_exe):
@@ -3073,7 +3071,9 @@ def prune_swaps(game, name, new_exe):
         try:
             os.utime(os.path.join(d, name))
         except OSError as e:
-            raise Fail(SWAP_GONE % (name, e))
+            raise Fail('The code Set up built for your mods (mod_swap\\%s) was removed or locked right after it was made (%s). An antivirus may do '
+                       'that: allow the game\'s folder there and press Set up again. Or set "mod_swap" to false in build_options.json and press '
+                       'Set up: the mods are then built into the game.' % (name, e))
     old = sorted((n for n in os.listdir(d) if n != name), key=lambda n: -os.path.getmtime(os.path.join(d, n)))
     for n in old if new_exe else old[SWAPS_KEPT - bool(name):]:
         try:
@@ -3309,18 +3309,27 @@ def main():
         def exe_linked(new):             # the DLL comes first: when it fails, the old ObeliskChamber.exe stays, with its files
             make_swap(new)
             shelve_other(game, want['main_build_id'])
+            place_swap(game, swap_dll, swap_new)
 
         def make_exe():
             if exe_done:
                 times['compile'], times['link'] = 0.0, 0.0
                 print('ObeliskChamber.exe is unchanged since the last build', flush=True)
                 make_swap(os.path.join(game, 'ObeliskChamber.exe'))
+                place_swap(game, swap_dll, swap_new)
                 return os.path.join(game, 'ObeliskChamber.exe')
             t = time.time()
             objects = kept if len(kept) == len(MODULES) else compile_all(runner, gen, cache, a.jobs, env, variant, kept)
             times['compile'] = round(time.time() - t, 1)
             t = time.time()
-            exe = link(runner, objects, obj, game, env, variant, exe_linked, before_retry)
+            record = os.path.join(game, SWAP_RECORDS[0])
+            before = read_swap(record)
+            try:
+                exe = link(runner, objects, obj, game, env, variant, exe_linked, before_retry)
+            except BaseException:        # the exe is still the old one (the game running holds it): so is its DLL
+                if read_swap(record) != before and os.path.isfile(os.path.join(game, 'build', 'done.json')):
+                    write_swap(record, before or None)
+                raise
             prune_objects(cache, objects)
             if not pgo:
                 write_units(cache, units_keys, shared, objects)
@@ -3330,12 +3339,8 @@ def main():
             exe = make_exe()
         except SwapFailed as e:
             print('What the mods change could not be built as a DLL: %s' % e, flush=True)
-            into_exe('their DLL could not be built')
+            into_exe('their DLL could not be built (if this happens each time, "mod_swap": false in build_options.json saves the first try)')
             exe = make_exe()
-        # First of the files the game reads: stopped after this, a build with another DLL is not the one done.json records (swap_in_place),
-        # whichever mods are installed then
-        place_swap(game, swap_dll, swap_new)
-        write_swap(os.path.join(game, SWAP_RECORDS[0]), swap_dll)
         live = os.path.join(game, 'exefs')
         os.makedirs(live, exist_ok=True)
         for n in EXEFS_FILES:
@@ -3343,7 +3348,7 @@ def main():
                 replace_retry(os.path.join(plain, n), os.path.join(live, n))
         write_exefs_record(live, applied, left_out_all, unused, patch_notes)
         write_lifted_sites(game, sites, want['main_build_id'])
-        write_swap(os.path.join(game, SWAP_RECORDS[1]), swap_dll)       # the last of them: until then the two differ
+        write_swap(os.path.join(game, SWAP_RECORDS[1]), swap_dll)       # the last of them (place_swap)
         prune_swaps(game, swap_dll, not exe_done)
         if not a.keep:
             progress('finish', 0, 1, 'Removing the build files')

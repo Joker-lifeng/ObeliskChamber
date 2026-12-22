@@ -227,7 +227,8 @@ std::vector<uint64_t> host_function_starts() {
     std::lock_guard<std::mutex> lk(g_byhost_lock);
     std::vector<uint64_t> out;
     out.reserve(g_byhost.v.size());
-    for (const auto& e : g_byhost.v) out.push_back(e.first);
+    for (const auto& e : g_byhost.v)
+        if (e.second) out.push_back(e.first);     // 0: where another module's code begins (fn_add_host)
     return out;
 }
 

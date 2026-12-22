@@ -17,13 +17,13 @@ Start here before searching the tree. The lifted game code is not in the repo an
 
 ## game-build/release
 
-- `fefw_build.py` (3370) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
+- `fefw_build.py` (3375) First-run game build of the release package: turns the player's own dump into ObeliskChamber.exe on their PC.
 - `object_cache_test.py` (195) Ported from fefw-recomp #208 (metrist38).
 
 ## game-build/release/tests
 
 - `lift_stall_test.py` (60) Runner.run(idle=...): a silent process and what it started are killed and reported STALLED;
-- `mod_swap_test.py` (330) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
+- `mod_swap_test.py` (358) Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go.
 - `test_dump_versions.py` (311) Tests of Set up's handling of more than one supported version (fefw_build.py): the dump check of a complete dump and of a patch dump (the update's main and main.npdm, the other ...
 - `test_exefs_patches.py` (1324) Tests of Set up's exefs patch handling (fefw_build.py) on a synthetic NSO: patches inside a segment, code caves in the padding after text, mods left out instead of failing Set u...
 - `zig_cache_test.py` (123) Zig's kept libraries (build/zig-cache): when a build may use an earlier build's, and the link's second try when one of them is damaged.
@@ -235,7 +235,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `abi_glue.cpp` (100) The runtime-provided half of the generated-code ABI (recomp/include/nxrecomp/ctx.h, ABI version 2, section "runtime-provided"): call_indirect, host_import, guest_trap, guest_uni...
 - `boot_gpu.cpp` (18) [boot] gpu_thread: the wait every graphics entry point takes first (nxrt/boot_gpu.h).
 - `build_info.cpp` (16)
-- `dispatch.cpp` (454) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
+- `dispatch.cpp` (455) Function table + HLE thunks. Pattern from smo-recomp runtime/core/hostrt.c (open-addressing hash, hostfn thunks) and SuperMarioWonderRecomp runtime/src/loader.cpp (thunks, loggi...
 - `entry_patch.cpp` (96) Jumps from lifted functions to their replacements (include/nxrt/entry_patch.h): each function's first 5 bytes become `jmp rel32` to a 14-byte `jmp [rip+0];
 - `hooks.cpp` (251) Site hooks (hooks.h): nx_site_inline / nx_site_midhook / nx_hook_entry, the runtime half of the lifter's site lists.
 - `interp_glue.cpp` (100) [mods] interp_fallback: guest code with no lifted function runs in the guest interpreter (core/interp/interp.h) instead of stopping the game.

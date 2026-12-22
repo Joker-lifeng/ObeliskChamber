@@ -139,7 +139,7 @@ bool mod_swap_load(const std::string& exefs, std::string* why) {
     if (name.empty() && files.empty()) return true;
     if (name == "?" || files == "?") return fail(why, "%s can't be read", name == "?" ? "the .swap file next to the exe" : "mod_swap.txt in the exefs folder");
     if (name.empty()) return fail(why, "the .swap file next to the exe is missing");
-    if (name != files) return fail(why, "the exe and the game's files are set up for different mods (Set up was stopped before it finished?)");
+    if (name != files) return fail(why, "the exe and the exefs folder are set up for different mods (Set up was stopped, or [fs] exefs names another game folder)");
     const auto t0 = std::chrono::steady_clock::now();
     const stdfs::path file = record.parent_path() / L"mod_swap" / name;
     HMODULE dll = LoadLibraryExW(file.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

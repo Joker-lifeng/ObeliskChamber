@@ -29,11 +29,11 @@ def exe_file(path, time):
 
 class SetUp:
     """Set up in a folder of its own. mods: {name: its bytes}; other: a mod that changes sdk; refuse: what the lifter says about the mods;
-    fail: what the DLL's compiler says; gone: an antivirus takes the DLL."""
+    fail: what the DLL's compiler says; gone: an antivirus takes the DLL; held: the exe can't be replaced."""
 
     def __init__(self, game, options):
         self.game, self.mods, self.other, self.refuse, self.fail, self.links = game, {}, False, None, None, 0
-        self.ran, self.said, self.exefs, self.gone = [], None, os.path.join(game, 'dump'), False
+        self.ran, self.said, self.exefs, self.gone, self.held = [], None, os.path.join(game, 'dump'), False, False
         os.makedirs(self.exefs)
         self.options(options)
         for n in ('verify', 'pick_variant', 'tool_stamp', 'collect_exefs_patches', 'collect_module_patches', 'collect_mod_sites', 'apply_mod_patches',
@@ -131,6 +131,8 @@ class SetUp:
         new = os.path.join(obj, 'ObeliskChamber.exe')
         exe_file(new, self.links)
         before_replace(new)
+        if self.held:
+            raise PermissionError('the game is running')
         os.replace(new, os.path.join(game, 'ObeliskChamber.exe'))
         return os.path.join(game, 'ObeliskChamber.exe')
 
@@ -257,7 +259,33 @@ def flows(game):
         s.mods = {'a': '5'}
         assert s.run() == (["delta game[('a', '5')]", 'dll', "lift game[('a', '5')]", 'link'], None) and s.current()[0]
         setattr(s, how, None)
-    s.mods = {'a': '3'}
+    replace_retry, s.mods = f.replace_retry, {'a': '6'}
+
+    def blocked(src, dst):
+        if src.endswith('.dll'):
+            raise PermissionError('held')
+        replace_retry(src, dst)
+    f.replace_retry = blocked                                      # the DLL is built but can't be put in place
+    assert s.run() == (["delta game[('a', '6')]", 'lift game', 'link', 'dll', "lift game[('a', '6')]", 'link'], None) and s.current()[0]
+    f.replace_retry = replace_retry
+
+    # from mods in the exe to a DLL: the old build stays whole while its exe does, and is never started with the new exe
+    note, exe, s.mods = os.path.join(game, 'exefs', 'mod_swap.txt'), os.path.join(game, 'ObeliskChamber.exe'), {'a': '3'}
+    old, s.held = f.sha256(exe), True
+    s.run(1)
+    assert f.sha256(exe) == old and s.loaded() is None and s.live() == "game[('a', '6')]" and not s.current()[0]
+    write_units, s.held, f.write_units = f.write_units, False, lambda *a: 1 / 0
+    s.run(1)
+    assert f.sha256(exe) != old and s.live() == "game[('a', '6')]" and f.read_swap(swap) and f.read_swap(note) is None and not s.current()[0]
+    f.write_units = write_units
+    assert s.run()[1] == s.dll() and s.current()[0]
+    # and from one DLL to another's exe
+    first, s.held = s.loaded(), True
+    os.remove(os.path.join(game, 'build', 'objcache.facts'))
+    s.mods = {'a': '4'}
+    s.run(1)
+    assert s.loaded() == first and not s.current()[0]
+    s.held, s.mods = False, {'a': '3'}
     assert s.run()[1] == s.dll()
 
     # taken from mod_swap/ before Set up is over: it says so, and the next one makes it again
