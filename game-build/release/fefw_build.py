@@ -3025,12 +3025,17 @@ def build_swap(runner, src, obj, exe, jobs, env, variant, before_retry=None):
         o = os.path.join(obj, os.path.basename(u)[:-4] + '.o')
         rc, tail = runner.run([ZIG, 'c++'] + cxxflags(variant) + stamp + ['-I', os.path.join(RECOMP, 'include'), '-I', src, '-c', u, '-o', o], env=env)
         if rc != 0:
-            raise Fail('Compiling %s failed (exit %d):\n%s' % (os.path.basename(u), rc, tail))
+            return 'Compiling %s failed (exit %d):\n%s' % (os.path.basename(u), rc, tail)
         done.append(o)
         progress('compile', len(done), len(units), 'Compiling what the mods change: %d of %d' % (len(done), len(units)))
-        return o
+        return None
     with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(units)))) as ex:
-        objects = list(ex.map(one, units))
+        failed = [u for u, err in zip(units, list(ex.map(one, units))) if err]
+    for u in failed:                     # again one at a time, as compile_all: only a failure here is real
+        err = one(u)
+        if err:
+            raise Fail(err)
+    objects = sorted(done)
     for f in CPU_VARIANTS[variant]['link']:              # the compat build's fma / fmaf, as in the exe
         o = os.path.join(obj, os.path.splitext(f)[0] + '.o')
         fma_object(runner, f, o, env, variant)

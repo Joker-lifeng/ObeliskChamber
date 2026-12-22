@@ -339,6 +339,31 @@ def parts(d):
         raise AssertionError('not a PE file')
     except f.Fail:
         pass
+    # a file of the DLL that fails to compile is compiled once more, alone
+    src, exe = os.path.join(d, 'src'), os.path.join(d, 'x.exe')
+    os.makedirs(src)
+    exe_file(exe, 1)
+    for n in 'abc':
+        open(os.path.join(src, n + '.cpp'), 'w').close()
+
+    class Compiler:
+        def __init__(self, fails):
+            self.fails, self.ran = fails, []
+
+        def run(self, cmd, **kw):
+            out = os.path.basename(cmd[cmd.index('-o') + 1])
+            self.ran.append(out)
+            if out == 'mod_swap.dll':
+                self.linked = [os.path.basename(x) for x in cmd if x.endswith('.o')]
+            return (1, 'crashed') if out == 'b.o' and self.ran.count(out) <= self.fails else (0, '')
+    c = Compiler(1)
+    f.build_swap(c, src, os.path.join(d, 'obj'), exe, 3, {}, 'fma')
+    assert sorted(c.ran[:3]) == ['a.o', 'b.o', 'c.o'] and c.ran[3:] == ['b.o', 'mod_swap.dll'] and c.linked == ['a.o', 'b.o', 'c.o']
+    try:
+        f.build_swap(Compiler(2), src, os.path.join(d, 'obj'), exe, 3, {}, 'fma')
+        raise AssertionError('compiled')
+    except f.Fail as e:
+        assert 'b.cpp' in str(e)
     assert f.swap_blocked({'main': 'p', 'sdk': None}, {}, {}) is None
     assert 'sdk' in f.swap_blocked({'main': 'p', 'sdk': 'p'}, {}, {})
     assert 'rtld' in f.swap_blocked({}, {'rtld': 'p'}, {})
