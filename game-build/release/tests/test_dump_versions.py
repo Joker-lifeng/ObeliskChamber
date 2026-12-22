@@ -188,6 +188,21 @@ class Versions(unittest.TestCase):
         self.assertFalse(os.path.exists(shelf))
         self.assertTrue(os.path.isfile(os.path.join(new_shelf, 'ObeliskChamber.exe')))
 
+    def test_the_mods_dll_goes_with_its_exe(self):
+        game = os.path.join(self.tmp, 'game')
+        stamp = self.finished(game, OLD, b'exe-old')
+        os.makedirs(os.path.join(game, 'mod_swap'))
+        for name in (os.path.join('mod_swap', 'old.dll'), 'ObeliskChamber.swap'):
+            with open(os.path.join(game, name), 'wb') as f:
+                f.write(b'old')
+        fb.shelve_other(game, NEW)
+        self.assertFalse(os.path.exists(os.path.join(game, 'ObeliskChamber.swap')) or os.path.exists(os.path.join(game, 'mod_swap')))
+        self.finished(game, NEW, b'exe-new')
+        os.makedirs(os.path.join(game, 'mod_swap'))                    # the new version's folder is shelved with it, not mixed in
+        self.assertTrue(fb.unshelve(game, fb.build_paths(game, OLD)[1], stamp))
+        self.assertEqual(read(os.path.join(game, 'ObeliskChamber.swap')), b'old')
+        self.assertEqual(os.listdir(os.path.join(game, 'mod_swap')), ['old.dll'])
+
     def test_unshelve_sets_the_other_build_aside_itself(self):
         game = os.path.join(self.tmp, 'game')
         stamp_old = self.finished(game, OLD, b'exe-old')

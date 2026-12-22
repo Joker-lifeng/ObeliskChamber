@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Mod swap (build_options.json "mod_swap"): what Set up builds when mods come, change and go. main() runs with its slow steps (dump check,
+lifter, compiler, linker) replaced by stand-ins that write small files and note that they ran; the lifter's side is tested by
+recomp/tests/delta_test.py. Run: python game-build/release/tests/mod_swap_test.py"""
+import json
+import os
+import struct
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import fefw_build as f  # noqa: E402
+
+BID = f.FIRST_BUILD
+
+
+def exe_file(path, time):
+    """A PE32+ header with this link time, as much of one as exe_header reads."""
+    head = bytearray(0x200)
+    struct.pack_into('<I', head, 0x3c, 0x80)
+    head[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<I', head, 0x88, time)
+    struct.pack_into('<H', head, 0x98, 0x20b)
+    struct.pack_into('<I', head, 0x98 + 16, 0x1234)
+    struct.pack_into('<I', head, 0x98 + 56, 0x5000)
+    with open(path, 'wb') as out:
+        out.write(head)
+
+
+class SetUp:
+    """Set up in a folder of its own. mods: {name: its bytes}; other: a mod that changes sdk; refuse: what the lifter says about the mods."""
+
+    def __init__(self, game, options):
+        self.game, self.mods, self.other, self.refuse, self.fail, self.links = game, {}, False, None, None, 0
+        self.ran, self.said, self.exefs = [], None, os.path.join(game, 'dump')
+        os.makedirs(self.exefs)
+        self.options(options)
+        for n in ('verify', 'pick_variant', 'tool_stamp', 'collect_exefs_patches', 'collect_module_patches', 'collect_mod_sites', 'apply_mod_patches',
+                  'write_exefs', 'write_sites', 'compile_inputs', 'modules_to_keep', 'lift_keys', 'lift', 'lift_swap', 'compile_all', 'prune_objects',
+                  'write_units', 'link', 'build_swap', 'layered_exefs', 'cross_file_jumps_on', 'progress', 'say'):
+            assert hasattr(f, n), n
+            setattr(f, n, getattr(self, n))
+        f.ZIG = __file__
+
+    def options(self, opts):
+        with open(os.path.join(self.game, 'build_options.json'), 'w', encoding='utf-8') as out:
+            json.dump(opts, out)
+
+    # ---- the stand-ins
+    def verify(self, exefs, base=None):
+        return {'main_build_id': BID, 'sha256': {'main': 'x'}, 'version': 'test', 'files': {}}
+
+    def pick_variant(self, want):
+        return 'fma', ''
+
+    def tool_stamp(self, variant, patches=None, sites=None):
+        s = {'lifter': '1', 'tune': json.dumps(f.TUNE, sort_keys=True)}
+        return dict(s, exefs_patches=patches) if patches else s
+
+    def collect_exefs_patches(self, game, bid, notes=None, rules=None):
+        return [(n, n + '.ips', [(0, v.encode())]) for n, v in sorted(self.mods.items())], {}, []
+
+    def collect_module_patches(self, game, exefs, notes=None):
+        return {}
+
+    def collect_mod_sites(self, game, bid):
+        return []
+
+    def layered_exefs(self, game):
+        return False
+    cross_file_jumps_on = layered_exefs
+
+    def write_exefs(self, exefs, out):
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, 'main'), 'w', encoding='utf-8') as o:
+            o.write('game')
+
+    def apply_mod_patches(self, exefs, plain, build, *rest):
+        self.write_exefs(exefs, plain)
+        with open(os.path.join(plain, 'main'), 'a', encoding='utf-8') as o:
+            o.write(repr(sorted(self.mods.items())) if self.mods else '')
+        ranges = os.path.join(build, 'plain_main.txt')
+        with open(ranges, 'w', encoding='utf-8') as o:
+            o.write('0 4\n')
+        return sorted(self.mods), {}, {'main': ranges if self.mods else None, 'sdk': ranges if self.other else None}
+
+    def write_sites(self, main, sites, build):
+        path = os.path.join(build, 'main.sites')
+        with open(path, 'w', encoding='utf-8') as o:
+            o.write('# none\n')
+        return path
+
+    def compile_inputs(self, runner, env, variant):
+        return ['zig 1', 'flags']
+
+    def modules_to_keep(self, build, cache, keys, shared):
+        return {}
+
+    def lift_keys(self, exefs, sites, plain_ranges=None, layout=None, entries=None, facts=False):
+        return {m[0]: f.hashlib.sha256((self.text(exefs) + str(facts)).encode()).hexdigest() for m in f.MODULES}
+
+    @staticmethod
+    def text(exefs):
+        with open(os.path.join(exefs, 'main'), encoding='utf-8') as i:
+            return i.read()
+
+    def lift(self, runner, exefs, gen, jobs, sites, *rest, kept=(), facts=None, facts_key=None):
+        self.ran.append('lift ' + self.text(exefs))
+        if facts:
+            with open(facts, 'w', encoding='utf-8') as o:
+                o.write(facts_key)
+            f.write_json(facts + '.json', {'lift': facts_key, 'sha256': f.sha256(facts)})
+
+    def lift_swap(self, runner, exefs, out, facts, *rest):
+        self.ran.append('delta ' + self.text(exefs))
+        assert os.path.isfile(facts)
+        return self.refuse
+
+    def compile_all(self, runner, gen, cache, jobs, env, variant, kept=None):
+        return {}
+
+    def prune_objects(self, *a):
+        pass
+    write_units = prune_objects
+
+    def link(self, runner, objects, obj, game, env, variant, before_replace=None, before_retry=None):
+        self.ran.append('link')
+        self.links += 1
+        os.makedirs(obj, exist_ok=True)
+        new = os.path.join(obj, 'ObeliskChamber.exe')
+        exe_file(new, self.links)
+        before_replace(new)
+        os.replace(new, os.path.join(game, 'ObeliskChamber.exe'))
+        return os.path.join(game, 'ObeliskChamber.exe')
+
+    def build_swap(self, runner, src, obj, exe, jobs, env, variant, before_retry=None):
+        self.ran.append('dll')
+        if self.fail:
+            raise f.Fail(self.fail)
+        os.makedirs(obj, exist_ok=True)
+        with open(os.path.join(obj, 'mod_swap.dll'), 'w', encoding='utf-8') as o:
+            o.write(repr((f.exe_header(exe), sorted(self.mods.items()))))
+        return os.path.join(obj, 'mod_swap.dll')
+
+    def progress(self, *a):
+        pass
+
+    def say(self, kind, *parts):
+        self.said = (kind,) + parts
+
+    # ---- and what the test asks
+    def run(self, code=0):
+        """Set up -> the steps that ran, and the DLL the game would load (its text)."""
+        self.ran, self.said, argv = [], None, sys.argv
+        sys.argv = ['fefw_build.py', '--exefs', self.exefs, '--game', self.game]
+        try:
+            assert f.main() == code, self.said
+        finally:
+            sys.argv = argv
+        return self.ran, self.loaded()
+
+    def loaded(self):
+        try:
+            with open(os.path.join(self.game, 'ObeliskChamber.swap'), encoding='utf-8') as i:
+                name = i.read().splitlines()[-1]
+        except FileNotFoundError:
+            return None
+        with open(os.path.join(self.game, 'mod_swap', name), encoding='utf-8') as i:
+            return i.read()
+
+    def dll(self):
+        return repr((f.exe_header(os.path.join(self.game, 'ObeliskChamber.exe')), sorted(self.mods.items())))
+
+    def current(self):
+        return f.check(self.game, 'fma')
+
+    def live(self):
+        return self.text(os.path.join(self.game, 'exefs'))
+
+
+def flows(game):
+    s = SetUp(game, {'mod_swap': True})
+    assert s.run() == (['lift game', 'link'], None)
+    s.mods = {'a': '1'}
+    assert not s.current()[0]
+    one = "game[('a', '1')]"
+    assert s.run() == (['delta ' + one, 'dll'], s.dll())           # a mod: the DLL only
+    assert s.live() == one and s.current()[0]
+    assert s.run() == ([], s.dll())                                # nothing changed
+    first = s.loaded()
+    s.mods = {'a': '2'}
+    assert s.run()[0] == ["delta game[('a', '2')]", 'dll'] and s.loaded() == s.dll() != first
+    s.mods = {'a': '1'}
+    assert s.run() == ([], first)                                  # back to an earlier set: its DLL is still there
+    dll = os.path.join(game, 'mod_swap', f.read_json(os.path.join(game, 'build', 'done.json'))['swap']['dll'])
+    with open(dll, 'a', encoding='utf-8') as o:                    # but not when it was damaged
+        o.write('x')
+    assert s.run() == (['delta ' + one, 'dll'], first)
+    os.remove(os.path.join(game, 'mod_swap', f.read_json(os.path.join(game, 'build', 'done.json'))['swap']['dll']))
+    assert s.current() == (False, 'the code of the installed mods is missing (mod_swap)')
+    assert s.run() == (['delta ' + one, 'dll'], first)
+    s.mods = {}
+    assert s.run() == ([], None) and s.live() == 'game' and s.current()[0]        # no mods: the exe alone
+
+    # what can't be swapped is built into the exe, and the mod's removal builds the exe without it
+    s.mods, s.refuse = {'a': '9'}, 'no'
+    nine = "game[('a', '9')]"
+    assert s.run() == (['delta ' + nine, 'lift ' + nine, 'link'], None) and s.live() == nine and s.current()[0]
+    assert os.listdir(os.path.join(game, 'mod_swap')) == []        # the DLLs of the exe before
+    s.mods, s.refuse = {}, None
+    assert s.run() == (['lift game', 'link'], None)
+    s.mods, s.other = {'a': '1'}, True                             # another module's code
+    assert s.run() == (['lift ' + one, 'link'], None)
+    s.other = False
+    assert s.run() == (['lift game', 'delta ' + one, 'link', 'dll'], s.dll())
+
+    # a DLL that can't be built leaves the finished build as it was, with the exe already linked or not
+    s.mods, s.refuse = {'a': '9'}, 'no'
+    s.run()
+    s.mods, s.refuse, s.fail = {'a': '3'}, None, 'compiler'
+    exe = f.sha256(os.path.join(game, 'ObeliskChamber.exe'))
+    assert s.run(1)[0] == ['lift game', "delta game[('a', '3')]", 'link', 'dll']
+    assert f.sha256(os.path.join(game, 'ObeliskChamber.exe')) == exe and s.live() == nine and s.loaded() is None
+    s.fail = None
+    assert s.run()[1] == s.dll()
+    before = s.loaded()
+    s.mods, s.fail = {'a': '4'}, 'compiler'
+    assert s.run(1) == (["delta game[('a', '4')]", 'dll'], before)
+    s.fail = None
+
+    # an exe that is not the one Set up made: all of it again
+    exe_file(os.path.join(game, 'ObeliskChamber.exe'), 99)
+    assert s.run() == (['lift game', "delta game[('a', '4')]", 'link', 'dll'], s.dll())
+    with open(os.path.join(game, 'build', 'objcache.facts'), 'a', encoding='utf-8') as o:
+        o.write('x')                                               # damaged facts
+    s.mods = {'a': '5'}
+    assert s.run()[0] == ['lift game', "delta game[('a', '5')]", 'link', 'dll']
+
+    # the DLLs kept: the newest ones
+    for i in range(10, 10 + f.SWAPS_KEPT + 3):
+        s.mods = {'a': str(i)}
+        s.run()
+    assert len(os.listdir(os.path.join(game, 'mod_swap'))) == f.SWAPS_KEPT and s.loaded() == s.dll()
+
+    # the option off: the mods go into the exe, and no DLL is loaded
+    s.options({})
+    assert not s.current()[0]
+    ran, dll = s.run()
+    assert ran == ['lift ' + s.live(), 'link'] and dll is None and s.current()[0]
+    assert 'swap' not in f.read_json(os.path.join(game, 'build', 'done.json'))
+
+
+def parts(d):
+    exe = os.path.join(d, 'x.exe')
+    exe_file(exe, 7)
+    assert f.exe_header(exe) == (7, 0x5000, 0x1234)
+    with open(exe, 'wb') as o:
+        o.write(bytes(0x200))
+    try:
+        f.exe_header(exe)
+        raise AssertionError('not a PE file')
+    except f.Fail:
+        pass
+    assert f.swap_blocked({'main': 'p', 'sdk': None}, {}, {}) is None
+    assert 'sdk' in f.swap_blocked({'main': 'p', 'sdk': 'p'}, {}, {})
+    assert 'rtld' in f.swap_blocked({}, {'rtld': 'p'}, {})
+    assert f.swap_blocked({'main': 'p'}, {}, {'main': 1})
+
+
+def main():
+    with tempfile.TemporaryDirectory() as d:
+        parts(d)
+        game = os.path.join(d, 'game')
+        os.makedirs(game)
+        flows(game)
+    print('mod_swap_test: ok')
+
+
+if __name__ == '__main__':
+    main()
