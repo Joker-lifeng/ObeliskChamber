@@ -32,7 +32,7 @@ still here: see [what Goldoire's fefw-recomp gives players](CREDITS.md#the-origi
   and the render thread's Vulkan calls run on a worker (much of it from Stephen Jayakar's fork, see [CREDITS.md](CREDITS.md)).
 
 ### Picture
-- **Graphics presets** (Low / Medium / High / Ultra) in the launcher, the F1 menu and Recomp Options, including the game's own
+- **Graphics presets** (Low / Handheld / Medium / High / Ultra) in the launcher, the F1 menu and Recomp Options, including the game's own
   reflections, ambient occlusion, crowd and scenery detail.
 - **The game's own HDR picture** (`[hdr] mode = native`): its 10-bit frames go to an HDR display unchanged. In the runtime's own
   HDR mode (`on` / `auto`), the game's tone curve can be extended to your display's peak instead (`[hdr] gt_tonemap`).
@@ -82,7 +82,7 @@ Release by release: [docs/releases](releases) (0.3.0 onwards; earlier notes are 
 - **DLC / Mods** on the title screen: every mod listed on a RomFS tab and an ExeFS tab, switched on or off there
 
 **Picture and performance**
-- **Graphics presets** (Low / Medium / High / Ultra) in the launcher, the F1 menu and Recomp Options. Low also turns down the game's
+- **Graphics presets** (Low / Handheld / Medium / High / Ultra) in the launcher, the F1 menu and Recomp Options. Low also turns down the game's
   own reflections, ambient occlusion, crowd and scenery detail (`[fefw] reflections`, `ambient_occlusion`, `crowd_detail`,
   `scenery_detail`), which edit the game's graphics settings files as they load
 - **Frame-rate fixes** (`[fefw] frame_fixes`): at 60 and 120 fps, capes, hair, physics, cutscene camera shake, animation eases, map

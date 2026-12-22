@@ -48,6 +48,7 @@
 #include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
+#include "nxrt/host_device.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
 #include "nxrt/input_source.h"
@@ -317,8 +318,8 @@ int aniso_get() {
 }
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
-constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
+constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%", "Handheld"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0", "handheld"};
 constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
 // Accessibility
@@ -331,6 +332,8 @@ int strength_get() {
         if (std::fabs(v - kStrengths[i]) < 0.01) return i;
     return -1;
 }
+constexpr const char* kShakeNames[] = {"100%", "75%", "50%", "25%", "Off"};
+constexpr const char* kShakeVals[] = {"1", "0.75", "0.5", "0.25", "0"};
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
 constexpr const char* kOnOffAoVals[] = {"1", "0"};
 constexpr const char* kDetailNames[] = {"Full", "Reduced"};
@@ -592,7 +595,7 @@ const Row kRows[] = {
            [](int i) { edit([i](play::Settings& s) { s.display.width = kSizes[i][0], s.display.height = kSizes[i][1]; }); }, size_name),
     FN_ROW(kPageDisplay, "Keep 16:9", "On letterboxes the picture. Off stretches it to the window.", two,
            [] { return settings().display.keep_aspect ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.display.keep_aspect = i == 1; }); }, onoff),
-    FN_ROW(kPageDisplay, "Output Size", "What the game draws at, not the window. Ultrawide monitor: pick 21:9, 32:9 or Monitor. Applies on restart.",
+    FN_ROW(kPageDisplay, "Output Size", "What the game draws at, not the window. Screen Resolution follows your display, ultrawide too. Applies on restart.",
            output_count, output_get, output_set, output_name),
     INI_ROW(kPageDisplay, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
             "ultrawide", "auto", kWideNames, kWideVals, nullptr),
@@ -604,9 +607,9 @@ const Row kRows[] = {
     FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
            cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
-    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium is the console's picture. Applies at once.",
+    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium uses the console's settings, Handheld suits a handheld PC. Applies at once.",
            preset_count, preset_get, preset_set, preset_name),
-    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
+    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Handheld: 540p, or half an output above 1080p. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),
     INI_ROW(kPageGraphics, "Shadow Resolution", "The shadow map's base size. Larger is sharper and costs GPU time. Applies with two short pauses.", "fefw", "shadow_size", "0",
             kShadowNames, kShadowVals, rebuild_after),
@@ -711,6 +714,8 @@ const Row kRows[] = {
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kStrengthNames[i] : "Other"); }),
     INI_ROW(kPageAccess, "Motion Blur", "Camera blur on fast moves. The game's own is already subtle and only in towns. Off can help with motion sickness. Applies on restart.", "fefw",
             "motion_blur", "full", kReflNames, kReflVals, nullptr),
+    INI_ROW(kPageAccess, "Camera Shake", "How much the camera shakes in battles, cutscenes and events. Off can help with motion sickness. Applies at once.",
+            "fefw", "camera_shake", "1", kShakeNames, kShakeVals, shake_live),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
 int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }
@@ -1461,9 +1466,17 @@ bool row_shown(const Row& r) {
 // Every row back to its default. The rows over ObeliskChamber.ini keys know theirs; the others are the play settings' own defaults.
 void reset_all() {
     int changed = 0;
+    // a handheld PC goes back to the Handheld preset, what the launcher's first Set up gives it (launcher/src-tauri/src/settings.rs)
+    const GraphicsPreset* preset = nullptr;
+    if (host_is_handheld())
+        for (const GraphicsPreset& p : kGraphicsPresets)
+            if (!std::strcmp(p.name, "Handheld")) preset = &p;
     for (const Row& r : kRows) {
         if (!r.sec) continue;
-        const std::string want = norm(r.def);
+        const char* def = r.def;
+        for (int k = 0; preset && k < 7; ++k)
+            if (!std::strcmp(r.sec, "fefw") && !std::strcmp(r.key, kPresetKeys[k])) def = preset_value(*preset, k);
+        const std::string want = norm(def);
         for (int i = 0; i < r.n; ++i)
             if (norm(r.vals[i]) == want && row_get(r) != i) {
                 row_set(r, i);      // writes the key and applies it to the running game where the row can

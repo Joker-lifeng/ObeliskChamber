@@ -129,6 +129,12 @@ constexpr BuildTable k131072 = {
             .kAtReturn = 0xd3f76c,
             .kMouseTop = 0xd3f6e0,
         },
+    .shake =
+        {
+            .kCombat = 0x10cb498,
+            .kShared = {0xd3589c, 0xe7518c, 0xe9be00},
+            .kDemo = 0x11eb59c,
+        },
     .filecache =
         {
             .kFileBudget = 0x21a67a8,
@@ -404,6 +410,12 @@ constexpr BuildTable k120 = {
             .kAtMouse = 0xd462d8,
             .kAtReturn = 0xd4638c,
             .kMouseTop = 0xd46300,
+        },
+    .shake =
+        {
+            .kCombat = 0x10d3b38,
+            .kShared = {0xd3c4bc, 0xe7c1cc, 0xea2f20},
+            .kDemo = 0x11f417c,
         },
     .filecache =
         {
