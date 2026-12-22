@@ -529,8 +529,10 @@ def touches_cs_unsaved(text):
     return False
 
 
-def lift_function(env, entry):
-    """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)])."""
+def lift_function(env, entry, scan=False):
+    """-> (text, instruction count, [(pc, word, reason)], [(pad, entry)]). scan: for discovery, which reads the counts, the
+    branch targets (env.wanted), the calls in the text and env.last_cs_alien, all known before the opt.py passes ('flags', 'vstore',
+    'tregs', 'nvlocal'), and drops the text: those passes, more than half of the call's time, are left out."""
     img = env.img
     env.last_cs_alien = False                        # PLT stubs and native replacements keep the ABI (with NX_ORIG: the original's)
     if env.full and env.plt_entry(entry):
@@ -554,7 +556,7 @@ def lift_function(env, entry):
             if 'NX_ORIG' in body:            # the body may hand the call to the lifted original: o_<entry>, in the same unit
                 env.no_replace = entry
                 try:
-                    t, _, _, r = lift_function(env, entry)
+                    t, _, _, r = lift_function(env, entry, scan)
                 finally:
                     env.no_replace = None
                 head = 'void f_%x(Ctx *__restrict NX_NOESC c) {' % entry
@@ -635,7 +637,7 @@ def lift_function(env, entry):
     text = '\n'.join(out)
     if 'nvlocal' in env.opt:
         env.last_cs_alien = touches_cs_unsaved(text)
-    if env.opt:
+    if env.opt and not scan:
         modded = env.holds_plain(entry, end)
         text, info = opt.optimize(text, flags_abi='flags' in env.opt and not modded, xregs='xregs' in env.opt,
                                   vregs='vregs' in env.opt, vstore='vstore' in env.opt)
@@ -858,7 +860,7 @@ def _worker_scan(entries):
         if end is not None:
             env.ends[a] = end
         env.wanted = collections.OrderedDict()
-        t, n, b, _ = lift_function(env, a)
+        t, n, b, _ = lift_function(env, a, scan=True)
         total += n
         bad += len(b)
         if 'nvlocal' in env.opt:
