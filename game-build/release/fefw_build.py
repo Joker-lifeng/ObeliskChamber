@@ -3243,7 +3243,9 @@ def main():
         if facts and with_mods:
             swap_key = hashlib.sha256(json.dumps([base, lift_keys(*modded)['main']]).encode()).hexdigest()[:16]
             delta = not (exe_done and kept_swap(game, swap_key + exe_done['exe_sha256'][:8]))
-        if delta and facts_saved(facts, base_key):       # before the exe's own lift, which a mod that can't be swapped in makes useless
+        # Before the exe's own lift, which a mod that can't be swapped in makes useless. Without saved facts (the first Set up, or a new
+        # lifter) that lift has to come first, since it saves them.
+        if delta and facts_saved(facts, base_key):
             why, delta = lift_swap(runner, plain, swap_src, facts, *modded[1:]), False
         if not (exe_done or why):
             units_keys, kept = translate()
@@ -3286,8 +3288,8 @@ def main():
             prune_objects(cache, objects)
             if not pgo:
                 write_units(cache, units_keys, shared, objects)
-        # First of the files the game reads: stopped after this, the build is not the one done.json records (swap_in_place), whichever mods
-        # are installed then
+        # First of the files the game reads: stopped after this, a build with another DLL is not the one done.json records (swap_in_place),
+        # whichever mods are installed then
         set_swap(game, swap_dll, swap_new)
         live = os.path.join(game, 'exefs')
         os.makedirs(live, exist_ok=True)

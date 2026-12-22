@@ -123,7 +123,8 @@ def called(text):
 
 
 def one_mod(rnd, mem, funcs, listed, tmp, base_texts, base_files, facts):
-    """A random mod, lifted in full and as a delta -> how many functions the delta replaces or adds."""
+    """A random mod, lifted in full and as a delta -> how many functions the delta replaces or adds; None when it
+    can't be swapped in."""
     mem, plain, words = bytearray(mem), [], []
     for _ in range(rnd.choice([0, 1, 4])):
         a, b = rnd.choice(funcs)
@@ -156,7 +157,11 @@ def one_mod(rnd, mem, funcs, listed, tmp, base_texts, base_files, facts):
         for n in os.listdir(d) if os.path.isdir(d) else ():
             os.remove(os.path.join(d, n))
     program.lift_module(spec_of(sites, sorted(plain)), full, 1, SHARDS, log=quiet)
-    r = delta.lift_delta(spec_of(sites, sorted(plain)), facts, part, log=quiet)
+    try:
+        r = delta.lift_delta(spec_of(sites, sorted(plain)), facts, part, log=quiet)
+    except delta.Refused as e:                               # Set up builds the whole program then
+        assert 'where an exception lands' in str(e), what
+        return None
     assert all(a - BASE < SIZE for a in r['functions']), what
     want, have = lifted(full)[0], lifted(part)[0]
     assert {a for k, a in have if k == 'f'} == set(r['functions']), what
@@ -227,7 +232,8 @@ def one_game(seed):
             texts, files = lifted(base)
             assert delta.lift_delta(spec_of(), facts, os.path.join(tmp, 'none'), log=quiet) == {'functions': [], 'files': []}
             sizes = [one_mod(rnd, mem, funcs, listed, tmp, texts, files, facts) for _ in range(12)]
-            assert any(sizes) and max(sizes) < len(files)
+            sizes = [n for n in sizes if n is not None]
+            assert len(sizes) > 6 and any(sizes) and max(sizes) < len(files)
             # what can't be swapped
             program.open_image = lambda spec: image(mem, listed)
             p = listed[10][0]

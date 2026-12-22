@@ -369,7 +369,7 @@ export const en = {
     'setup.reason.olderRelease': "Why: the game was built by an older release.",
     'setup.reason.patches': "Why: the exefs patches in your mods changed, and Set up applies them.",
     'setup.reason.sites': "Why: the hook sites of your mods changed, and Set up builds the game with them.",
-    'setup.reason.modSwap': "Why: the code Set up built for your mods is missing or damaged.",
+    'setup.reason.modSwap': "Why: the code Set up built for your mods is missing or damaged. If this keeps happening, an antivirus may be removing it (mod_swap folder).",
     'setup.reason.options': "Why: build_options.json changed.",
     'setup.reason.needCompat': "Why: the game was built for processors with FMA3, and this one needs the compatible build.",
     'setup.reason.canFma': "Why: this processor can run the faster FMA3 build.",
