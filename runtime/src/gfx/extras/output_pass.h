@@ -33,7 +33,8 @@ struct OutputParams {
     bool keep_aspect = true;                 // letterbox instead of stretching
     bool flip_y = false;                     // lower-left window origin
     bool src_linear = false;                 // scene-linear float source (HDR scene) rather than sRGB-encoded bytes
-    bool src_pq = false;                     // the source is already HDR10 PQ (the game's own HDR picture, [hdr] mode = native): copied into an HDR10 destination unchanged
+    bool src_pq = false;                     // the source is already HDR10 PQ (the game's own HDR picture, [hdr] mode = native): copied into an HDR10 destination
+                                             // unchanged unless a control is set (then decoded, worked on, encoded again)
     OutputKind out = OutputKind::Sdr8;       // what the destination carries
     float paper_white_nits = 203, peak_nits = 1000;
     float sdr_gamma = 0;                     // HDR output: re-decode the game's SDR range with this power ([hdr] sdr_gamma); 0 = the sRGB curve
@@ -47,6 +48,9 @@ struct OutputParams {
     float colour_blind_strength = 1;
     int flash_reduce = 0;                    // PictureSettings::flash_reduce: 0 off, 1 on (repeated flashes), 2 strong (single bright flashes too)
     bool flash_update = true;                // false: a second picture of the same present (frame generation's HUD-less colour) reuses its state
+    float tone[4] = {0, 0, 0, 1};            // exposure, shadows, highlights, highlight saturation (PictureSettings; used when picture is set)
+    float gamut_expand = 0;                  // [hdr] gamut_expand, HDR output of a scene-linear source (modes 2 and 3)
+    bool dither = false;                     // [picture] dither: one code value of the destination, where the colours were worked on
 };
 
 class OutputPass {
@@ -74,10 +78,10 @@ private:
     VkPipeline encode_pipeline(VkFormat fmt);
     void encode(VkCommandBuffer cb, VkImageView dst_view, VkFormat dst_format, VkExtent2D dst_extent, VkImageView src, VkExtent2D src_extent, const int32_t crop[4],
                 bool keep_aspect, bool flip_y, int mode, float paper, float peak, VkImageLayout src_layout, const float* pic, float sdr_gamma, float gain,
-                int colour_blind, bool colour_blind_pq, float colour_blind_strength, bool flash);
+                int colour_blind, bool src_pq, float colour_blind_strength, const float* tone, float gamut_expand, float dither_step, bool flash);
     // The bright-flash limiter's compute pass for this frame (before the encode). False: not run, the encode leaves the light alone.
     bool flash_limit(VkCommandBuffer cb, VkImageView src, VkExtent2D src_extent, const int32_t crop[4], VkImageLayout src_layout, int mode, bool pq,
-                     float paper, int level, bool update);
+                     float paper, int level, bool update, float exposure);
 
     gfx::Device* dev_ = nullptr;
     VkSampler linear_ = VK_NULL_HANDLE, nearest_ = VK_NULL_HANDLE;

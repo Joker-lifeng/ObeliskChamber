@@ -147,6 +147,11 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | `[hdr] gt_tonemap` | `0` | `1`: the game's own tone curve, its highlights rolled off up to your display's peak instead of stopping at paper white. Only with `mode = on` or `auto` | Highlights look flat or clipped in `on`/`auto` |
 | `[hdr] sdr_gamma` | `srgb` | `2.2`: the SDR range on a 2.2 power curve (deeper shadows, like a Switch on a TV) instead of sRGB. Only with `mode = on` or `auto` | Dark scenes look washed out in `on`/`auto` |
 | `[hdr] ui_nits` | `0` | Menu, text and HUD brightness in nits (40 to 500), apart from the 3D scene; `0` keeps them at paper white. Only with `mode = on` or `auto` | Menus are too bright or too dim in `on`/`auto` |
+| `[hdr] gamut_expand` | `0` | 0 to 1: strongly saturated colours reach past the game's own colour range on a wide-colour HDR display; greys and skin stay. Only with `mode = on` or `auto`. F1 > Graphics > HDR > Wider colour. By moistman7 in fefw-recomp | You want more vivid reds, greens and blues in HDR |
+| `[picture] exposure` | `0` | Brightness of the whole picture in camera stops (-2 to 2); bright parts roll off to white (SDR) or your peak (HDR) instead of clipping. SDR, `on`/`auto` and `native` alike, menus included. F1 > Graphics > Picture | The game looks too dark or too bright overall |
+| `[picture] shadows` / `highlights` | `0` / `0` | -1 to 1: up to a stop darker or brighter for the dark tones (black stays black) or the bright tones; mid-tones stay | Shadows are crushed or murky, or bright areas are too harsh or too dull |
+| `[picture] highlight_saturation` | `1` | 0 to 2: below 1 bright tones fade toward white, above 1 they keep more colour | Bright lights and skies look too coloured or too washed out |
+| `[picture] dither` | `0` | `1`: a fine grain of one code value against banding in smooth gradients (skies, fog), where the colours were worked on (HDR, or any picture setting). By moistman7 in fefw-recomp | You see steps in skies or fog |
 
 ## Loading and texture streaming (`[nvn]`, `ObeliskChamber.ini`)
 
@@ -309,6 +314,7 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[fefw] pager_dpad` | `small` | A D-pad for the tutorial's page-turn glyphs with a PlayStation or Xbox pad | Taste |
 | `[fefw] mouse_switch_now` | `1` | The game's mouse controls switch on and off at once | Leave it |
 | `[fps] show` | `0` | Frame rate counter (F2) | You want it on at start |
+| `[screenshot] key` | `F12` | Saves a screenshot in the `screenshots` folder next to the game | Another key, or `none` (Steam's overlay also takes screenshots with F12) |
 | `[audio] volume` | `1.0` | Master volume, up to `2.0` (200 %) | Taste |
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] spatial` | `false` | `true` plays through Windows spatial audio (Windows Sonic / Dolby Atmos for Headphones, turned on in Windows' sound settings); use with `[audio] channels = 6` for surround on headphones | You use headphones with Windows Sonic or Atmos |
@@ -316,6 +322,10 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] positional` | `false` | `true` (experimental): our renderer places each 3D sound at its own direction on your speakers instead of the game's front / rear pan: the centre speaker for sounds ahead, and with `[audio] spatial = true` on a Dolby Atmos or 7.1.4 setup the height speakers too. Needs `[audio] channels = 6` (with the default stereo mix nothing is panned) and the native renderer. `log` only writes what it would do to the log. If a scene's 3D sounds stay loud when the game should fade or muffle them, try `[audio] positional_aux_bypass = false` (pans nothing in this game, but tells us the cause) | You have surround speakers or Atmos and want sounds to come from where they are |
 | `[audio] positional_camera` | `false` | With `positional = true`: sounds also follow the camera's tilt, so one at the top of the screen sounds higher and one in the middle sounds ahead | You use height speakers and want more from them |
 | `[audio] positional_height` | `0.6` | With `positional = true`: how much of a sound's height reaches the top speakers (0 to 1) | Taste; `1.0` for the most height |
+| `[audio] night_mode` | `off` | `reduced` or `night`: loud moments like battles turned down, nothing made louder, for playing quietly (Recomp Options > Audio > Night Mode, live) | Late-night play, or dialogue lost under music |
+| `[audio] crossfeed` | `off` | `light` or `strong`: on stereo headphones, a little of each side in the other so sounds feel less inside your head (Headphone Crossfeed) | Plain stereo headphones |
+| `[audio] balance` | `0` | `-100` to `100`: turns the right or left side down (Balance) | One side louder than the other |
+| `[audio] level_center` / `level_surround` / `level_lfe` / `level_height` | `0` | `0` to `-12` dB per speaker group against the fronts (Centre, Surround, Subwoofer, Height Level). Recomp Options > Audio > Speaker Test plays noise on one speaker at a time to set them | Surround speakers or a subwoofer too loud |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 | `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 

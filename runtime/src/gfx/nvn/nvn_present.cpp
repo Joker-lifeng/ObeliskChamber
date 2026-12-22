@@ -237,6 +237,12 @@ void present_on_render_thread(Window* w, int index, bool again) {
             prm.flash_reduce = pic.flash_reduce;
             prm.flash_update = !flash_updated;
             flash_updated = true;
+            prm.tone[0] = pic.exposure;
+            prm.tone[1] = pic.shadows;
+            prm.tone[2] = pic.highlights;
+            prm.tone[3] = pic.highlight_saturation;
+            prm.dither = pic.dither;
+            prm.gamut_expand = hs.scene_hdr ? static_cast<float>(extras::settings().hdr.gamut_expand) : 0.0f;
             op->record(fi.cmd, to, rend->format(), fi.extent, prm);
         } else {
             pp->record(fi.cmd, to, fi.extent, from, from_extent, from_crop, keep_aspect());

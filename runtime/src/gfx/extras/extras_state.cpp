@@ -45,7 +45,8 @@ std::atomic<int> g_dlss_preset{0};
 std::atomic<int> g_scene_scale{100};
 std::atomic<int> g_upscale_quality{static_cast<int>(UpscaleQuality::Quality)};
 std::atomic<float> g_pic_contrast{1.0f}, g_pic_saturation{1.0f}, g_pic_black{0.0f}, g_pic_gamma{1.0f};
-std::atomic<bool> g_pic_active{false};
+std::atomic<float> g_pic_exposure{0.0f}, g_pic_shadows{0.0f}, g_pic_highlights{0.0f}, g_pic_hl_sat{1.0f};
+std::atomic<bool> g_pic_active{false}, g_pic_dither{false};
 std::atomic<int> g_pic_cb{0};
 std::atomic<float> g_pic_cb_strength{1.0f};
 std::atomic<int> g_pic_flash{0};
@@ -87,6 +88,7 @@ Settings settings_from_config() {
         const bool number = !sg.empty() && end && *end == '\0';
         s.hdr.sdr_gamma = sg == "srgb" || sg == "off" || !number || g == 0 ? 0.0 : std::clamp(g, 1.8, 2.6);   // not a number: the sRGB curve
     }
+    s.hdr.gamut_expand = std::clamp(config_get_double("hdr", "gamut_expand", 0.0), 0.0, 1.0);
 
     const std::string um = lower(config_get_str("upscale", "mode", "off"));
     s.upscale.mode = um == "fsr1" || um == "spatial" ? UpscaleMode::Fsr1 : um == "fsr3" ? UpscaleMode::Fsr3 : um == "dlss" ? UpscaleMode::Dlss : um == "xess" ? UpscaleMode::Xess : um == "nis" ? UpscaleMode::Nis : um == "dlaa" ? UpscaleMode::Dlaa : UpscaleMode::Off;
@@ -114,6 +116,11 @@ Settings settings_from_config() {
     pic.saturation = config_get_double("picture", "saturation", pic.saturation);
     pic.black = config_get_double("picture", "black", pic.black);
     pic.gamma = config_get_double("picture", "gamma", pic.gamma);
+    pic.exposure = config_get_double("picture", "exposure", pic.exposure);
+    pic.shadows = config_get_double("picture", "shadows", pic.shadows);
+    pic.highlights = config_get_double("picture", "highlights", pic.highlights);
+    pic.highlight_saturation = config_get_double("picture", "highlight_saturation", pic.highlight_saturation);
+    pic.dither = config_get_bool("picture", "dither", pic.dither);
     pic.colour_blind = std::max(0, colour_blind_index(lower(config_get_str("picture", "colour_blind", "off"))));
     pic.colour_blind_strength = config_get_double("picture", "colour_blind_strength", pic.colour_blind_strength);
     pic.flash_reduce = std::max(0, flash_reduce_index(lower(config_get_str("picture", "flash_reduce", "off"))));
@@ -153,6 +160,10 @@ PictureSettings picture_clamped(PictureSettings p) {
     p.saturation = std::clamp(p.saturation, 0.0, 2.0);
     p.black = std::clamp(p.black, -0.5, 0.25);
     p.gamma = std::clamp(p.gamma, 0.5, 2.0);
+    p.exposure = std::clamp(p.exposure, -2.0, 2.0);
+    p.shadows = std::clamp(p.shadows, -1.0, 1.0);
+    p.highlights = std::clamp(p.highlights, -1.0, 1.0);
+    p.highlight_saturation = std::clamp(p.highlight_saturation, 0.0, 2.0);
     p.colour_blind = std::clamp(p.colour_blind, 0, 3);
     p.colour_blind_strength = std::clamp(p.colour_blind_strength, 0.0, 1.0);
     p.flash_reduce = std::clamp(p.flash_reduce, 0, 2);
@@ -165,6 +176,11 @@ void set_picture_live(const PictureSettings& in) {
     g_pic_saturation.store(static_cast<float>(p.saturation), std::memory_order_relaxed);
     g_pic_black.store(static_cast<float>(p.black), std::memory_order_relaxed);
     g_pic_gamma.store(static_cast<float>(p.gamma), std::memory_order_relaxed);
+    g_pic_exposure.store(static_cast<float>(p.exposure), std::memory_order_relaxed);
+    g_pic_shadows.store(static_cast<float>(p.shadows), std::memory_order_relaxed);
+    g_pic_highlights.store(static_cast<float>(p.highlights), std::memory_order_relaxed);
+    g_pic_hl_sat.store(static_cast<float>(p.highlight_saturation), std::memory_order_relaxed);
+    g_pic_dither.store(p.dither, std::memory_order_relaxed);
     g_pic_cb.store(p.colour_blind, std::memory_order_relaxed);
     g_pic_cb_strength.store(static_cast<float>(p.colour_blind_strength), std::memory_order_relaxed);
     g_pic_flash.store(p.flash_reduce, std::memory_order_relaxed);
@@ -192,18 +208,23 @@ PictureLive picture_live() {
     upscale_mode();      // reads the settings once
     PictureLive l;
     l.active = g_pic_active.load(std::memory_order_acquire);
+    l.dither = g_pic_dither.load(std::memory_order_relaxed);
     if (l.active) {
         l.contrast = g_pic_contrast.load(std::memory_order_relaxed);
         l.saturation = g_pic_saturation.load(std::memory_order_relaxed);
         l.black = g_pic_black.load(std::memory_order_relaxed);
         l.gamma = g_pic_gamma.load(std::memory_order_relaxed);
+        l.exposure = g_pic_exposure.load(std::memory_order_relaxed);
+        l.shadows = g_pic_shadows.load(std::memory_order_relaxed);
+        l.highlights = g_pic_highlights.load(std::memory_order_relaxed);
+        l.highlight_saturation = g_pic_hl_sat.load(std::memory_order_relaxed);
         l.colour_blind = g_pic_cb.load(std::memory_order_relaxed);
         l.colour_blind_strength = g_pic_cb_strength.load(std::memory_order_relaxed);
         l.flash_reduce = g_pic_flash.load(std::memory_order_relaxed);
     }
     if (!g_mod_pic_any.load(std::memory_order_acquire)) return l;   // no mod grade: the player's picture as before, no lock
     std::lock_guard<std::mutex> lk(g_mod_pic_mu);
-    if (g_mod_pic_active) {
+    if (g_mod_pic_active) {   // a mod's grade replaces the four colour controls; the player's tone controls stay
         l.contrast = g_mod_pic[0];
         l.saturation = g_mod_pic[1];
         l.black = g_mod_pic[2];
