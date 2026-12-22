@@ -25,7 +25,10 @@ The build stamp (state.json, done.json) is the dump (main build ID, module hashe
 package that goes into ObeliskChamber.exe (lifter sources, main.sites, compile flags and processor variant, the SDK files with fefw_rt.lib). A release that
 changes any of them makes an older stamp stale: Set up then lifts and links again (the old ObeliskChamber.exe stays until the new
 one is linked over it) and compiles the units whose inputs changed (object_key: the unit's source, the headers, the flags, Zig's
-version). Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools only (no
+version). A build whose lifter inputs and compile inputs are those of the last finished one skips the lift and the compile and only links
+(lift_key, kept_objects: a release that changes the runtime alone); FEFW_BUILD_ALWAYS_LIFT=1 in the environment, or no done.json (the
+launcher's Rebuild moves it aside), lifts anyway.
+Deleting <game>/build/objcache makes the next build compile everything. --check compares <game>/build/done.json with this package's tools only (no
 dump check, well under a second) and prints one JSON line {"current": bool, "reason": text}; exit 0 current, 3 not.
 
 Resumable: a module's lift counts once its marker file is written, an object once it is renamed into place (its name carries
@@ -1720,6 +1723,7 @@ def write_sites(main_path, mod_sites, build):
             lines.append('%s 0x%x   # %s' % (kind, addr, where))
     out = os.path.join(build, 'main.sites')
     with open(out, 'w', encoding='utf-8') as f:
+        # the lifter keeps the sites after this line out of what every unit shares (recomp/nxrecomp/program.py MOD_SITES_MARK)
         f.write(own.rstrip('\n') + '\n\n# ---- added by mods (exefs/*.sites)\n' + ''.join(l + '\n' for l in lines))
     progress('verify', 1, 1, 'Hook sites from mods: %d (%s)' % (len(lines), ', '.join(sorted({w.rsplit(':', 1)[0] for w, _, _ in mod_sites}))))
     return out
@@ -1782,10 +1786,7 @@ class Runner:
                 self.cancelled = True
                 with self.lock:
                     for p in list(self.procs):
-                        try:
-                            p.kill()
-                        except OSError:
-                            pass
+                        kill_tree(p)         # with the lifter's workers, which keep the output pipe open
             time.sleep(0.3)
 
     def check(self):
@@ -1793,23 +1794,82 @@ class Runner:
             self.cancelled = True
             raise Cancelled()
 
-    def run(self, cmd, env=None, cwd=None, on_line=None):
+    def run(self, cmd, env=None, cwd=None, on_line=None, idle=None):
+        """(exit code, last 30 lines). idle: seconds the process may print nothing; past that it is killed (with what it started)
+        and the exit code is STALLED."""
         self.check()
         p = popen(cmd, env=env, cwd=cwd)
         with self.lock:
             self.procs.add(p)
         tail = []
+        last = [time.monotonic()]
+        stalled = [False]
+        done = threading.Event()
+        if idle:
+            def watch():
+                while not done.wait(5):
+                    if time.monotonic() - last[0] > idle:
+                        stalled[0] = True
+                        kill_tree(p)
+                        return
+            threading.Thread(target=watch, daemon=True).start()
         for raw in p.stdout:
+            last[0] = time.monotonic()
             line = raw.decode('utf-8', 'replace').rstrip()
             tail.append(line)
             del tail[:-30]
             if on_line:
                 on_line(line)
         rc = p.wait()
+        done.set()
         with self.lock:
             self.procs.discard(p)
         self.check()
-        return rc, '\n'.join(tail)
+        return (STALLED if stalled[0] else rc), '\n'.join(tail)
+
+
+STALLED = 'stalled'
+
+
+def descendants(pid):
+    """pid's children, their children and so on (Linux /proc; [] where it cannot be read). The tools stay in the launcher's process
+    group, whose Pause signals the whole group (launcher/src-tauri/src/setup.rs kill_tree)."""
+    out, todo = [], [pid]
+    while todo:
+        q = todo.pop()
+        try:
+            tasks = os.listdir('/proc/%d/task' % q)
+        except OSError:
+            continue
+        for t in tasks:
+            try:
+                with open('/proc/%d/task/%s/children' % (q, t)) as f:
+                    kids = [int(x) for x in f.read().split()]
+            except (OSError, ValueError):
+                continue
+            out += kids
+            todo += kids
+    return out
+
+
+def kill_tree(p):
+    """Kill process p and the processes it started (the lifter's worker pool, which would keep the output pipe open)."""
+    try:
+        if WINDOWS:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, timeout=60, **NO_WINDOW)
+        else:
+            for pid in reversed(descendants(p.pid)):
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
 
 
 # ---- LayeredExeFS (mods/<name>/exefs/main, sdk, ...: whole files) ----------------------------------------------------------------
@@ -2281,30 +2341,47 @@ def write_plain_ranges(path, written, module='main'):
     return path
 
 
+LIFT_INPUT_FLAGS = ('--sites', '--plain', '--layout', '--entries')
+LIFT_IDLE = 900     # seconds without a line from the lifter before it counts as stalled: discovery and the text phase print every
+                    # tenth of their work; the single-process analysis before them prints nothing until it ends
+LIFT_TRIES = 3
+
+
+def lift_args(name, exefs, out, jobs, sites, plain_ranges=None, layout=None, entries=None):
+    """The lifter's arguments for module `name` (lift; lift_key hashes the same list, so an argument added here is in both)."""
+    if not isinstance(plain_ranges, dict):
+        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
+    _, nso, base, index, shards = next(m for m in MODULES if m[0] == name)
+    args = ['lift', os.path.join(exefs, nso), out, '--name', name, '--base', hex(base), '--shards', str(module_shards(name, shards)),
+            '--jobs', str(jobs), '--game', 'fefw', '--index', str(index)]
+    if name == 'main':
+        args += ['--sites', sites]
+    if plain_ranges.get(name):
+        args += ['--plain', plain_ranges[name]]
+        if layout:
+            args += ['--layout', layout]
+    if (entries or {}).get(name):
+        args += ['--entries', entries[name]]
+    return args
+
+
+def hashed_args(args):
+    """args with each input file named after a LIFT_INPUT_FLAGS flag replaced by the hash of its contents."""
+    return [sha256(a) if i and args[i - 1] in LIFT_INPUT_FLAGS and os.path.isfile(a) else a for i, a in enumerate(args)]
+
+
 def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entries=None):
     """One lifter process per module (the lifter itself runs `jobs` worker processes); main with the site list `sites`; each module
     with the ranges the mods patched in it (`plain_ranges`: {module name: path} from write_plain_ranges, or main's path alone), and
     with [mods] cross_file_jumps Eden's module layout (`layout`: path, write_emulator_file_layout) and the entries found in mod code (`entries`:
     {module name: path}, write_mod_entries) when there are any."""
-    if not isinstance(plain_ranges, dict):
-        plain_ranges = {'main': plain_ranges} if plain_ranges else {}
     for k, (name, nso, base, index, shards) in enumerate(MODULES):
         out = os.path.join(gen, name)
         marker = os.path.join(out, '.lifted')
-        args = ['lift', os.path.join(exefs, nso), out, '--name', name, '--base', hex(base), '--shards', str(module_shards(name, shards)),
-                '--jobs', str(jobs), '--game', 'fefw', '--index', str(index)]
-        if name == 'main':
-            args += ['--sites', sites]
-        if plain_ranges.get(name):
-            args += ['--plain', plain_ranges[name]]
-            if layout:
-                args += ['--layout', layout]
-        if (entries or {}).get(name):
-            args += ['--entries', entries[name]]
+        args = lift_args(name, exefs, out, jobs, sites, plain_ranges, layout, entries)
         # the marker holds what the module was lifted from: the arguments, with each input file's contents hashed (the Set up stamp
         # does not cover the files Set up itself writes, such as the mod entries of [mods] cross_file_jumps); any change lifts it again
-        key = json.dumps([sha256(a) if i and args[i - 1] in ('--sites', '--plain', '--layout', '--entries') and os.path.isfile(a) else a
-                          for i, a in enumerate(args)])
+        key = json.dumps(hashed_args(args))
         if os.path.isfile(marker):
             with open(marker, encoding='utf-8') as f:
                 if f.read() == key:
@@ -2314,7 +2391,19 @@ def lift(runner, exefs, gen, jobs, sites, plain_ranges=None, layout=None, entrie
             shutil.rmtree(out)
         os.makedirs(out)
         cmd = [sys.executable, '-I', os.path.abspath(__file__), '--lift-one', json.dumps(args)]
-        rc, tail = runner.run(cmd, cwd=RECOMP)
+        # the lifter's process pool has been seen to stop making progress at random on one PC (the same input lifts in seconds
+        # when started again, and the output does not depend on the run): a lift that prints nothing for LIFT_IDLE seconds
+        # is stopped and started again, LIFT_TRIES times in all
+        for attempt in range(LIFT_TRIES):
+            rc, tail = runner.run(cmd, cwd=RECOMP, idle=LIFT_IDLE)
+            if rc != STALLED:
+                break
+            progress('lift', k, len(MODULES), 'Translating %s stopped making progress: starting it again (%d of %d)'
+                     % (name, attempt + 2, LIFT_TRIES))
+            shutil.rmtree(out, ignore_errors=True)
+            os.makedirs(out, exist_ok=True)
+        if rc == STALLED:
+            raise Fail('Translating %s stopped making progress %d times. Close other programs and press Set up again.' % (name, LIFT_TRIES))
         if rc != 0:
             raise Fail('Translating %s failed (exit %d):\n%s' % (name, rc, tail))
         with open(marker, 'w', encoding='utf-8') as f:
@@ -2405,6 +2494,58 @@ def prune_objects(cache, objects):
                     os.remove(path)
                 except OSError:          # held open (an antivirus): the next build removes it
                     pass
+
+
+# A release that changes only the runtime or the files of the link step (tool_stamp: 'runtime', 'sdk') leaves the lifted code as it
+# was, yet Set up used to lift all six modules again just to find every object already in the cache (the generated sources are
+# deleted after each build). So a finished build records what its objects were made from in <objcache>/units.json, and a later
+# build with the same inputs goes straight to the link.
+UNITS_FORMAT = 1
+
+
+def lift_key(exefs, sites, plain_ranges=None, layout=None, entries=None):
+    """Everything the lifter's output depends on, as one hash: the lifter with its headers and game files (LIFTER), this script
+    (which writes the lifter's arguments and input files), the Python and capstone that run it, NXRECOMP_* settings in the
+    environment, and per module the lifter's arguments (lift_args) with the NSO as lifted (after the mods' patches) and every input
+    file hashed. Output folders and the job count do not change the output and are left out."""
+    try:
+        from importlib import metadata
+        capstone = metadata.version('capstone')
+    except Exception:                    # not installed or unreadable: the lifter fails on its own if it needs it
+        capstone = None
+    parts = [UNITS_FORMAT, tree_hash(RECOMP, LIFTER), sha256(os.path.abspath(__file__)), list(sys.version_info[:3]), capstone,
+             sorted((k, v) for k, v in os.environ.items() if k.upper().startswith('NXRECOMP'))]
+    for name, nso, _, _, _ in MODULES:
+        args = hashed_args(lift_args(name, exefs, '', 0, sites, plain_ranges, layout, entries))
+        nso_path = os.path.join(exefs, nso)
+        args[1] = sha256(nso_path) if os.path.isfile(nso_path) else None
+        parts.append(args)
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def kept_objects(cache, key, shared):
+    """{module: [object paths]} of the last finished build when it lifted the same inputs (lift_key) and compiled with the same
+    compiler, flags and headers (compile_inputs) and every one of its objects is still intact; else None (lift and compile)."""
+    rec = read_json(os.path.join(cache, 'units.json'))
+    if not isinstance(rec, dict) or rec.get('format') != UNITS_FORMAT or rec.get('lift') != key or rec.get('shared') != shared:
+        return None
+    objects = {}
+    for name, _, _, _, _ in MODULES:
+        d = os.path.join(cache, name)
+        names = (rec.get('objects') or {}).get(name)
+        if not names or not isinstance(names, list) or not os.path.isdir(d):
+            return None
+        have = {os.path.basename(p) for p in cached_objects(d).values()}
+        if not set(names) <= have:
+            return None
+        objects[name] = [os.path.join(d, n) for n in names]
+    return objects
+
+
+def write_units(cache, key, shared, objects):
+    """Record what the objects of a finished build were made from (kept_objects)."""
+    write_json(os.path.join(cache, 'units.json'), {'format': UNITS_FORMAT, 'lift': key, 'shared': shared,
+                                                   'objects': {n: sorted(os.path.basename(p) for p in ps) for n, ps in objects.items()}})
 
 
 def compile_all(runner, gen, cache, jobs, env, variant):
@@ -2664,6 +2805,7 @@ def main():
     PGO['use'] = os.path.abspath(a.pgo_use) if a.pgo_use else None
     PGO['mcpu'] = a.mcpu
     if a.lift_one:                       # child process: one lifter run (keeps the lifter's own pool out of this process)
+        sys.stdout.reconfigure(line_buffering=True)   # each line reaches Runner.run's stall watch as it is printed (a pipe buffers)
         sys.path.insert(0, RECOMP)
         from nxrecomp.__main__ import main as nx_main
         return nx_main(json.loads(a.lift_one)) or 0
@@ -2785,16 +2927,29 @@ def main():
         env['ZIG_LOCAL_CACHE_DIR'] = os.path.join(build, 'zig-cache')
         gen, obj = os.path.join(build, 'lift'), os.path.join(build, 'obj')
         t = time.time()
-        lift(runner, plain, gen, a.jobs, sites, plain_ranges, layout_path, entry_paths)
-        times['lift'] = round(time.time() - t, 1)
-        t = time.time()
         # a profile-guided build's objects are not kept: the key does not cover the profile's contents
-        cache = os.path.join(obj, 'objcache') if PGO['gen'] or PGO['use'] else cache_dir
-        objects = compile_all(runner, gen, cache, a.jobs, env, variant)
-        times['compile'] = round(time.time() - t, 1)
+        pgo = bool(PGO['gen'] or PGO['use'])
+        cache = os.path.join(obj, 'objcache') if pgo else cache_dir
+        # the same game code as the last finished build (lift_key) compiled the same way: its objects are linked as they are
+        units_key = lift_key(plain, sites, plain_ranges, layout_path, entry_paths)
+        shared = compile_inputs(runner, env, variant)
+        # the launcher's "Rebuild the game code" moves done.json aside: that build lifts and compiles whatever the record says
+        always = os.environ.get('FEFW_BUILD_ALWAYS_LIFT', '').strip() not in ('', '0')
+        objects = None if pgo or always or not os.path.isfile(os.path.join(build, 'done.json')) else kept_objects(cache, units_key, shared)
+        if objects:
+            progress('lift', len(MODULES), len(MODULES), 'The game code is unchanged since the last build: nothing to translate or compile')
+            times['lift'] = times['compile'] = 0.0
+        else:
+            lift(runner, plain, gen, a.jobs, sites, plain_ranges, layout_path, entry_paths)
+            times['lift'] = round(time.time() - t, 1)
+            t = time.time()
+            objects = compile_all(runner, gen, cache, a.jobs, env, variant)
+            times['compile'] = round(time.time() - t, 1)
         t = time.time()
         exe = link(runner, objects, obj, game, env, variant, lambda: shelve_other(game, want['main_build_id']))
         prune_objects(cache, objects)
+        if not pgo:
+            write_units(cache, units_key, shared, objects)
         live = os.path.join(game, 'exefs')
         os.makedirs(live, exist_ok=True)
         for n in EXEFS_FILES:

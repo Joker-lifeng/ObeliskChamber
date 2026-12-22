@@ -56,6 +56,10 @@ def load_patches(path, img):
 SITE_KINDS = ('patch', 'inline', 'midhook', 'dynimm', 'jtable', 'noinline', 'entryhook')
 
 
+# Set up's write_sites puts this comment line before the sites the installed mods add (game-build/release/fefw_build.py)
+MOD_SITES_MARK = '# ---- added by mods'
+
+
 def load_sites(path, env):
     """Site list: run-time code changes the runtime / mods make, compiled into the lifted code. One site per line, `#` starts a
     comment, addresses are full guest addresses in hex (after ssbu-recomp tools/lifter/relift_sites.py, GPL-3.0-or-later):
@@ -72,9 +76,13 @@ def load_sites(path, env):
                         table entries from guest memory when it dispatches)
     Fills env.sites[kind] (sets of addresses) and env.patches."""
     env.sites = {k: set() for k in SITE_KINDS}
+    env.mod_sites = set()                  # (kind, addr) after the MOD_SITES_MARK line: the sites mods add (Set up's write_sites)
     chain = {}
+    in_mods = False
     with open(path, encoding='utf-8') as f:
         for ln, line in enumerate(f, 1):
+            if line.startswith(MOD_SITES_MARK):
+                in_mods = True
             t = line.split('#', 1)[0].split()
             if not t:
                 continue
@@ -90,6 +98,8 @@ def load_sites(path, env):
                 env.patches[addr] = new
             else:
                 env.sites[kind].add(addr)
+                if in_mods:
+                    env.mod_sites.add((kind, addr))
                 if kind == 'jtable' and (env.word(addr) & 0xfffffc1f) != 0xd61f0000:
                     raise ValueError('%s:%d: jtable %x is not a br' % (path, ln, addr))
 
@@ -794,6 +804,7 @@ def make_env(spec):
         load_sites(spec['sites'], env)
     env.ends = dict(spec['ends'])
     env.starts = sorted(env.ends)
+    env.site_boxes = [tuple(b) for b in spec.get('site_boxes') or ()]
     env.jt = {int(k): v for k, v in spec['jt'].items()}
     env.tailbr = set(spec.get('tailbr', ()))
     env.nonabi = frozenset(spec.get('nonabi', ()))
@@ -838,18 +849,24 @@ def _worker_init(spec):
 def _worker_scan(entries):
     """entries: [(entry, end or None)]; an end given here replaces the one the worker's spec has (discovery shortens them)."""
     env = _worker_env
-    env.wanted = collections.OrderedDict()
+    wanted = collections.OrderedDict()
     total = bad = 0
     alien = {}
+    boxes = getattr(env, 'site_boxes', ())
+    by = []                               # (target, source) for the targets inside a function holding a mod's midhook
     for a, end in entries:
         if end is not None:
             env.ends[a] = end
+        env.wanted = collections.OrderedDict()
         t, n, b, _ = lift_function(env, a)
         total += n
         bad += len(b)
         if 'nvlocal' in env.opt:
             alien[a] = (env.last_cs_alien, [int(x, 16) for x in _DIRECT_CALL.findall(t)])
-    return total, bad, list(env.wanted), alien
+        if boxes:
+            by += [(w, a) for w in site_pieces(env.wanted, boxes)]
+        wanted.update(env.wanted)
+    return total, bad, list(wanted), alien, by
 
 
 def _worker_text(entries):
@@ -928,9 +945,25 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             i = bisect.bisect_right(order, a)
             env.ends[a] = min(order[i] if i < len(order) else env.text_hi, env.text_hi)
         env.starts = sorted(env.ends)
+    # The functions the mods' hook sites make (site_made) are kept out of what every translation unit shares: funcs.h does not
+    # declare them (each unit that names one declares it itself, local_decls) and the size-based split into units does not count
+    # them (each stays in its containing function's unit). So a mod's sites leave funcs.h and the split as they are, and Set up
+    # recompiles only the units whose code they change instead of all of main. Our own main.sites midhooks are lifted as before,
+    # so a build without mod sites is unchanged.
+    # The entries discovery then finds inside a function that holds a mod's midhook count as made by the site too, when only the
+    # site's function and other such entries branch there: the site's function runs to that function's end, and its branches back
+    # into the code before the hook become found entries (made_by_sites). An entry something else branches to (our own midhook in
+    # the same function, a cold part, another function) is one in the build without the mod as well and stays in funcs.h.
+    env.site_made = set()
+    mods = getattr(env, 'mod_sites', set())
+    skip = set(mod_entries)
+    containers = mod_site_containers({a: e for a, e in env.ends.items() if a not in skip},
+                                     sorted(a for k, a in mods if k == 'midhook'))
     for a in sorted(env.sites['midhook']):                 # a mid-function hook makes its address a function of its own
         if a not in env.ends:
             env.ends[a] = env.extent(a)
+            if ('midhook', a) in mods:
+                env.site_made.add(a)
     # mod code that funcs.analyse can't list (mod_code_refs; nothing without exefs patches): listed before the jump tables are resolved,
     # so a switch in it gets its table too, and lifted as discovery's found entries are (each ends at the next known entry)
     # A seed inside a listed function is held back until after the jump tables are resolved: listed, it would take the function's later
@@ -955,7 +988,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     jumptables.resolve(env)
     starts = env.starts
     log('%s: %d function entries, %d landing pads, %d jump tables  (%.1fs)' % (img.name, len(starts), len(env.pads), len(env.jt), time.time() - t0))
-    spec = dict(spec, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
+    spec = dict(spec, site_boxes=containers, code_extra=env.code_extra, ends=env.ends, jt={str(k): v for k, v in env.jt.items()}, tailbr=sorted(env.tailbr), pads=env.pads, catchers=sorted(env.catchers), cfa_cs=sorted(env.cfa_cs))
     os.makedirs(outdir, exist_ok=True)
     known = set(starts)
     pending = list(starts)
@@ -978,14 +1011,20 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                 env.ends[a] = order[i] if i < len(order) else env.text_hi
             pending = sorted(set(pending) | set(late))
         alien_of = {}                      # 'nvlocal': entry -> touches_cs_unsaved, from the latest scan of each function
+        wanted_by = collections.defaultdict(set)   # target inside a function holding a mod's midhook -> the functions branching there
         while pending:
             pending.sort()
             parts = [[(a, env.ends.get(a) if a in found else None) for a in pending[i:i + 400]] for i in range(0, len(pending), 400)]
             new = set()
-            for n, b, wanted, al in mapper(_worker_scan, parts):
+            tick = max(1, len(parts) // 10)
+            for i, (n, b, wanted, al, by) in enumerate(mapper(_worker_scan, parts)):
+                if len(parts) >= 20 and (i + 1) % tick == 0:   # a sign of life (fefw_build.py restarts a silent lift)
+                    log('discovery: %d of %d batches  (%.1fs)' % (i + 1, len(parts), time.time() - t0))
                 total += n
                 bad += b
                 alien_of.update(al)
+                for w, src in by:
+                    wanted_by[w].add(src)
                 new.update(w for w in wanted if w not in known and env.is_code(w))
             all_funcs += [a for a in pending if a not in listed]
             listed.update(pending)
@@ -1004,6 +1043,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
                     env.ends[a] = end
             pending = sorted(new | set(again))
         all_funcs.sort()
+        env.site_made = made_by_sites(env.site_made, site_pieces(found - set(seeds) - set(mod_entries), containers), wanted_by,
+                                      all_funcs)
         # Entries a plain branch reaches, with the caller's temporaries live (opt.temps_local): what discovery found (no listed
         # function starts there) and the functions the hook sites make of their addresses. An entry hook on a real function entry
         # is in the set too, and so is a real function that only tail calls reach: a branch there then syncs x9..x17 as well,
@@ -1038,13 +1079,7 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
         sizes = {a: max(1, (spec['ends'][a] - a) // 4) for a in all_funcs}
         groups = collections.OrderedDict()
         if shards:
-            target = sum(sizes.values()) / float(shards)
-            k, acc = 0, 0
-            for a in all_funcs:
-                if acc >= target and k < shards - 1:
-                    k, acc = k + 1, 0
-                groups.setdefault(k, []).append(a)
-                acc += sizes[a]
+            groups.update(split_units(all_funcs, sizes, shards, getattr(env, 'site_made', set())))
             names = {k: 'c_%03d.cpp' % k for k in range(shards)}
             for k in range(shards):
                 groups.setdefault(k, [])
@@ -1054,12 +1089,15 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             names = {k: 'c_%04x.cpp' % k for k in groups}
         jobs_list = [(k, v) for k, v in groups.items()]
         resume, files, changed, insns, notes, mism = [], [], 0, 0, [], []
-        for (k, entries), (text, res, n, (nt, mm)) in zip(jobs_list, map_ordered(pool, _worker_text, [v for _, v in jobs_list])):
+        step = max(1, len(jobs_list) // 10)
+        for i, ((k, entries), (text, res, n, (nt, mm))) in enumerate(zip(jobs_list, map_ordered(pool, _worker_text, [v for _, v in jobs_list]))):
+            if (i + 1) % step == 0:      # a sign of life for a caller that watches the output (fefw_build.py restarts a silent lift)
+                log('text: %d of %d files  (%.1fs)' % (i + 1, len(jobs_list), time.time() - t0))
             resume += res
             insns += n
             notes += nt
             mism += mm
-            content = GEN_HEADER + text + '\n'
+            content = GEN_HEADER + local_decls(env, text) + text + '\n'
             files.append(names[k])
             changed += _write_if_changed(os.path.join(outdir, names[k]), content)
     finally:
@@ -1069,7 +1107,8 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
     for lp, e in sorted(resume):
         first.setdefault(lp, e)
     resume = sorted(first.items())
-    catchers = sorted(a for a in env.catchers if a in set(all_funcs))
+    listed_set = set(all_funcs)
+    catchers = sorted(a for a in env.catchers if a in listed_set)   # one set, not one per catcher
     write_module_files(env, outdir, all_funcs, resume, catchers)
     keep = set(files) | {'funcs.h', 'module_%s.cpp' % img.name}
     for n in os.listdir(outdir):
@@ -1091,18 +1130,100 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
 
 
 def map_ordered(pool, fn, items):
-    return pool.map(fn, items) if pool else [fn(i) for i in items]
+    """fn over items in order, each result as soon as it and the ones before it are done (so progress can be shown)."""
+    return pool.imap(fn, items) if pool else (fn(i) for i in items)
+
+
+def mod_site_containers(ends, hooks):
+    """The (start, end) of the function in `ends` (entry -> end, before the hook sites add theirs) that holds each of the mods'
+    midhook addresses `hooks` past its entry, sorted. A hook at a function's entry or outside every function holds nothing."""
+    heads = sorted(ends)
+    out = set()
+    for a in hooks:
+        i = bisect.bisect_right(heads, a) - 1
+        if i >= 0 and heads[i] < a < ends[heads[i]]:
+            out.add((heads[i], ends[heads[i]]))
+    return sorted(out)
+
+
+def site_pieces(found, containers):
+    """The found entries (discovery) that lie inside one of `containers` (sorted (start, end) from mod_site_containers)."""
+    starts = [c[0] for c in containers]
+    out = set()
+    for w in found:
+        i = bisect.bisect_right(starts, w) - 1
+        if i >= 0 and w < containers[i][1]:
+            out.add(w)
+    return out
+
+
+def made_by_sites(hooks, pieces, wanted_by, entries=()):
+    """The functions that exist only because of the mods' sites: of the mods' midhook functions (hooks) and the found entries inside
+    the functions holding them (pieces), those that nothing else branches to (wanted_by: target -> the functions branching there;
+    entries: every function, sorted). One that something outside the set branches to would be a function in the build without the
+    mods too. A branch that would stay inside its function without the set (to an address before the next function not in the
+    set: the function was cut short at a piece, or falls through into one) does not count: the mods made it a branch."""
+    made = set(hooks) | set(pieces)
+    entries = sorted(entries)
+
+    def inside_without(src, w):
+        if not entries or not src < w:
+            return False
+        i = bisect.bisect_right(entries, src)
+        while i < len(entries) and entries[i] in made:
+            i += 1
+        return i >= len(entries) or w < entries[i]
+
+    while True:
+        drop = {w for w in made if any(src not in made and not inside_without(src, w) for src in wanted_by.get(w, ()))}
+        if not drop:
+            return made
+        made -= drop
+
+
+def split_units(funcs, sizes, shards, made=()):
+    """funcs (sorted) cut into `shards` runs of about equal size (sizes: instructions) -> {unit: [functions]}. The functions in
+    `made` (the mods' hook sites make them) are not counted and never start a unit: the cut is that of the build without them."""
+    target = sum(v for a, v in sizes.items() if a not in made) / float(shards)
+    groups, k, acc = collections.OrderedDict(), 0, 0
+    for a in funcs:
+        if a in made:
+            groups.setdefault(k, []).append(a)
+            continue
+        if acc >= target and k < shards - 1:
+            k, acc = k + 1, 0
+        groups.setdefault(k, []).append(a)
+        acc += sizes[a]
+    return groups
+
+
+_FN_REF = re.compile(r'\b([fu])_([0-9a-f]+)\b')
+
+
+def local_decls(env, text):
+    """Declarations of the hook sites' functions (env.site_made) that text names: funcs.h leaves them out."""
+    made = getattr(env, 'site_made', None)
+    if not made:
+        return ''
+    refs = sorted({(k, int(h, 16)) for k, h in _FN_REF.findall(text) if int(h, 16) in made}, key=lambda r: (r[1], r[0]))
+    if not refs:
+        return ''
+    out = ['extern "C" {']
+    out += ['void f_%x(Ctx *__restrict NX_NOESC c);' % a if k == 'f' else 'void u_%x(Ctx *__restrict NX_NOESC c, uint64_t rp);' % a
+            for k, a in refs]
+    return '\n'.join(out + ['}', '', ''])
 
 
 def write_module_files(env, outdir, all_funcs, resume, catchers):
     img = env.img
     name = mangle(img.name)
     nsym = img.nsym if img.symtab_is_dynamic else 0
-    u_entries = sorted(set(e for _, e in resume) | set(catchers))
+    made = getattr(env, 'site_made', set())
+    u_entries = sorted((set(e for _, e in resume) | set(catchers)) - made)
     h = ['/* generated by nxrecomp -- do not edit */', '#ifndef NXRECOMP_FUNCS_H', '#define NXRECOMP_FUNCS_H',
          '#include <nxrecomp/ctx.h>', '#ifdef __cplusplus', 'extern "C" {', '#endif',
          '#define NX_OPTNONE __attribute__((optnone, noinline))']
-    h += ['void f_%x(Ctx *__restrict NX_NOESC c);' % a for a in all_funcs]
+    h += ['void f_%x(Ctx *__restrict NX_NOESC c);' % a for a in all_funcs if a not in made]
     h += ['void u_%x(Ctx *__restrict NX_NOESC c, uint64_t rp);' % a for a in u_entries]
     h += ['void h_%s(Ctx *NX_NOESC c);' % n for n in sorted(set(env.overrides.values()))]
     h += ['#ifdef __cplusplus', '}', '#endif', '#endif', '']
@@ -1140,7 +1261,11 @@ def write_module_files(env, outdir, all_funcs, resume, catchers):
              % (name, img.name, env.module_index, env.base, env.code_hi, len(all_funcs) + len(env.overrides), nsym, len(resume), eh_name))
     m.append('}')
     m.append('')
-    _write_if_changed(os.path.join(outdir, 'module_%s.cpp' % name), '\n'.join(m))
+    text = '\n'.join(m)
+    decls = local_decls(env, text)
+    if decls:
+        text = text.replace('#include "funcs.h"\n', '#include "funcs.h"\n' + decls, 1)
+    _write_if_changed(os.path.join(outdir, 'module_%s.cpp' % name), text)
 
 
 def img_sym(img, i):
