@@ -53,6 +53,7 @@
 #include "nxrt/runlog.h"
 #include "nxrt/memguard.h"
 #include "nxrt/memory.h"
+#include "nxrt/mod_swap.h"
 #include "nxrt/module.h"
 #include "nxrt/nvn.h"
 #include "nxrt/nvn_backend.h"
@@ -987,6 +988,12 @@ int fefw_run(int argc, char** argv) {
         if (!r.ok()) die("lifted module %s refused: %s", g.file, r.message.c_str());
         NXLOG_I("boot", "module %s at 0x%llx (%s)", g.file, static_cast<unsigned long long>(m->base()), path.c_str());
     }
+
+    // The functions the installed mods change, from the DLL Set up built for them (nxrt/mod_swap.h); nothing without one. The patched
+    // main is mapped by now, so the game can't go on without its code.
+    if (std::string why; !nxrt::mod_swap_load(&why))
+        die("The code of the installed mods can't be used: %s.\n\nPress Set up in the launcher to build it again. If that doesn't help, an antivirus may "
+            "be holding the file back.", why.c_str());
 
     // The game reaches NVN only through `nvnBootstrapLoader` (an import the sdk defines): forced to the runtime's NVN front end, and the
     // sdk's own definition replaced in the call table for indirect calls (pkp_main.cpp, debug note 120).
