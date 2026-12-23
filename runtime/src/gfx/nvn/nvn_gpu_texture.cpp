@@ -3401,6 +3401,8 @@ bool gpu_untile_impl(Texture* t, TexGpu& g, Frame& f, const char** why, bool may
         return *why = "image format or usage", false;
     const TexLayout L = compute_texture_layout(t->b);
     if (!L.valid || !L.fmt || L.fmt->astc || L.levels != 1 || L.layers != 1) return *why = "layout", false;
+    if (texture_block_edit_active() && texture_block_edit_match(L.fmt->vk, static_cast<uint32_t>(t->b.width), static_cast<uint32_t>(t->b.height)))
+        return *why = "the host edits its blocks", false;   // nxrt/tex_block_edit.h: on the CPU
     if (!L.block_linear) return gpu_pitch_copy(t, g, f, L, may_import) || (*why = "pitch", false);
     if (!t->block_linear || L.layout.levels.size() != 1) return *why = "layout levels", false;
     const tegra::LevelLayout& lv = L.layout.levels[0];

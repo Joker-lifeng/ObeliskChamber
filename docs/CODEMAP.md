@@ -215,6 +215,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `svc.h` (62) SVC dispatch table. Calling convention of every handler (Switchbrew "SVC" page, AArch64 column): inputs in x0..x7, the result code in w0 (x0 upper half zero) and further outputs...
 - `symbols.h` (35) Host-code symbolisation from the MSVC-format linker map (link.exe /MAP) that sits next to the exe.
 - `sync.h` (49) Guest-address-keyed synchronisation objects (the smo "side table" model, used where nn::os is answered by the host instead of by recompiled SDK code): the guest's MutexType / Co...
+- `tex_block_edit.h` (36) Texture block edit: lets the host change the blocks of a block-compressed game texture that the PC uses as the game stores it (BC1..BC7 uploaded as they are, no transcode), befo...
 - `tex_edit.h` (53) Texture pixel edit (S45): lets the host change the pixels of game textures that are ASTC in the game and become BC7 (or RGBA8) on the PC, whole mip chains included.
 - `tex_override.h` (26) Texture content override (S17): lets the host replace the pixels of a small BC7 texture the game uploads, by its content.
 - `tex_patch.h` (66) Texture rectangle patch: writes new pixels into a rectangle of one of the game's own BC7 textures (an icon in a UI atlas), in the game's storage, and has the texture uploaded ag...
@@ -405,7 +406,7 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_gpu_internal.h` (480) Internal interfaces of the Vulkan side of the NVN back end (render thread only).
 - `nvn_gpu_pool.cpp` (2492) Memory pools as Vulkan memory. A pool's storage is the game's own memory (a view of the runtime's pagefile-backed heap);
 - `nvn_gpu_stub.cpp` (46) GPU boundary without a GPU: for unit tests of the api files (scripts\nvn_unit.ps1 links this file instead of the real back end).
-- `nvn_gpu_texture.cpp` (5089) Texture images of the NVN back end (render thread only).
+- `nvn_gpu_texture.cpp` (5091) Texture images of the NVN back end (render thread only).
 - `nvn_impl.h` (34) Registration of the NVN implementations (S4d).
 - `nvn_loader.cpp` (288) NVN front-end shell (declarations in include/nxrt/nvn.h): nvnBootstrapLoader / nvnDeviceGetProcAddress and a logging stub for every entry point of the generated table.
 - `nvn_mask_clear.cpp` (284) Masked colour clear (declarations in nvn_mask_clear.h): one layout with a fragment push constant range, one pipeline per (format, attachment count, attachment, mask, kind, sampl...
@@ -431,10 +432,10 @@ Start here before searching the tree. The lifted game code is not in the repo an
 - `nvn_subgroup.h` (55)
 - `nvn_tess_gen.h` (320) Pass-through tessellation control shader for NVN programs that have an evaluation shader only.
 - `nvn_tex_edit.cpp` (288) Texture pixel edit hook (nxrt/tex_edit.h): storage of the hooks, the edited data kept in memory, the background rebuild after a change.
-- `nvn_tex_override.cpp` (62) Texture content override hook (nxrt/tex_override.h): storage of the hook, the call from the upload path, the re-upload request.
+- `nvn_tex_override.cpp` (87) Texture content override hook (nxrt/tex_override.h): storage of the hook, the call from the upload path, the re-upload request.
 - `nvn_tex_patch.cpp` (261) Texture rectangle patch (nxrt/tex_patch.h): each level the rectangle covers is untiled, the rectangle's blocks are replaced, the level is tiled back into the game's storage and ...
-- `nvn_texdata.cpp` (1228) CPU-side texture data preparation (S4d). See nvn_texdata.h for what comes out.
-- `nvn_texdata.h` (178) CPU-side texture data preparation (S4d). No Vulkan calls: the output is plain bytes plus the VkFormat that the GPU layer copies them into.
+- `nvn_texdata.cpp` (1232) CPU-side texture data preparation (S4d). See nvn_texdata.h for what comes out.
+- `nvn_texdata.h` (183) CPU-side texture data preparation (S4d). No Vulkan calls: the output is plain bytes plus the VkFormat that the GPU layer copies them into.
 - `nvn_texprep.cpp` (863) Background preparation of texture upload data.
 - `nvn_texprep.h` (96) Background preparation of texture upload data (S21).
 - `nvn_texture_layout.cpp` (258) Texture storage layout (family texture). Rules, from the builder: * dimensions per target: 1D has height 1;

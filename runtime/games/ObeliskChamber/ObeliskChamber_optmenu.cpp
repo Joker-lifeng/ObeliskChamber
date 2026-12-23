@@ -318,6 +318,8 @@ int aniso_get() {
 }
 constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
+constexpr const char* kHudNames[] = {"Centre", "Edges", "21:9 Edges"};
+constexpr const char* kHudVals[] = {"centre", "edges", "21:9"};
 constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%", "Handheld"};
 constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0", "handheld"};
 constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
@@ -599,6 +601,8 @@ const Row kRows[] = {
            output_count, output_get, output_set, output_name),
     INI_ROW(kPageDisplay, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
             "ultrawide", "auto", kWideNames, kWideVals, nullptr),
+    INI_ROW(kPageDisplay, "Ultrawide HUD", "With Ultrawide: Centre keeps the HUD with the menus; Edges moves it to the screen's sides; 21:9 Edges for 32:9 screens. Applies on restart.",
+            "fefw", "ultrawide_hud", "centre", kHudNames, kHudVals, nullptr),
     FN_ROW(kPageDisplay, "Filter", "How the game's output is scaled to the window. FSR 1 and NIS sharpen as they enlarge.", three, filter_get,
            [](int i) { edit([i](play::Settings& s) { s.extras.upscale.mode = kFilterModes[i]; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 3 ? kFilterNames[i] : "Other"); }),
