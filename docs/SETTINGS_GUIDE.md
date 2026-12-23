@@ -28,7 +28,7 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 
 | If you have... | Try | Why |
 |---|---|---|
-| **A slower GPU** (GTX 10 / 16 series, RX 500 / 5000, an integrated GPU, a handheld PC) | The **Low** graphics preset; `[dlss] upscaler` = FSR 3 or DLSS if you have the files; dynamic resolution | Low renders at half size per side, lowers shadows to 1024, uses the handheld quality and turns down reflections, ambient occlusion, crowd and scenery detail |
+| **A slower GPU** (GTX 10 / 16 series, RX 500 / 5000, an integrated GPU) | The **Low** graphics preset; `[dlss] upscaler` = FSR 3 or DLSS if you have the files; dynamic resolution | Low renders at half size per side, lowers shadows to 1024, uses the handheld quality and turns down reflections, ambient occlusion, crowd and scenery detail |
 | **Little video memory** (6 GB or less) | Keep `[gfx] texture_detail`, `astc_bc` and `residency` at `auto`; lower `[fefw] shadow_size` | The `auto` values already halve the largest textures and store opaque ones at half size on small cards |
 | **A 4-core CPU, or an older one without FMA3** | Leave the CPU keys at `auto`. If loading still stutters, try `[nvn] compile_pace_ms = 12` | `replay_threads`, `gpl_cold` and the compile thread counts already scale down on small CPUs (`wait_spin` is now on with 4 cores and SMT: it measured faster there). Set up builds the compatible game code for CPUs without FMA3 by itself |
 | **A fast CPU with 8 or more cores** | Nothing: `wait_spin` and `replay_threads = 2` are on for you | |
@@ -38,7 +38,7 @@ Most `auto` defaults look at your hardware and write what they chose to `Obelisk
 | **An ultrawide monitor** | Pick your output in the 21:9 or 32:9 group; `[fefw] ultrawide_images` = `fill` or `fit` | `fill` crops full-screen pictures to cover the screen, `fit` keeps them whole with bars |
 | **An HDR TV or monitor** | `[hdr] mode = native` | The game's own HDR picture, as on a Switch 2 on an HDR TV |
 | **A 120 Hz or faster display** | `[fefw] fps120 = 1` (F1 > Frame rate) | `frame_fixes` keeps capes, hair, physics, dialogue typing and the map at their real speed at 60 and 120 fps |
-| **Linux / Steam Deck** | The **Low** preset, or **Medium** with a lower render scale | The Deck's GPU is in the integrated-GPU group above |
+| **A handheld PC** (Steam Deck, ROG Ally, Legion Go, MSI Claw) | The **Handheld** graphics preset; a new install picks it by itself on the ones it recognizes. **Low** if it is still too slow. Docked to a 4K TV, or on the first Legion Go's 2560x1600 screen, set `[fefw] output = 1080p` | 3D at 540p, as the console's own handheld mode, with lighter shadows and effects. Outputs above 1080p render at half their size, which is more than 540p. Not measured on a handheld yet, so please tell us how it runs |
 
 ## Mods
 
@@ -73,24 +73,24 @@ Being tested (off by default, for mods that behave differently here than on Eden
 A preset is not a key of its own. Picking one (launcher **Picture** tab, F1 **Graphics**, or Recomp Options **Graphics**) writes
 the seven keys below. If you change one of them yourself, the menus show **Custom**.
 
-| Key (`[fefw]`) | Low | Medium (the console's picture) | High | Ultra |
-|---|---|---|---|---|
-| `render_ratio` | 0.5 | 0 (the game's own, 0.5) | 0.67 | 1.0 (DLAA) |
-| `shadow_size` | 1024 | 0 (2048) | 4096 | 8192 |
-| `quality` | handheld | console | docked | docked |
-| `reflections` | reduced | full | full | full |
-| `ambient_occlusion` | 0 | 1 | 1 | 1 |
-| `crowd_detail` | reduced | full | full | full |
-| `scenery_detail` | reduced | full | full | full |
+| Key (`[fefw]`) | Low | Handheld | Medium (the console's settings) | High | Ultra |
+|---|---|---|---|---|---|
+| `render_ratio` | 0.5 | handheld (0.75 at 720p, 0.5 from 1080p) | 0 (the game's own, 0.5) | 0.67 | 1.0 (DLAA) |
+| `shadow_size` | 1024 | 0 (1536) | 0 (2048) | 2048 | 2048 |
+| `quality` | handheld | handheld | console | docked | docked |
+| `reflections` | reduced | reduced | full | full | full |
+| `ambient_occlusion` | 0 | 0 | 1 | 1 | 1 |
+| `crowd_detail` | reduced | full | full | full | full |
+| `scenery_detail` | reduced | reduced | full | full | full |
 
 ## Picture and graphics detail (`[fefw]`, `ObeliskChamber.ini`)
 
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
-| `output` | `console` | The game's output size: `console` (2560x1440 docked), `720p` to `2160p`, `window`, or a `WxH` | You want 4K output or an ultrawide size. The size sets the picture's shape, not the window |
-| `render_ratio` | `0` | Render size as a share of the output per side (0.25 to 1.0). `0` is the game's own 0.5 | Lower it on a slow GPU. `1.0` on a fast one: the upscaler then only anti-aliases. `0.98` looks nearly the same; with DLSS it runs DLSS's scaling mode instead of DLAA and was slightly faster at 4K (desktop, 5 runs a side) |
+| `output` | `screen` in a new install, else `console` | The game's output size: `screen` (the display the game starts on, ultrawide too), `console` (2560x1440 docked), `720p` to `2160p`, `window`, or a `WxH` | The game is too heavy at your screen's size (pick a smaller one), or your install is from before `screen` was the default. The size sets the picture's shape, not the window |
+| `render_ratio` | `0` | Render size as a share of the output per side (0.25 to 1.0). `0` is the game's own 0.5; `handheld` renders 540 lines, at least half per side | Lower it on a slow GPU. `1.0` on a fast one: the upscaler then only anti-aliases. `0.98` looks nearly the same; with DLSS it runs DLSS's scaling mode instead of DLAA and was slightly faster at 4K (desktop, 5 runs a side) |
 | `render` | empty | A fixed render size `WxH`; wins over `render_ratio` | You want an exact size |
-| `shadow_size` | `0` | Shadow map size, 512 to 8192. `0` is the game's (2048 docked) | Lower it on a slow GPU or with little video memory; 4096 or 8192 look sharper on a fast one |
+| `shadow_size` | `0` | Shadow map size, 512 to 8192. `0` is the game's (2048 docked) | Lower it on a slow GPU or with little video memory; 4096 or 8192 are a little sharper but very heavy, so no preset uses them |
 | `quality` | `console` | `docked` keeps docked shadows and detail everywhere; `handheld` uses the console's handheld cuts | `handheld` on a slow GPU |
 | `reflections` | `full` | Screen-space reflections: `full`, `reduced` (8 rays instead of 32, a little grainier) or `off`. Next start | Slow GPUs. `off` saved about 0.15 ms of GPU a frame on a 3090 Ti, more on slower cards |
 | `ambient_occlusion` | `1` | `0` turns off the game's SSAO (flatter corners). Next start | Slow GPUs |
@@ -150,6 +150,11 @@ Texture filtering (anisotropic filtering) is `[display] anisotropy` in `controls
 | `[hdr] gt_tonemap` | `0` | `1`: the game's own tone curve, its highlights rolled off up to your display's peak instead of stopping at paper white. Only with `mode = on` or `auto` | Highlights look flat or clipped in `on`/`auto` |
 | `[hdr] sdr_gamma` | `srgb` | `2.2`: the SDR range on a 2.2 power curve (deeper shadows, like a Switch on a TV) instead of sRGB. Only with `mode = on` or `auto` | Dark scenes look washed out in `on`/`auto` |
 | `[hdr] ui_nits` | `0` | Menu, text and HUD brightness in nits (40 to 500), apart from the 3D scene; `0` keeps them at paper white. Only with `mode = on` or `auto` | Menus are too bright or too dim in `on`/`auto` |
+| `[hdr] gamut_expand` | `0` | 0 to 1: strongly saturated colours reach past the game's own colour range on a wide-colour HDR display; greys and skin stay. Only with `mode = on` or `auto`. F1 > Graphics > HDR > Wider colour. By moistman7 in fefw-recomp | You want more vivid reds, greens and blues in HDR |
+| `[picture] exposure` | `0` | Brightness of the whole picture in camera stops (-2 to 2); bright parts roll off to white (SDR) or your peak (HDR) instead of clipping. SDR, `on`/`auto` and `native` alike, menus included. F1 > Graphics > Picture | The game looks too dark or too bright overall |
+| `[picture] shadows` / `highlights` | `0` / `0` | -1 to 1: up to a stop darker or brighter for the dark tones (black stays black) or the bright tones; mid-tones stay | Shadows are crushed or murky, or bright areas are too harsh or too dull |
+| `[picture] highlight_saturation` | `1` | 0 to 2: below 1 bright tones fade toward white, above 1 they keep more colour | Bright lights and skies look too coloured or too washed out |
+| `[picture] dither` | `0` | `1`: a fine grain of one code value against banding in smooth gradients (skies, fog), where the colours were worked on (HDR, or any picture setting). By moistman7 in fefw-recomp | You see steps in skies or fog |
 
 ## Loading and texture streaming (`[nvn]`, `ObeliskChamber.ini`)
 
@@ -163,7 +168,7 @@ are tuned; change them only if you know what you're testing.
 | `bound_upload_defer` | `false` | `true` also spreads out the uploads a model on screen needs, which made models show black for a split second after loads | A weak PC with a long single frame after loads, if you don't mind the black flash |
 | `staging_ring_mb` | `256` | One persistent upload buffer instead of a new one per texture | Leave it. Lower it only if RAM is very tight |
 | `tex_prep_mb` | `1024` | Memory that finished background texture results may hold | Lower it on a 16 GB PC that runs short of RAM |
-| `standin_keep`, `standin_copy`, `standin_rows`, `tex_prep_keep_promised` | `true` | Cheaper stand-ins that stay until the real texture is ready | Leave them |
+| `standin_keep`, `standin_copy`, `standin_rows`, `gpu_standin_rows`, `tex_prep_keep_promised` | `true` | Cheaper stand-ins that stay until the real texture is ready | Leave them |
 | `mirror_spare` | `true` | The next 64 MiB GPU memory chunk is made ahead on a worker, not on the render thread at area arrivals | Leave it |
 | `untile_import` | `false` | `true` would import a whole 64 MiB chunk on the render thread for a GPU untile (16 to 90 ms) | Leave it |
 | `pool_mirror` | `on` | GPU copies of memory pools that draws read (launcher / F1 "Faster GPU memory") | `off` only to troubleshoot |
@@ -281,13 +286,14 @@ Both keys are off by default, listed in the Experimental tab, and meant for test
 
 ## Accessibility
 
-**Recomp Options > Accessibility** (and Mono Audio under **Audio**). The colour filter and mono apply at once; motion blur at the next start.
+**Recomp Options > Accessibility** (and Mono Audio under **Audio**). The colour filter, camera shake and mono apply at once; motion blur at the next start. Camera shake needs a Set up with this version.
 
 | Key | Default | What it does | Change it if... |
 |---|---|---|---|
 | `[picture] colour_blind` | `off` | Moves the colour differences your type of colour blindness hides into ones you can see (`protanopia`, `deuteranopia`, `tritanopia`). Greys stay grey; the UI is filtered too | You are colour blind and find colours hard to tell apart |
 | `[picture] colour_blind_strength` | `1` | How much of that shift is applied (0 to 1) | The colours look too strong: try `0.5` |
 | `[fefw] motion_blur` | `full` | The camera motion blur: `full`, `reduced` (half) or `off` | Motion sickness, or you just prefer a sharper picture in motion |
+| `[fefw] camera_shake` | `1` | How much the camera shakes in battles, Gambits, cutscenes and events (0 to 1; `0` = none) | Motion sickness, or shakes bother you |
 | `[audio] mono` (`controls.ini`) | `0` | The same sound on every speaker | You hear on one side only, or use one earbud |
 | `[fefw] options_accessibility_tab` | `true` | Recomp Options has the Accessibility tab (five narrower tabs) | `false` puts these rows at the end of Graphics, four tabs as before |
 
@@ -310,6 +316,7 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[fefw] pager_dpad` | `small` | A D-pad for the tutorial's page-turn glyphs with a PlayStation or Xbox pad | Taste |
 | `[fefw] mouse_switch_now` | `1` | The game's mouse controls switch on and off at once | Leave it |
 | `[fps] show` | `0` | Frame rate counter (F2) | You want it on at start |
+| `[screenshot] key` | `F12` | Saves a screenshot in the `screenshots` folder next to the game | Another key, or `none` (Steam's overlay also takes screenshots with F12) |
 | `[audio] volume` | `1.0` | Master volume, up to `2.0` (200 %) | Taste |
 | `[audio] channels` | `2` | `6` for 5.1 speakers | You have 5.1 |
 | `[audio] spatial` | `false` | `true` plays through Windows spatial audio (Windows Sonic / Dolby Atmos for Headphones, turned on in Windows' sound settings); use with `[audio] channels = 6` for surround on headphones | You use headphones with Windows Sonic or Atmos |
@@ -317,6 +324,10 @@ when `ObeliskChamber.ini` doesn't set the same key.
 | `[audio] positional` | `false` | `true` (experimental): our renderer places each 3D sound at its own direction on your speakers instead of the game's front / rear pan: the centre speaker for sounds ahead, and with `[audio] spatial = true` on a Dolby Atmos or 7.1.4 setup the height speakers too. Needs `[audio] channels = 6` (with the default stereo mix nothing is panned) and the native renderer. `log` only writes what it would do to the log. If a scene's 3D sounds stay loud when the game should fade or muffle them, try `[audio] positional_aux_bypass = false` (pans nothing in this game, but tells us the cause) | You have surround speakers or Atmos and want sounds to come from where they are |
 | `[audio] positional_camera` | `false` | With `positional = true`: sounds also follow the camera's tilt, so one at the top of the screen sounds higher and one in the middle sounds ahead | You use height speakers and want more from them |
 | `[audio] positional_height` | `0.6` | With `positional = true`: how much of a sound's height reaches the top speakers (0 to 1) | Taste; `1.0` for the most height |
+| `[audio] night_mode` | `off` | `reduced` or `night`: loud moments like battles turned down, nothing made louder, for playing quietly (Recomp Options > Audio > Night Mode, live) | Late-night play, or dialogue lost under music |
+| `[audio] crossfeed` | `off` | `light` or `strong`: on stereo headphones, a little of each side in the other so sounds feel less inside your head (Headphone Crossfeed) | Plain stereo headphones |
+| `[audio] balance` | `0` | `-100` to `100`: turns the right or left side down (Balance) | One side louder than the other |
+| `[audio] level_center` / `level_surround` / `level_lfe` / `level_height` | `0` | `0` to `-12` dB per speaker group against the fronts (Centre, Surround, Subwoofer, Height Level). Recomp Options > Audio > Speaker Test plays noise on one speaker at a time to set them | Surround speakers or a subwoofer too loud |
 | `[audio] mute_unfocused` | `0` | `1` silences the game when its window isn't focused | Taste |
 | `[audio] renderer` | `native` | Our own audio renderer. `ryujinx` switches back to the old one (the Ryujinx.Audio port), kept for one more release | Sound breaks, crackles or goes missing: try `ryujinx`, and say so in your bug report |
 

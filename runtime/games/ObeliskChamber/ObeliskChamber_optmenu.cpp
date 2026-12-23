@@ -45,8 +45,10 @@
 #include "ObeliskChamber_presets.h"
 #include "extras/temporal.h"   // temporal_ffx_version_changed (FSR Version)
 #include "nxrt/abi.h"
+#include "nxrt/audio_post.h"
 #include "nxrt/audio_sink.h"
 #include "nxrt/config.h"
+#include "nxrt/host_device.h"
 #include "nxrt/dispatch.h"
 #include "nxrt/extras.h"
 #include "nxrt/input_source.h"
@@ -318,8 +320,8 @@ constexpr const char* kWideNames[] = {"Auto", "Off"};
 constexpr const char* kWideVals[] = {"auto", "off"};
 constexpr const char* kHudNames[] = {"Centre", "Edges", "21:9 Edges"};
 constexpr const char* kHudVals[] = {"centre", "edges", "21:9"};
-constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%"};
-constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0"};
+constexpr const char* kRatioNames[] = {"Game default", "33%", "50%", "59%", "67%", "75%", "85%", "98%", "100%", "Handheld"};
+constexpr const char* kRatioVals[] = {"0", "0.33", "0.5", "0.59", "0.67", "0.75", "0.85", "0.98", "1.0", "handheld"};
 constexpr const char* kReflNames[] = {"Full", "Reduced", "Off"};   // also Motion Blur
 constexpr const char* kReflVals[] = {"full", "reduced", "off"};
 // Accessibility
@@ -332,6 +334,8 @@ int strength_get() {
         if (std::fabs(v - kStrengths[i]) < 0.01) return i;
     return -1;
 }
+constexpr const char* kShakeNames[] = {"100%", "75%", "50%", "25%", "Off"};
+constexpr const char* kShakeVals[] = {"1", "0.75", "0.5", "0.25", "0"};
 constexpr const char* kOnOffAoNames[] = {"On", "Off"};
 constexpr const char* kOnOffAoVals[] = {"1", "0"};
 constexpr const char* kDetailNames[] = {"Full", "Reduced"};
@@ -487,27 +491,94 @@ void volume_set(int i) {
     edit([v](play::Settings& s) { s.audio.volume = v; });
 }
 void volume_name(int i, char* out, size_t n) { std::snprintf(out, n, "%d%%", (i < 0 ? volume_get() : i) * 5); }
-std::vector<std::string>& devices() {
-    static std::vector<std::string> names = [] {
-        std::vector<std::string> v;
-        for (const audio::OutputDevice& d : audio::list_output_devices())
-            if (!d.name.empty()) v.push_back(d.name);
-        return v;
-    }();
-    return names;
+// Output devices: stored by endpoint id (two devices with the same name stay apart, a renamed one is still found); shown by name, with
+// " (2)" on a repeated name. The list is read again at most every 2 s, so a device plugged in while the menu is open shows up.
+struct MenuDevice {
+    std::string id, label;
+};
+std::vector<MenuDevice>& devices() {
+    static std::vector<MenuDevice> list;
+    static std::chrono::steady_clock::time_point next{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next) {
+        next = now + std::chrono::seconds(2);
+        std::vector<MenuDevice> v;
+        std::vector<std::string> names;
+        for (const audio::OutputDevice& d : audio::list_output_devices()) {
+            if (d.id_utf8.empty()) continue;
+            const std::string name = d.name.empty() ? std::string("Output device") : d.name;
+            const int same = 1 + static_cast<int>(std::count(names.begin(), names.end(), name));
+            names.push_back(name);
+            v.push_back({d.id_utf8, same > 1 ? name + " (" + std::to_string(same) + ")" : name});
+        }
+        list = std::move(v);
+    }
+    return list;
 }
 int device_count() { return 1 + static_cast<int>(devices().size()); }
 int device_get() {
     const std::string d = settings().audio.device;
     if (d.empty() || d == "default") return 0;
-    for (size_t i = 0; i < devices().size(); ++i)
-        if (d == devices()[i]) return static_cast<int>(i) + 1;
+    const auto& list = devices();
+    for (size_t i = 0; i < list.size(); ++i)
+        if (d == list[i].id) return static_cast<int>(i) + 1;
+    for (size_t i = 0; i < list.size(); ++i)   // a name stored by an older version
+        if (d == list[i].label) return static_cast<int>(i) + 1;
     return -1;
 }
 void device_name(int i, char* out, size_t n) {
+    const auto& list = devices();
     if (i == 0) std::snprintf(out, n, "System default");
-    else if (i > 0 && i < device_count()) std::snprintf(out, n, "%.30s", devices()[static_cast<size_t>(i - 1)].c_str());
-    else std::snprintf(out, n, "%.30s", settings().audio.device.c_str());
+    else if (i > 0 && i < device_count()) std::snprintf(out, n, "%.30s", list[static_cast<size_t>(i - 1)].label.c_str());
+    else std::snprintf(out, n, "Not connected");
+}
+
+// Audio output options (audio_post.h): they apply live once written.
+void post_after() { audio::post_reload(); }
+constexpr const char* kSpatialNames[] = {"Off", "On"};
+constexpr const char* kSpatialVals[] = {"false", "true"};
+constexpr const char* kUpmixNames[] = {"Off", "7.1"};
+constexpr const char* kUpmixVals[] = {"off", "7.1"};
+constexpr const char* kBalanceNames[] = {"Left 100%", "Left 80%", "Left 60%", "Left 40%", "Left 20%", "Centre",
+                                         "Right 20%", "Right 40%", "Right 60%", "Right 80%", "Right 100%"};
+constexpr const char* kBalanceVals[] = {"-100", "-80", "-60", "-40", "-20", "0", "20", "40", "60", "80", "100"};
+constexpr const char* kLevelNames[] = {"0 dB", "-1 dB", "-2 dB", "-3 dB", "-4 dB", "-5 dB", "-6 dB", "-8 dB", "-10 dB", "-12 dB"};
+constexpr const char* kLevelVals[] = {"0", "-1", "-2", "-3", "-4", "-5", "-6", "-8", "-10", "-12"};
+constexpr const char* kNightNames[] = {"Off", "Reduced", "Night"};
+constexpr const char* kNightVals[] = {"off", "reduced", "night"};
+constexpr const char* kCrossNames[] = {"Off", "Light", "Strong"};
+constexpr const char* kCrossVals[] = {"off", "light", "strong"};
+// The speaker test lists only the speakers the open output has (stereo: two; XAudio2 5.1: the back pair; spatial 5.1: the sides).
+int speaker_test_count() { return 1 + static_cast<int>(audio::output_roles().size()); }
+int speaker_test_get() {
+    const int t = audio::post_settings().test;
+    const auto roles = audio::output_roles();
+    for (size_t i = 0; i < roles.size(); i++)
+        if (static_cast<int>(roles[i]) == t) return static_cast<int>(i) + 1;
+    return 0;
+}
+void speaker_test_set(int i) {
+    const auto roles = audio::output_roles();
+    audio::set_post_test(i >= 1 && i <= static_cast<int>(roles.size()) ? static_cast<int>(roles[static_cast<size_t>(i - 1)]) : -1);
+}
+void speaker_test_name(int i, char* out, size_t n) {
+    const auto roles = audio::output_roles();
+    if (i <= 0 || i > static_cast<int>(roles.size())) std::snprintf(out, n, "Off");
+    else std::snprintf(out, n, "%s", audio::speaker_name(roles[static_cast<size_t>(i - 1)]));
+}
+// The output line, short for the value box: "Spatial 7.1.4", "Spatial 5.1", "Normal 5.1 to 7.1", "Normal stereo"; the full text (device
+// and why spatial isn't playing) is on the F1 Audio page and in the log.
+void playing_name(int, char* out, size_t n) {
+    const std::string st = audio::output_status();
+    std::string v;
+    if (st.empty()) v = "Nothing yet";
+    else if (st.rfind("Windows spatial audio", 0) == 0) v = st.find("7.1.4") != std::string::npos ? "Spatial 7.1.4" : st.find("5.1") != std::string::npos ? "Spatial 5.1" : "Spatial stereo";
+    else {
+        v = st.find("5.1 to 7.1") != std::string::npos ? "Normal 5.1 to 7.1" : st.find("5.1") != std::string::npos ? "Normal 5.1" : "Normal stereo";
+        if (st.find("spatial off") != std::string::npos) v += " (no spatial)";
+        if (st.find("kHz)") != std::string::npos) v += " *";
+    }
+    std::snprintf(out, n, "%.30s", v.c_str());
 }
 
 #define INI_ROW(page, label, help, sec, key, def, names, vals, after) \
@@ -526,7 +597,7 @@ const Row kRows[] = {
            [](int i) { edit([i](play::Settings& s) { s.display.width = kSizes[i][0], s.display.height = kSizes[i][1]; }); }, size_name),
     FN_ROW(kPageDisplay, "Keep 16:9", "On letterboxes the picture. Off stretches it to the window.", two,
            [] { return settings().display.keep_aspect ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.display.keep_aspect = i == 1; }); }, onoff),
-    FN_ROW(kPageDisplay, "Output Size", "What the game draws at, not the window. Ultrawide monitor: pick 21:9, 32:9 or Monitor. Applies on restart.",
+    FN_ROW(kPageDisplay, "Output Size", "What the game draws at, not the window. Screen Resolution follows your display, ultrawide too. Applies on restart.",
            output_count, output_get, output_set, output_name),
     INI_ROW(kPageDisplay, "Ultrawide", "Auto widens the 3D view for a 21:9 or 32:9 Output Size; the UI stays centred. Off stretches. Applies on restart.", "fefw",
             "ultrawide", "auto", kWideNames, kWideVals, nullptr),
@@ -540,9 +611,9 @@ const Row kRows[] = {
     FN_ROW(kPageDisplay, "Camera Speed (Mouse)", "How fast the mouse turns the camera, on top of the game's own Camera Speed (Mouse). 100% is the game's own. Applies at once.",
            cam_count, [] { return cam_index("camera_speed_mouse"); }, [](int i) { cam_write("camera_speed_mouse", i); }, cam_name),
     // Graphics
-    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium is the console's picture. Applies at once.",
+    FN_ROW(kPageGraphics, "Graphics Preset", "Sets Render Scale, Shadow Resolution and Quality together. Medium uses the console's settings, Handheld suits a handheld PC. Applies at once.",
            preset_count, preset_get, preset_set, preset_name),
-    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
+    INI_ROW(kPageGraphics, "Render Scale", "The 3D render size per side as a share of the output. Handheld: 540p, or half an output above 1080p. Applies at once, with a short pause.", "fefw", "render_ratio", "0",
             kRatioNames, kRatioVals, scale_after),
     INI_ROW(kPageGraphics, "Shadow Resolution", "The shadow map's base size. Larger is sharper and costs GPU time. Applies with two short pauses.", "fefw", "shadow_size", "0",
             kShadowNames, kShadowVals, rebuild_after),
@@ -605,11 +676,38 @@ const Row kRows[] = {
     FN_ROW(kPageAudio, "Mono Audio", "The same sound on every speaker, for players who hear on one side only. Applies at once.", two,
            [] { return settings().audio.mono ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.mono = i == 1; }); }, onoff),
     FN_ROW(kPageAudio, "Output Device", "Where the sound plays. A change opens the new device within a second.", device_count, device_get,
-           [](int i) { edit([i](play::Settings& s) { s.audio.device = i == 0 ? std::string("default") : devices()[static_cast<size_t>(i - 1)]; }); },
+           [](int i) {
+               const std::string v = i <= 0 || i >= device_count() ? std::string("default") : devices()[static_cast<size_t>(i - 1)].id;
+               edit([v](play::Settings& s) { s.audio.device = v; });
+           },
            device_name),
     FN_ROW(kPageAudio, "Speakers", "Stereo, or 5.1 surround for a receiver or surround headset. Applies on restart.", two,
            [] { return settings().audio.channels == 6 ? 1 : 0; }, [](int i) { edit([i](play::Settings& s) { s.audio.channels = i == 1 ? 6 : 2; }); },
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i == 1 ? "5.1 Surround" : "Stereo"); }),
+    FN_ROW(kPageAudio, "Playing Through", "What the sound plays through now. Normal is the usual Windows output. (no spatial): Spatial Audio is on but "
+           "can't play (see the F1 Audio page for why). *: the device runs at another rate than the game's 48 kHz (often 44.1 kHz); set it to 48 kHz in Windows Sound settings.",
+           [] { return 1; }, [] { return 0; }, [](int) {}, playing_name),
+    INI_ROW(kPageAudio, "Spatial Audio", "Plays through Windows Sonic, Dolby Atmos or DTS when one is turned on for the device in Windows. For "
+            "headphones pick 5.1 Speakers too. Applies on restart.", "audio", "spatial", "false", kSpatialNames, kSpatialVals, nullptr),
+    INI_ROW(kPageAudio, "7.1 Upmix", "With 5.1 Speakers on a 7.1 setup: the surrounds play on both the side and back speakers. Applies on restart.",
+            "audio", "upmix", "off", kUpmixNames, kUpmixVals, nullptr),
+    INI_ROW(kPageAudio, "3D Sound Positions", "Places each 3D sound where it is around the camera instead of the game's own panning. Needs 5.1 "
+            "Speakers; height speakers too with Spatial Audio on Atmos. Applies on restart.", "audio", "positional", "false", kSpatialNames, kSpatialVals, nullptr),
+    INI_ROW(kPageAudio, "Night Mode", "Turns loud moments like battles and music swells down so they don't jump out when you play quietly. Nothing gets louder. Reduced is gentle; Night is strong. Applies at once.",
+            "audio", "night_mode", "off", kNightNames, kNightVals, post_after),
+    INI_ROW(kPageAudio, "Headphone Crossfeed", "Blends a little of each side into the other, so stereo on headphones sounds less inside your head. "
+            "Stereo only. Applies at once.", "audio", "crossfeed", "off", kCrossNames, kCrossVals, post_after),
+    INI_ROW(kPageAudio, "Balance", "Turns one side down. Applies at once.", "audio", "balance", "0", kBalanceNames, kBalanceVals, post_after),
+    INI_ROW(kPageAudio, "Centre Level", "The centre speaker against the fronts. Applies at once.", "audio", "level_center", "0", kLevelNames,
+            kLevelVals, post_after),
+    INI_ROW(kPageAudio, "Surround Level", "The side and back speakers against the fronts. Applies at once.", "audio", "level_surround", "0",
+            kLevelNames, kLevelVals, post_after),
+    INI_ROW(kPageAudio, "Subwoofer Level", "The subwoofer (LFE) against the fronts. Applies at once.", "audio", "level_lfe", "0", kLevelNames,
+            kLevelVals, post_after),
+    INI_ROW(kPageAudio, "Height Level", "The four height speakers (Spatial Audio with 3D Sound Positions) against the fronts. Applies at once.",
+            "audio", "level_height", "0", kLevelNames, kLevelVals, post_after),
+    FN_ROW(kPageAudio, "Speaker Test", "Plays noise on one speaker so you can check it and set the levels above. The game is silent meanwhile; "
+           "it stops by itself after 30 seconds.", speaker_test_count, speaker_test_get, speaker_test_set, speaker_test_name),
     // Accessibility (its own tab with [fefw] options_accessibility_tab, else the end of Graphics: page_of)
     FN_ROW(kPageAccess, "Colour Blind Filter", "Moves the colour differences you can't see into ones you can. Pick your type. Applies at once.",
            [] { return 4; }, [] { return std::clamp(settings().extras.picture.colour_blind, 0, 3); },
@@ -620,6 +718,8 @@ const Row kRows[] = {
            [](int i, char* o, size_t n) { std::snprintf(o, n, "%s", i >= 0 && i < 4 ? kStrengthNames[i] : "Other"); }),
     INI_ROW(kPageAccess, "Motion Blur", "Camera blur on fast moves. The game's own is already subtle and only in towns. Off can help with motion sickness. Applies on restart.", "fefw",
             "motion_blur", "full", kReflNames, kReflVals, nullptr),
+    INI_ROW(kPageAccess, "Camera Shake", "How much the camera shakes in battles, cutscenes and events. Off can help with motion sickness. Applies at once.",
+            "fefw", "camera_shake", "1", kShakeNames, kShakeVals, shake_live),
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
 int page_of(const Row& r) { return r.page == kPageAccess && !five_tabs() ? kPageGraphics : r.page; }
@@ -1370,9 +1470,17 @@ bool row_shown(const Row& r) {
 // Every row back to its default. The rows over ObeliskChamber.ini keys know theirs; the others are the play settings' own defaults.
 void reset_all() {
     int changed = 0;
+    // a handheld PC goes back to the Handheld preset, what the launcher's first Set up gives it (launcher/src-tauri/src/settings.rs)
+    const GraphicsPreset* preset = nullptr;
+    if (host_is_handheld())
+        for (const GraphicsPreset& p : kGraphicsPresets)
+            if (!std::strcmp(p.name, "Handheld")) preset = &p;
     for (const Row& r : kRows) {
         if (!r.sec) continue;
-        const std::string want = norm(r.def);
+        const char* def = r.def;
+        for (int k = 0; preset && k < 7; ++k)
+            if (!std::strcmp(r.sec, "fefw") && !std::strcmp(r.key, kPresetKeys[k])) def = preset_value(*preset, k);
+        const std::string want = norm(def);
         for (int i = 0; i < r.n; ++i)
             if (norm(r.vals[i]) == want && row_get(r) != i) {
                 row_set(r, i);      // writes the key and applies it to the running game where the row can
@@ -1385,6 +1493,7 @@ void reset_all() {
     for (const char* key : {"camera_speed_pad", "camera_speed_mouse"})
         if (norm(ini("fefw", key, "1")) != "1") ini_write("fefw", key, "1"), ++changed;
     camera_live();
+    audio::set_post_test(-1);
     const play::Settings d;
     audio::set_master_volume(static_cast<float>(d.audio.volume));
     edit([&d](play::Settings& s) {

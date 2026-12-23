@@ -31,6 +31,15 @@ pub fn write_lock() -> MutexGuard<'static, ()> {
     WRITE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The same lock, or None while someone holds it.
+pub fn try_write_lock() -> Option<MutexGuard<'static, ()>> {
+    match WRITE.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 #[derive(Serialize, Clone, Default)]
 pub struct ModEntry {
     /// The path below mods/ with `/` between folders: what the game logs and sorts by.
@@ -174,7 +183,7 @@ pub fn last_run(game_dir: &Path) -> Option<LastRun> {
                 Some(md) => md.modified().map_or(true, |m| m > written),
             };
     }
-    run.rebuilt = mtime(&game_dir.join("ObeliskChamber.exe")).is_some_and(|m| m > written);
+    run.rebuilt = crate::setup::built_at(game_dir, &game_dir.join("ObeliskChamber.exe")).is_some_and(|m| m > written);
     Some(run)
 }
 
@@ -272,7 +281,8 @@ pub(crate) fn read_state(dir: &Path) -> (bool, bool) {
             let Some((k, v)) = line.split_once('=') else { continue };
             let k: String = k.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
             let v: String = v.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-            let off = matches!(v.as_str(), "off" | "0" | "false" | "no");
+            let v = unquote(&v);
+            let off = matches!(v, "off" | "0" | "false" | "no");
             match k.as_str() {
                 "romfs" => romfs = !off,
                 "exefs" => exefs = !off,
@@ -281,6 +291,17 @@ pub(crate) fn read_state(dir: &Path) -> (bool, bool) {
         }
     }
     (romfs, exefs)
+}
+
+/// A mod.ini value without one pair of matching quotes around it ("off" or 'off' is off), as Set up reads it (fefw_build.py
+/// mod_ini_value) and the game (runtime/src/services/common.cpp read_mod_state). Cases: runtime/tests/data/mod_ini_switches.txt.
+fn unquote(v: &str) -> &str {
+    let b = v.as_bytes();
+    if b.len() >= 2 && b[0] == b[b.len() - 1] && (b[0] == b'"' || b[0] == b'\'') {
+        &v[1..v.len() - 1]
+    } else {
+        v
+    }
 }
 
 /// The lower-case key of a mod.ini line (the text before `=`, with no comment before it), or None.
@@ -760,6 +781,22 @@ mod tests {
         d
     }
 
+    /// The cases the game (common.cpp read_mod_state) and Set up (fefw_build.py mod_exefs_on) are tested against too.
+    #[test]
+    fn mod_ini_switches_shared_cases() {
+        let cases = include_str!("../../../runtime/tests/data/mod_ini_switches.txt");
+        let g = tmp();
+        let mut n = 0;
+        for case in cases.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let mut it = case.splitn(3, '\t');
+            let (romfs, exefs, line) = (it.next().unwrap() == "on", it.next().unwrap() == "on", it.next().unwrap());
+            fs::write(g.join("mod.ini"), format!("{line}\n")).unwrap();
+            assert_eq!(read_state(&g), (romfs, exefs), "mod.ini line {line:?}");
+            n += 1;
+        }
+        assert!(n >= 10);
+    }
+
     #[test]
     fn romfslite_and_romfs_ext_make_a_mod_and_one_mods_two_layers_do_not_clash() {
         let g = tmp();
@@ -995,6 +1032,14 @@ mod tests {
         fs::write(g.join(STATUS_FILE), status(1)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1100));
         fs::write(g.join("ObeliskChamber.exe"), b"MZ").unwrap();
+        assert!(last_run(&g).unwrap().rebuilt);
+        // and once more without a new exe (a mod swap)
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(g.join(STATUS_FILE), status(1)).unwrap();
+        assert!(!last_run(&g).unwrap().rebuilt);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::create_dir_all(g.join("build")).unwrap();
+        fs::write(g.join("build/done.json"), b"{}").unwrap();
         assert!(last_run(&g).unwrap().rebuilt);
         let _ = fs::remove_dir_all(&g);
     }

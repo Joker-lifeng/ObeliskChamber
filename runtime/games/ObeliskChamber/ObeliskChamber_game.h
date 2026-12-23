@@ -73,6 +73,9 @@ const char* frame_group_name(int g);
 // files as the RomFS is set up (play mode install, before the game starts; applies at the next start)
 void detail_install();
 std::string detail_summary();      // "" when nothing is changed
+void shake_install(uint64_t base);  // [fefw] camera_shake (ObeliskChamber_shake.cpp): the camera shake hooks
+void shake_live();                  // re-read [fefw] camera_shake (Recomp Options)
+void shake_remove();
 
 // ObeliskChamber_menu.cpp: the F1 menu (GamePlay::settings_menu)
 void settings_menu(play::UiHost& host, gfx::Overlay& overlay);
@@ -184,6 +187,10 @@ void saveslot_frame();                 // main thread, once per frame
 bool saveslot_dir(std::string* out);   // the host folder (UTF-8) of the slot in use (empty before the game's first save access or without slots); false: busy, try later
 std::string saveslot_route_name(const std::string& code);   // a route code's name in the game's language, read from its RomFS; the code when none
 uint64_t saveslot_writes();            // how many writes the game made to its save so far (any thread)
+// Tests (games/ObeliskChamber/tests): a Save to slot `target` while slot `active` is in use, in the slot folder `root` (UTF-8), as the
+// game's next save write runs it (no game, no mounted save); the slot the save went to (empty, nothing done, while an ini is loaded).
+// The module's own state is put back after.
+std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target);
 bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
 struct SaveHeader {
     int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;
