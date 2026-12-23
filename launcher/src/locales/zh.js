@@ -367,6 +367,7 @@ export const zh = {
     'setup.reason.olderRelease': "原因：游戏是由旧版本构建的。",
     'setup.reason.patches': "原因：模组中的 exefs 补丁已更改，安装会应用它们。",
     'setup.reason.sites': "原因：模组的挂钩位置已更改，安装会用它们构建游戏。",
+    'setup.reason.modSwap': "原因：安装为模组构建的代码缺失或已损坏。如果反复出现，可能是杀毒软件删除了它（mod_swap 文件夹）。",
     'setup.reason.options': "原因：build_options.json 已更改。",
     'setup.reason.needCompat': "原因：游戏是为支持 FMA3 的处理器构建的，此处理器需要兼容版本。",
     'setup.reason.canFma': "原因：此处理器可以运行更快的 FMA3 版本。",

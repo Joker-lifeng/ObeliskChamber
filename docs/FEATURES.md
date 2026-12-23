@@ -127,6 +127,8 @@ Release by release: [docs/releases](releases) (0.3.0 onwards; earlier notes are 
 **For people who build it themselves**
 - Profile-guided optimisation and ThinLTO for the game code, a profile-guided runtime, and per-PC build tuning
   (`build_options.json`); see [docs/PGO.md](PGO.md)
+- Mod swap (`"mod_swap": true` in `build_options.json`, off by default): what mods change in the game's code is built into a small DLL
+  that is put in place when the game starts, so Set up after a mod change builds that DLL instead of the game
 - A release runtime (`fefw_rt.dll`) built with a profile and ThinLTO; the game code itself stays a general build
 - Repeatable performance runs: scripted routes, an A/B runner and a report ([docs/PERF_ROUTES.md](PERF_ROUTES.md))
 - A CI build of the runtime on every change, and a runtime test suite that passes in full
