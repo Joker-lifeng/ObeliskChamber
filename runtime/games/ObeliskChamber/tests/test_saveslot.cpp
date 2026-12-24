@@ -158,3 +158,57 @@ NXTEST(dedicated_auto_newgame_stash_restore_and_archive) {
     CHECK_EQ(read_file(t.p / "auto" / "Auto"), std::string("new game save"));
     CHECK_EQ(read_file(t.p / "auto.old-1" / "Auto"), std::string("previous auto"));
 }
+
+namespace {
+
+void write_save_header(const stdfs::path& f, int route, int part, int chapter, int ph, int pm, int ps, int year, int month, int day, int hour,
+                       int minute, int second) {
+    std::string b(0x60, '\0');
+    b[0] = static_cast<char>(0xdd);
+    b[1] = static_cast<char>(0xbc);
+    b[2] = static_cast<char>(0xef);
+    b[3] = static_cast<char>(0xcd);
+    b[0x28] = static_cast<char>(route);
+    b[0x29] = static_cast<char>(part);
+    b[0x2a] = static_cast<char>(chapter);
+    b[0x54] = static_cast<char>(ph & 0xff);
+    b[0x55] = static_cast<char>((ph >> 8) & 0xff);
+    b[0x56] = static_cast<char>(pm);
+    b[0x57] = static_cast<char>(ps);
+    b[0x58] = static_cast<char>(year & 0xff);
+    b[0x59] = static_cast<char>((year >> 8) & 0xff);
+    b[0x5a] = static_cast<char>(month);
+    b[0x5b] = static_cast<char>(day);
+    b[0x5c] = static_cast<char>(hour);
+    b[0x5d] = static_cast<char>(minute);
+    b[0x5e] = static_cast<char>(second);
+    write_file(f, b);
+}
+
+}  // namespace
+
+// Both Save and Load lists pin "auto" first (when dedicated_auto_slot is on) and sort manual slots newest-first by header timestamp
+// (including seconds), then play time, then slot number.
+NXTEST(list_order_newest_first_with_auto_pinned) {
+    TempDir t("sort_newest");
+    write_save_header(t.p / "auto" / "Auto", 1, 1, 4, 8, 45, 18, 2026, 12, 24, 23, 43, 10);
+    write_save_header(t.p / "000" / "Auto", 1, 1, 4, 7, 56, 2, 2026, 12, 24, 22, 10, 5);
+    write_save_header(t.p / "001" / "Auto", 1, 1, 3, 6, 55, 6, 2026, 12, 24, 21, 5, 0);
+    write_save_header(t.p / "002" / "Auto", 1, 1, 4, 8, 45, 18, 2026, 12, 24, 23, 43, 25);
+    write_save_header(t.p / "003" / "Auto", 1, 1, 4, 7, 56, 39, 2026, 12, 24, 22, 10, 30);
+    // Same second tie-breaker: play time descending (005 beats 004).
+    write_save_header(t.p / "004" / "Auto", 1, 1, 4, 7, 0, 0, 2026, 12, 24, 22, 0, 0);
+    write_save_header(t.p / "005" / "Auto", 1, 1, 4, 7, 5, 0, 2026, 12, 24, 22, 0, 0);
+    const std::u8string root = t.p.u8string();
+    const std::string r(root.begin(), root.end());
+    CHECK_EQ(saveslot_list_order_for_tests(r, true), std::string("auto,002,003,000,005,004,001"));
+    CHECK_EQ(saveslot_list_order_for_tests(r, false), std::string("002,003,000,005,004,001"));
+}
+
+// Row value includes chapter, play time, and zero-padded saved date/time separated by a middle dot.
+NXTEST(describe_includes_saved_datetime) {
+    TempDir t("desc_dt");
+    write_save_header(t.p / "002" / "Auto", 1, 1, 4, 8, 45, 18, 2026, 12, 24, 23, 5, 9);
+    const std::u8string root = t.p.u8string();
+    CHECK_EQ(saveslot_describe_for_tests(std::string(root.begin(), root.end()), "002"), std::string("Ch. 1-4  8:45:18  \xC2\xB7  12/24 23:05"));
+}

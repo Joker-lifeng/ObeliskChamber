@@ -197,6 +197,8 @@ std::string saveslot_dedicated_save_for_tests(const std::string& root, const std
 bool saveslot_dedicated_load_for_tests(const std::string& root, const std::string& slot, std::string* active_after = nullptr);
 std::string saveslot_dedicated_seed_for_tests(const std::string& root, const std::string& seed_slot);
 bool saveslot_dedicated_newgame_cancel_for_tests(const std::string& root, bool write_new_save);
+std::string saveslot_list_order_for_tests(const std::string& root, bool dedicated_auto);
+std::string saveslot_describe_for_tests(const std::string& root, const std::string& slot);
 bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
 struct SaveHeader {
     int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;

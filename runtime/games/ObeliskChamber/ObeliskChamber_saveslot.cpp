@@ -45,6 +45,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "ObeliskChamber_game.h"
@@ -171,20 +172,10 @@ bool has_save(const std::string& slot) {
     std::error_code ec;
     return stdfs::is_regular_file(dir_of(slot) / "Auto", ec);
 }
-// The numbered manual slot folders ("000".."999") that hold a save, in order.
-std::vector<std::string> scan_manual() {
-    std::vector<std::string> out;
-    if (g_root.empty()) return out;
-    std::error_code ec;
-    for (stdfs::directory_iterator it(root_path(), ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_directory(ec)) continue;
-        const std::string name = it->path().filename().string();
-        if (manual_slot_name(name) && has_save(name)) out.push_back(name);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-// The folders that hold a save (an Auto file), in order. With dedicated_auto_slot, "auto" comes first when it holds a save.
+// The numbered manual slot folders ("000".."999") that hold a save, newest first (by header save time, then play time, then file
+// mtime, then slot number descending).
+std::vector<std::string> scan_manual();
+// The folders that hold a save (an Auto file), newest first. With dedicated_auto_slot, "auto" is pinned first when it holds a save.
 std::vector<std::string> scan() {
     std::vector<std::string> out = scan_manual();
     if (g_dedicated_auto && !g_root.empty() && has_save(kAutoSlot)) out.insert(out.begin(), kAutoSlot);
@@ -289,7 +280,7 @@ std::string read_note(const std::string& slot) {
 // (hours as 16 bits, minutes, seconds) and at 0x58 when it was saved (year as 16 bits, month, day, hour, minute, second).
 struct SaveInfo {
     bool ok = false;
-    int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0, seconds = 0, year = 0, month = 0, day = 0, hour = 0, minute = 0;
+    int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0, seconds = 0, year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
 };
 SaveInfo read_info(const stdfs::path& file) {
     SaveInfo v;
@@ -314,8 +305,56 @@ SaveInfo read_info(const stdfs::path& file) {
     v.route = b[0x28], v.part = b[0x29], v.chapter = b[0x2a];
     v.hours = b[0x54] | b[0x55] << 8, v.minutes = b[0x56], v.seconds = b[0x57];
     v.year = b[0x58] | b[0x59] << 8, v.month = b[0x5a], v.day = b[0x5b], v.hour = b[0x5c], v.minute = b[0x5d];
+    v.second = b[0x5e] < 60 ? b[0x5e] : 0;
     v.ok = v.minutes < 60 && v.seconds < 60 && v.month >= 1 && v.month <= 12 && v.day >= 1 && v.day <= 31 && v.hour < 24 && v.minute < 60;
     return v;
+}
+uint64_t save_time_key(const SaveInfo& v) {
+    return static_cast<uint64_t>(v.year) * 10000000000ull + static_cast<uint64_t>(v.month) * 100000000ull +
+           static_cast<uint64_t>(v.day) * 1000000ull + static_cast<uint64_t>(v.hour) * 10000ull +
+           static_cast<uint64_t>(v.minute) * 100ull + static_cast<uint64_t>(v.second);
+}
+uint64_t play_time_key(const SaveInfo& v) {
+    return static_cast<uint64_t>(v.hours) * 3600ull + static_cast<uint64_t>(v.minutes) * 60ull + static_cast<uint64_t>(v.seconds);
+}
+std::vector<std::string> scan_manual() {
+    struct Entry {
+        std::string slot;
+        bool has_header = false;
+        uint64_t saved_at = 0;
+        uint64_t play_time = 0;
+        int64_t mtime = 0;
+    };
+    std::vector<Entry> entries;
+    if (g_root.empty()) return {};
+    std::error_code ec;
+    for (stdfs::directory_iterator it(root_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) continue;
+        const std::string name = it->path().filename().string();
+        if (!manual_slot_name(name) || !has_save(name)) continue;
+        Entry e;
+        e.slot = name;
+        const stdfs::path auto_file = dir_of(name) / "Auto";
+        const SaveInfo v = read_info(auto_file);
+        if (v.ok) {
+            e.has_header = true;
+            e.saved_at = save_time_key(v);
+            e.play_time = play_time_key(v);
+        }
+        std::error_code tec;
+        const stdfs::file_time_type ft = stdfs::last_write_time(auto_file, tec);
+        if (!tec) e.mtime = static_cast<int64_t>(ft.time_since_epoch().count());
+        entries.push_back(std::move(e));
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        const auto ka = std::tuple{a.has_header ? 1 : 0, a.has_header ? a.saved_at : uint64_t{0}, a.has_header ? a.play_time : uint64_t{0}, a.mtime, a.slot};
+        const auto kb = std::tuple{b.has_header ? 1 : 0, b.has_header ? b.saved_at : uint64_t{0}, b.has_header ? b.play_time : uint64_t{0}, b.mtime, b.slot};
+        return ka > kb;
+    });
+    std::vector<std::string> out;
+    out.reserve(entries.size());
+    for (Entry& e : entries) out.push_back(std::move(e.slot));
+    return out;
 }
 // ---- the routes' names ---------------------------------------------------------------------------------------------------------------------
 // The save's files name a route by a short code ("Chapter_Dit_1_4"); the game's name for its lord is the message MPID_<name> of
@@ -494,12 +533,13 @@ std::string chapter_name(const std::string& slot, const SaveInfo& v) {
     std::snprintf(buf, sizeof buf, "Ch. %d-%d", v.part, v.chapter);
     return buf;
 }
-// A row's value, "Kai 1-6  10:19:23" (chapter, play time), and for the help line when it was saved, "2026-11-11 18:18".
+// A row's value, "Kai 1-6  10:19:23  ·  12/24 23:43" (chapter, play time, saved date/time), and for the help line when it was saved, "2026-11-11 18:18".
 std::string describe(const std::string& slot, std::string* saved = nullptr) {
     const SaveInfo v = read_info(dir_of(slot) / "Auto");
     if (v.ok) {
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "%s  %d:%02d:%02d", chapter_name(slot, v).c_str(), v.hours, v.minutes, v.seconds);
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s  %d:%02d:%02d  \xC2\xB7  %02d/%02d %02d:%02d",
+                      chapter_name(slot, v).c_str(), v.hours, v.minutes, v.seconds, v.month, v.day, v.hour, v.minute);
         if (saved) {
             char when[40];
             std::snprintf(when, sizeof when, "%04d-%02d-%02d %02d:%02d", v.year, v.month, v.day, v.hour, v.minute);
@@ -540,8 +580,8 @@ std::string describe_by_files(const std::string& slot) {
 #else
         localtime_r(&tt, &tmv);
 #endif
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "  %d/%d %02d:%02d", tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "  \xC2\xB7  %02d/%02d %02d:%02d", tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
         out += buf;
     }
     return out;
@@ -1941,6 +1981,31 @@ bool saveslot_header(const std::string& file, SaveHeader* out) {
     if (!v.ok) return false;
     out->route = v.route, out->part = v.part, out->chapter = v.chapter, out->hours = v.hours, out->minutes = v.minutes;
     return true;
+}
+std::string saveslot_list_order_for_tests(const std::string& root, bool dedicated_auto) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const bool dedicated0 = g_dedicated_auto;
+    const std::string root0 = g_root;
+    g_dedicated_auto = dedicated_auto;
+    g_root = root;
+    const std::vector<std::string> list = scan();
+    g_dedicated_auto = dedicated0;
+    g_root = root0;
+    g_cache_ok = false;
+    std::string out;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i) out += ',';
+        out += list[i];
+    }
+    return out;
+}
+std::string saveslot_describe_for_tests(const std::string& root, const std::string& slot) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const std::string root0 = g_root;
+    g_root = root;
+    const std::string out = describe(slot);
+    g_root = root0;
+    return out;
 }
 
 void saveslot_install(uint64_t base) {
