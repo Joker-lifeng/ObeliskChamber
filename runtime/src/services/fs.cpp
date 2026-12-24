@@ -237,6 +237,7 @@ bool get_path(const Request& req, size_t n, std::string* out, uint32_t* err) {
 // A game module's say over the paths of the account save data (services.h set_save_path_hook): `sr` is the save's host folder, empty for
 // every other file system.
 std::atomic<SavePathHook> g_save_path_hook{nullptr};
+std::atomic<SaveCommitHook> g_save_commit_hook{nullptr};
 void slot_path(const std::string& sr, std::string* path, bool write) {
     if (sr.empty()) return;
     if (const SavePathHook h = g_save_path_hook.load()) h(sr, path, write);
@@ -425,7 +426,13 @@ std::shared_ptr<Service> make_filesystem(std::shared_ptr<Volume> v, std::string 
             rsp.push_object(make_dir(std::move(keep)));
             return 0;
         });
-        s.add_cmd(10, "Commit", [v, sr](Request&, Response&) -> uint32_t { return v->commit(); });
+        s.add_cmd(10, "Commit", [v, sr](Request&, Response&) -> uint32_t {
+            const uint32_t r = v->commit();
+            if (r == 0 && !sr.empty()) {
+                if (const SaveCommitHook h = g_save_commit_hook.load()) h(sr);
+            }
+            return r;
+        });
         s.add_cmd(11, "GetFreeSpaceSize", [v, sr](Request& req, Response& rsp) -> uint32_t {
             PATH_OR_FAIL(p, 0, false);
             const uint64_t cap = v->capacity();
@@ -1127,6 +1134,7 @@ void fs_reset() {
 }
 
 void set_save_path_hook(SavePathHook hook) { g_save_path_hook.store(hook); }
+void set_save_commit_hook(SaveCommitHook hook) { g_save_commit_hook.store(hook); }
 
 int save_move_pending(const std::string& host_root, const std::string& from, const std::string& to) {
     std::shared_ptr<Volume> v;

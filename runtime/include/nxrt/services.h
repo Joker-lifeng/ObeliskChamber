@@ -165,6 +165,9 @@ bool mods_set(const std::string& dir, bool romfs_on, bool exefs_on, std::string*
 // the game mounts its save data; nullptr removes it.
 using SavePathHook = void (*)(const std::string& host_root, std::string* path, bool write);
 void set_save_path_hook(SavePathHook hook);
+// Called on the committing guest thread after a journalled account save's Commit succeeds (outside the volume lock).
+using SaveCommitHook = void (*)(const std::string& host_root);
+void set_save_commit_hook(SaveCommitHook hook);
 // For a save path hook: the account save in `host_root` (the folder the hook was given) hands its uncommitted changes below `from`
 // ("/001") to `to` ("/002"), so the game's next commit applies them there and `from` keeps its last committed state (fs::Volume::
 // move_pending). Returns the number of changes moved, 0 when nothing was pending or the save is not mounted, -1 on failure (nothing

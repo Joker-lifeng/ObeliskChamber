@@ -91,8 +91,12 @@ constexpr auto kPrompt = std::chrono::minutes(30);    // and, once it was, for t
 enum Kind { kNone, kContinue, kNewGame, kDelete, kSave };
 enum Pending { kPendNone, kPendSave };
 
+constexpr const char* kAutoSlot = "auto";           // dedicated working / auto-save folder ([fefw] dedicated_auto_slot)
+constexpr const char* kAutoStashDir = "auto.before_new";   // previous auto slot stashed while a New Game has not saved yet
 uint64_t g_base = 0;
 bool g_on = true, g_hooked = false, g_failed = false;
+bool g_dedicated_auto = true;    // [fefw] dedicated_auto_slot: auto-saves stay in "auto", manual slots are read-only snapshots
+std::string g_seed_slot = "000"; // legacy [fefw] save_slot read at start (seeds "auto" once on first upgrade)
 bool g_tc_ok = false;   // [fefw] title_continue: SetCurrent is where it was expected
 bool g_global_ok = false;        // [fefw] reread_global, and the game's Global read is where it was expected
 std::atomic<bool> g_global_stale{false};   // the slot in use changed to another playthrough: Global is read again (global_frame)
@@ -102,7 +106,8 @@ constexpr size_t kNoteMax = 40;  // characters
 
 std::mutex g_mu;                 // everything below: the game's threads (the path hook) and its main thread (the menus)
 std::string g_root;              // the account save's host folder (UTF-8), known from the first path the game asks for
-std::string g_active = "000";    // the folder the game's "000" means
+std::string g_active = "000";    // the folder the game's "000" means ("auto" when dedicated_auto_slot is on)
+std::string g_title_slot = "auto"; // dedicated_auto: the slot shown on the title's Continue / Delete Save
 std::string g_before_new;        // the slot in use before New Game moved to an empty one (Continue goes back to it)
 bool g_had_save = false;         // the slot in use was seen with a save: when it has none any more, it was deleted
 Pending g_pending = kPendNone;   // what the game's next write to the save does first
@@ -115,7 +120,15 @@ bool g_close_list = false;              // a save to another slot is done: the l
 std::string g_new_row;                  // the Save tab's New Slot folder when the list was opened
 bool g_prompt_made = false;             // "<root>/prompt" may exist (prompt_drop removes it)
 Clock::time_point g_written_at{};       // the game's last write to the save
-std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing for the Load list
+std::string g_load_slot;               // the slot whose save the game's Continue prompt is showing
+bool g_load_from_list = false;         // true when g_load_slot came from the + menu's Load tab (prompt_yes closes the list)
+bool g_snapshot_armed = false;         // dedicated_auto: a manual Save is in flight; copy "auto" -> g_snapshot_target on commit
+bool g_snapshot_bak_done = false;      // dedicated_auto: target's pre-save folder was already moved to <target>.bak
+bool g_snapshot_synced = false;        // dedicated_auto: at least one commit synced "auto" -> g_snapshot_target
+Clock::time_point g_snapshot_first_at{};
+std::string g_snapshot_target;         // dedicated_auto: manual slot receiving the snapshot
+bool g_new_game_stashed = false;       // dedicated_auto: New Game stashed the previous "auto" folder in kAutoStashDir
+std::string g_delete_slot;             // dedicated_auto: slot currently targeted by Delete Save
 std::atomic<uint64_t> g_writes{0};     // the game's writes to its save so far (saveslot_writes)
 std::vector<std::string> g_cache;      // the slots, for the labels
 Clock::time_point g_cache_at;
@@ -146,24 +159,34 @@ void pass(::Ctx* c, uint64_t fn) {
 std::string describe_by_files(const std::string& slot);
 
 // ---- the folders (g_mu held) -------------------------------------------------------------------------------------------------------------
-bool slot_name(const std::string& s) { return s.size() == 3 && std::all_of(s.begin(), s.end(), [](char ch) { return ch >= '0' && ch <= '9'; }); }
+bool manual_slot_name(const std::string& s) {
+    return s.size() == 3 && std::all_of(s.begin(), s.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+}
+bool is_auto_slot(const std::string& s) { return s == kAutoSlot; }
+bool slot_name(const std::string& s) { return manual_slot_name(s) || (g_dedicated_auto && is_auto_slot(s)); }
 stdfs::path root_path() { return stdfs::path(std::u8string(g_root.begin(), g_root.end())); }      // g_root is UTF-8
 stdfs::path dir_of(const std::string& slot) { return root_path() / slot; }
 bool has_save(const std::string& slot) {
     std::error_code ec;
     return stdfs::is_regular_file(dir_of(slot) / "Auto", ec);
 }
-// The folders that hold a save (an Auto file), in order.
-std::vector<std::string> scan() {
+// The numbered manual slot folders ("000".."999") that hold a save, in order.
+std::vector<std::string> scan_manual() {
     std::vector<std::string> out;
     if (g_root.empty()) return out;
     std::error_code ec;
     for (stdfs::directory_iterator it(root_path(), ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_directory(ec)) continue;
         const std::string name = it->path().filename().string();
-        if (slot_name(name) && has_save(name)) out.push_back(name);
+        if (manual_slot_name(name) && has_save(name)) out.push_back(name);
     }
     std::sort(out.begin(), out.end());
+    return out;
+}
+// The folders that hold a save (an Auto file), in order. With dedicated_auto_slot, "auto" comes first when it holds a save.
+std::vector<std::string> scan() {
+    std::vector<std::string> out = scan_manual();
+    if (g_dedicated_auto && !g_root.empty() && has_save(kAutoSlot)) out.insert(out.begin(), kAutoSlot);
     return out;
 }
 const std::vector<std::string>& slots() {
@@ -191,8 +214,10 @@ void set_active(const std::string& slot) {
     g_global_stale = true;      // another playthrough's Global is in memory (a save moved to another slot clears this: apply_pending)
     g_had_save = !g_root.empty() && has_save(slot);
     g_cache_ok = false;
-    std::string err;
-    if (!config_write("fefw", "save_slot", slot, &err)) NXLOG_W(kTag, "cannot write [fefw] save_slot: %s", err.c_str());
+    if (!g_dedicated_auto) {
+        std::string err;
+        if (!config_write("fefw", "save_slot", slot, &err)) NXLOG_W(kTag, "cannot write [fefw] save_slot: %s", err.c_str());
+    }
 }
 // ---- notes (#277) ---------------------------------------------------------------------------------------------------------------------
 constexpr const char* kNoteFile = "note.txt";
@@ -521,18 +546,265 @@ std::string describe_by_files(const std::string& slot) {
     return out;
 }
 
+// Moves `dir` aside as `<base>.old-N` when it exists. Returns true when `dir` is gone (or did not exist). g_mu held.
+bool move_aside_old(const stdfs::path& dir, const std::string& base) {
+    std::error_code ec;
+    if (!stdfs::exists(dir, ec)) return true;
+    stdfs::path aside;
+    for (int n = 1; n < 1000; ++n) {
+        aside = root_path() / (base + ".old-" + std::to_string(n));
+        if (!stdfs::exists(aside, ec)) break;
+    }
+    ec.clear();
+    stdfs::rename(dir, aside, ec);
+    if (ec) {
+        NXLOG_W(kTag, "cannot set aside %s as %s (%s)", dir.filename().string().c_str(), aside.filename().string().c_str(), ec.message().c_str());
+        return false;
+    }
+    NXLOG_I(kTag, "set aside %s as %s", dir.filename().string().c_str(), aside.filename().string().c_str());
+    return true;
+}
+
+// Copies slot `src_slot` into `dst_slot` (without note.txt; hero.txt goes along). When `preserve_bak` is true and `dst_slot` already
+// exists, its previous contents are moved to `<dst_slot>.bak` first and restored if the copy fails. g_mu held.
+bool copy_slot_folder(const std::string& src_slot, const std::string& dst_slot, bool preserve_bak) {
+    if (src_slot == dst_slot) return true;
+    const stdfs::path src = dir_of(src_slot), dst = dir_of(dst_slot);
+    std::error_code ec;
+    if (!preserve_bak && stdfs::exists(dst, ec)) {
+        const stdfs::path tmp = root_path() / (dst_slot + ".tmp");
+        stdfs::remove_all(tmp, ec);
+        ec.clear();
+        if (stdfs::exists(src, ec)) stdfs::copy(src, tmp, stdfs::copy_options::recursive, ec);
+        else stdfs::create_directories(tmp, ec);
+        if (ec) {
+            NXLOG_W(kTag, "cannot stage copy from slot %s to %s (%s)", src_slot.c_str(), dst_slot.c_str(), ec.message().c_str());
+            stdfs::remove_all(tmp, ec);
+            return false;
+        }
+        stdfs::remove(tmp / kNoteFile, ec);
+        ec.clear();
+        stdfs::remove_all(dst, ec);
+        if (ec) {
+            NXLOG_W(kTag, "cannot replace slot %s (%s)", dst_slot.c_str(), ec.message().c_str());
+            stdfs::remove_all(tmp, ec);
+            return false;
+        }
+        stdfs::rename(tmp, dst, ec);
+        if (ec) {
+            NXLOG_W(kTag, "cannot move staged copy into slot %s (%s)", dst_slot.c_str(), ec.message().c_str());
+            return false;
+        }
+        return true;
+    }
+    const stdfs::path bak = root_path() / (dst_slot + ".bak");
+    bool had_old = false;
+    auto undo = [&] {
+        std::error_code e;
+        stdfs::remove_all(dst, e);
+        if (had_old) stdfs::rename(bak, dst, e);
+        if (e) NXLOG_W(kTag, "slot %s could not be put back (%s): its old contents are in %s", dst_slot.c_str(), e.message().c_str(), bak.string().c_str());
+    };
+    ec.clear();
+    if (preserve_bak && stdfs::exists(dst, ec)) {
+        stdfs::remove_all(bak, ec);
+        ec.clear();
+        stdfs::rename(dst, bak, ec);
+        if (ec) {
+            NXLOG_W(kTag, "cannot set aside the old slot %s (%s)", dst_slot.c_str(), ec.message().c_str());
+            return false;
+        }
+        had_old = true;
+    }
+    ec.clear();
+    if (stdfs::exists(src, ec)) stdfs::copy(src, dst, stdfs::copy_options::recursive, ec);
+    else stdfs::create_directories(dst, ec);
+    if (ec) {
+        NXLOG_W(kTag, "cannot copy slot %s to %s (%s)", src_slot.c_str(), dst_slot.c_str(), ec.message().c_str());
+        undo();
+        return false;
+    }
+    stdfs::remove(dst / kNoteFile, ec);
+    return true;
+}
+
+// Dedicated auto slot: on first upgrade with existing manual slots and no "auto" folder yet, seed "auto" from the previous active slot
+// (or the first manual slot) without modifying the source slot. g_mu held.
+void seed_auto_slot_if_needed() {
+    g_active = kAutoSlot;
+    if (!has_save(kAutoSlot)) {
+        std::string seed;
+        if (manual_slot_name(g_seed_slot) && has_save(g_seed_slot)) seed = g_seed_slot;
+        else if (const std::vector<std::string> manual = scan_manual(); !manual.empty()) seed = manual.front();
+        if (!seed.empty()) {
+            if (copy_slot_folder(seed, kAutoSlot, false))
+                NXLOG_I(kTag, "dedicated auto slot: seeded %s from slot %s (slot %s kept untouched)", kAutoSlot, seed.c_str(), seed.c_str());
+            else
+                NXLOG_W(kTag, "dedicated auto slot: failed to seed %s from slot %s", kAutoSlot, seed.c_str());
+        }
+    }
+    const std::vector<std::string> all = scan();
+    g_title_slot = has_save(kAutoSlot) ? std::string(kAutoSlot) : (all.empty() ? std::string(kAutoSlot) : all.front());
+    g_had_save = has_save(kAutoSlot);
+    g_cache_ok = false;
+}
+
+// Dedicated auto slot: once a New Game writes its first real save into "auto", archive the stashed pre-New-Game auto folder as auto.old-N.
+void archive_stashed_auto() {
+    if (!g_new_game_stashed || g_root.empty()) return;
+    move_aside_old(root_path() / kAutoStashDir, kAutoSlot);
+    g_new_game_stashed = false;
+}
+
+// Dedicated auto slot: if the player backed out of New Game before saving, put the stashed "auto" folder back. g_mu held.
+void restore_stashed_auto() {
+    if (!g_new_game_stashed || g_root.empty() || has_save(kAutoSlot)) return;
+    const stdfs::path stash = root_path() / kAutoStashDir;
+    std::error_code ec;
+    if (!stdfs::is_regular_file(stash / "Auto", ec)) {
+        g_new_game_stashed = false;
+        return;
+    }
+    stdfs::remove_all(dir_of(kAutoSlot), ec);
+    ec.clear();
+    stdfs::rename(stash, dir_of(kAutoSlot), ec);
+    if (ec) {
+        NXLOG_W(kTag, "New Game cancel: cannot restore %s from %s (%s)", kAutoSlot, kAutoStashDir, ec.message().c_str());
+        return;
+    }
+    g_new_game_stashed = false;
+    g_had_save = true;
+    g_global_stale = true;
+    g_title_slot = kAutoSlot;
+    g_cache_ok = false;
+    NXLOG_I(kTag, "New Game cancelled before saving: restored previous %s slot", kAutoSlot);
+}
+
 // A slot without a save cannot be continued or deleted: after a New Game that was backed out of, the slot before it is in use again.
 void back_to_saved() {
-    if (g_root.empty() || has_save(g_active)) return;
+    if (g_root.empty()) return;
+    if (g_dedicated_auto) {
+        restore_stashed_auto();
+        if (!has_save(g_title_slot)) {
+            const std::vector<std::string> all = scan();
+            g_title_slot = all.empty() ? std::string(kAutoSlot) : all.front();
+        }
+        return;
+    }
+    if (has_save(g_active)) return;
     if (!g_before_new.empty() && has_save(g_before_new)) set_active(g_before_new);
     else if (const std::vector<std::string> all = scan(); !all.empty()) set_active(all.front());
 }
 // The slot Continue and Delete Save stand for.
 std::string loadable() {
+    if (g_dedicated_auto) {
+        if (has_save(g_title_slot)) return g_title_slot;
+        const std::vector<std::string>& all = slots();
+        return all.empty() ? std::string(kAutoSlot) : all.front();
+    }
     if (has_save(g_active)) return g_active;
     if (!g_before_new.empty() && has_save(g_before_new)) return g_before_new;
     const std::vector<std::string>& all = slots();
     return all.empty() ? g_active : all.front();
+}
+
+// Dedicated auto slot: prepares `slot` to be loaded. Loading a manual slot clones it into "auto" (backing up the previous "auto" to
+// auto.bak) so future auto-saves overwrite only "auto" and the manual slot remains untouched. g_mu held.
+bool prepare_load_slot(const std::string& slot) {
+    if (!g_dedicated_auto) {
+        set_active(slot);
+        return true;
+    }
+    g_pending = kPendNone;
+    g_snapshot_armed = false;
+    g_delete_slot.clear();
+    if (is_auto_slot(slot)) {
+        restore_stashed_auto();
+        g_active = kAutoSlot;
+        g_title_slot = kAutoSlot;
+        return has_save(kAutoSlot);
+    }
+    if (!manual_slot_name(slot) || !has_save(slot) || g_root.empty()) return false;
+    if (g_new_game_stashed) archive_stashed_auto();
+    if (!copy_slot_folder(slot, kAutoSlot, has_save(kAutoSlot))) {
+        NXLOG_W(kTag, "Load: failed to clone slot %s into %s", slot.c_str(), kAutoSlot);
+        return false;
+    }
+    g_active = kAutoSlot;
+    g_title_slot = kAutoSlot;
+    g_had_save = true;
+    g_global_stale = true;
+    g_hero_trusted = true;
+    g_cache_ok = false;
+    NXLOG_I(kTag, "Load: cloned slot %s into %s (slot %s remains protected)", slot.c_str(), kAutoSlot, slot.c_str());
+    return true;
+}
+
+// Dedicated auto slot: arms the post-commit snapshot when the game begins writing a manual Save. g_mu held.
+void arm_dedicated_snapshot() {
+    const std::string target = g_target;
+    g_pending = kPendNone;
+    const auto now = Clock::now();
+    if (now > g_deadline && (!optmenu_prompt_up() || now > g_deadline + std::chrono::hours(3))) {
+        NXLOG_I(kTag, "the slot picked for Save (%s) was not used in time: this save stays in %s", target.c_str(), kAutoSlot);
+        return;
+    }
+    if (g_root.empty() || is_auto_slot(target) || !manual_slot_name(target)) return;
+    g_snapshot_armed = true;
+    g_snapshot_bak_done = false;
+    g_snapshot_synced = false;
+    g_snapshot_first_at = {};
+    g_snapshot_target = target;
+    NXLOG_I(kTag, "Save: armed post-commit snapshot from %s to slot %s", kAutoSlot, target.c_str());
+}
+
+// Dedicated auto slot: snapshots the committed "auto" folder into the picked manual slot (falling back to the next free slot if the first
+// attempt fails). g_active stays "auto". g_mu held.
+std::string finish_dedicated_snapshot() {
+    if (!g_snapshot_armed || g_root.empty() || !has_save(kAutoSlot)) return {};
+    const auto now = Clock::now();
+    if (g_snapshot_synced && now - g_snapshot_first_at > std::chrono::seconds(3)) {
+        g_snapshot_armed = false;
+        return {};
+    }
+    const bool preserve_bak = !g_snapshot_bak_done;
+    if (copy_slot_folder(kAutoSlot, g_snapshot_target, preserve_bak)) {
+        if (!g_snapshot_synced) g_snapshot_first_at = now;
+        g_snapshot_bak_done = true;
+        g_snapshot_synced = true;
+        g_cache_ok = false;
+        g_written_at = now;
+        g_close_list = true;
+        NXLOG_I(kTag, "Save: snapshot copied from %s to slot %s (%s remains in use)", kAutoSlot, g_snapshot_target.c_str(), kAutoSlot);
+        return g_snapshot_target;
+    }
+    if (preserve_bak) {
+        const std::string failed_target = g_snapshot_target;
+        const std::string spare = next_free({failed_target});
+        if (!spare.empty() && copy_slot_folder(kAutoSlot, spare, true)) {
+            g_snapshot_target = spare;
+            g_snapshot_bak_done = true;
+            g_snapshot_synced = true;
+            g_snapshot_first_at = now;
+            g_cache_ok = false;
+            g_written_at = now;
+            g_close_list = true;
+            NXLOG_W(kTag, "Save: slot %s could not take this snapshot: copied to new slot %s instead (%s remains in use)",
+                    failed_target.c_str(), spare.c_str(), kAutoSlot);
+            return spare;
+        }
+        NXLOG_W(kTag, "Save: neither slot %s nor a new slot could take this snapshot; progress is safe in %s", failed_target.c_str(), kAutoSlot);
+        g_snapshot_armed = false;
+    }
+    return {};
+}
+
+// services::SaveCommitHook: runs on the committing thread right after Volume::commit() succeeds.
+void commit_hook(const std::string& host_root) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_dedicated_auto || !g_snapshot_armed) return;
+    if (g_root.empty()) g_root = host_root;
+    finish_dedicated_snapshot();
 }
 
 // What a slot picked for Save waits for: the game is about to write its save.
@@ -723,21 +995,30 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     if (log) NXLOG_I(kTag, "save %s %s (slot %s in use)", write ? "write" : "read", path->c_str(), g_active.c_str());
     if (g_root.empty()) {
         g_root = host_root;
-        // the slot of the last run, when it still holds a save; else the first that does
-        if (!has_save(g_active)) {
-            const std::vector<std::string> all = scan();
-            if (!all.empty()) set_active(all.front());
-            else if (g_active != "000") set_active("000");
+        if (g_dedicated_auto) {
+            seed_auto_slot_if_needed();
+        } else {
+            // the slot of the last run, when it still holds a save; else the first that does
+            if (!has_save(g_active)) {
+                const std::vector<std::string> all = scan();
+                if (!all.empty()) set_active(all.front());
+                else if (g_active != "000") set_active("000");
+            }
+            g_had_save = has_save(g_active);
         }
-        g_had_save = has_save(g_active);
         g_prompt_made = true;      // a box copy a crashed run left behind
         prompt_drop();
-        NXLOG_I(kTag, "save slots: %zu in %s, slot %s in use", scan().size(), g_root.c_str(), g_active.c_str());
+        NXLOG_I(kTag, "save slots: %zu in %s, slot %s in use%s", scan().size(), g_root.c_str(), g_active.c_str(),
+                g_dedicated_auto ? " (dedicated auto)" : "");
     }
-    // "/vNNN/...": slot NNN itself, whatever slot is in use (the Load list asks the game to show another slot's save)
-    if (path->size() >= 5 && (*path)[1] == 'v' && slot_name(path->substr(2, 3)) && (path->size() == 5 || (*path)[5] == '/')) {
-        path->erase(1, 1);
-        return;
+    // "/v<slot>/...": slot itself (3-digit NNN or "auto"), whatever slot is in use (the Load list and title Continue prompt)
+    if (path->size() >= 5 && (*path)[1] == 'v') {
+        const size_t slash = path->find('/', 2);
+        const size_t len = slash == std::string::npos ? path->size() - 2 : slash - 2;
+        if (slot_name(path->substr(2, len))) {
+            path->erase(1, 1);
+            return;
+        }
     }
     if (path->size() < 4 || path->compare(0, 4, "/000") != 0 || (path->size() > 4 && (*path)[4] != '/')) return;
     // [fefw] save_prompt_files (on; false: the box shows the save in use, as the game does): the box above the Save list's prompt and
@@ -771,9 +1052,17 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
         }
     }
     if (write && path->size() > 4 && path->compare(4, std::string::npos, "/Global") != 0) {      // the game is writing its save
-        if (g_pending != kPendNone) apply_pending();
-        g_before_new.clear();        // the slot in use is the one to stay with
-        keep_hero_name();
+        if (g_dedicated_auto) {
+            if (g_delete_slot.empty()) {
+                if (g_pending != kPendNone) arm_dedicated_snapshot();
+                archive_stashed_auto();
+                keep_hero_name();
+            }
+        } else {
+            if (g_pending != kPendNone) apply_pending();
+            g_before_new.clear();        // the slot in use is the one to stay with
+            keep_hero_name();
+        }
     }
     if (write) {
         g_cache_ok = false;
@@ -784,8 +1073,42 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
     // that the game goes back into its title sequence and, finding no save, starts a new game. Another slot with a save takes over, so the
     // title comes up with Continue. (A slot New Game just moved to never had a save: it stays in use.)
     if (!write && *path == "/000/Auto") {
-        if (has_save(g_active)) g_had_save = true;
-        else if (g_had_save) {
+        if (g_dedicated_auto) {
+            if (!g_delete_slot.empty()) {
+                if (!has_save(g_delete_slot)) {
+                    const std::string gone = g_delete_slot;
+                    g_delete_slot.clear();
+                    std::error_code ec;
+                    stdfs::remove(dir_of(gone) / kNoteFile, ec);
+                    stdfs::remove(dir_of(gone) / kHeroFile, ec);
+                    g_cache_ok = false;
+                    if (is_auto_slot(gone)) g_had_save = false;
+                    const std::vector<std::string> all = scan();
+                    g_title_slot = all.empty() ? std::string(kAutoSlot) : all.front();
+                    NXLOG_I(kTag, "slot %s was deleted: title selection is %s", gone.c_str(), g_title_slot.c_str());
+                }
+            } else if (has_save(kAutoSlot)) {
+                g_had_save = true;
+            } else if (g_had_save) {
+                std::error_code ec;
+                stdfs::remove(dir_of(kAutoSlot) / kNoteFile, ec);
+                stdfs::remove(dir_of(kAutoSlot) / kHeroFile, ec);
+                g_had_save = false;
+                g_cache_ok = false;
+                const std::vector<std::string> all = scan();
+                g_title_slot = all.empty() ? std::string(kAutoSlot) : all.front();
+                NXLOG_I(kTag, "slot %s was deleted: title selection is %s", kAutoSlot, g_title_slot.c_str());
+            }
+            if (g_delete_slot.empty() && !has_save(kAutoSlot) && !g_new_game_stashed) {
+                const std::string fallback = loadable();
+                if (!is_auto_slot(fallback) && has_save(fallback)) {
+                    path->replace(1, 3, fallback);
+                    return;
+                }
+            }
+        } else if (has_save(g_active)) {
+            g_had_save = true;
+        } else if (g_had_save) {
             std::error_code ec;
             stdfs::remove(dir_of(g_active) / kNoteFile, ec);   // the note goes with the save
             stdfs::remove(dir_of(g_active) / kHeroFile, ec);   // and so does the hero's name
@@ -799,7 +1122,8 @@ void path_hook(const std::string& host_root, std::string* path, bool write) {
             } else NXLOG_I(kTag, "slot %s was deleted and no other slot holds a save", g_active.c_str());
         }
     }
-    if (g_active != "000") path->replace(1, 3, g_active);
+    const std::string& target_dir = (g_dedicated_auto && !g_delete_slot.empty()) ? g_delete_slot : g_active;
+    if (target_dir != "000") path->replace(1, 3, target_dir);
 }
 
 // ---- the game's entries -------------------------------------------------------------------------------------------------------------------
@@ -891,31 +1215,46 @@ void get_text(::Ctx* c) {
         static const char* const names[] = {"", "Continue", "New Game", "Delete Save", "Save"};
         NXLOG_I(kTag, "%s drawn: %zu slot(s) with a save, slot %s in use", names[k], n, g_active.c_str());
     }
-    if ((k == kContinue || k == kDelete) && n >= 2) std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, loadable().c_str());
-    else if (k == kNewGame && n >= 1) std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, next_free().c_str());
-    else if (k == kSave && g_pending == kPendSave && Clock::now() <= g_deadline)
-        std::snprintf(out, sizeof g_text[0], "%.100s [%sSlot %s]", own, has_save(g_target) ? "" : "New ", g_target.c_str());
-    else return;
+    if ((k == kContinue || k == kDelete) && n >= 2) {
+        const std::string cur = loadable();
+        if (is_auto_slot(cur)) std::snprintf(out, sizeof g_text[0], "%.100s [Auto]", own);
+        else std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, cur.c_str());
+    } else if (k == kNewGame && n >= 1) {
+        if (g_dedicated_auto) std::snprintf(out, sizeof g_text[0], "%.100s [Auto]", own);
+        else std::snprintf(out, sizeof g_text[0], "%.100s [Slot %s]", own, next_free().c_str());
+    } else if (k == kSave && g_pending == kPendSave && Clock::now() <= g_deadline) {
+        if (is_auto_slot(g_target)) std::snprintf(out, sizeof g_text[0], "%.100s [Auto]", own);
+        else std::snprintf(out, sizeof g_text[0], "%.100s [%sSlot %s]", own, has_save(g_target) ? "" : "New ", g_target.c_str());
+    } else return;
     c->x[0] = reinterpret_cast<uint64_t>(out);
 }
 
-// slots 39 / 40 of Continue and Delete Save: the next / previous slot becomes the one in use
+// slots 39 / 40 of Continue and Delete Save: the next / previous slot becomes the one in use (or title selection with dedicated_auto_slot)
 void step(::Ctx* c, int dir) {
     const uint64_t item = c->x[0];
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        if (g_dedicated_auto) back_to_saved();
         const std::vector<std::string> all = scan();
         if (all.size() < 2) NXLOG_I(kTag, "left / right on a slot entry: %zu slot(s) with a save in %s, nothing to change to", all.size(), g_root.c_str());
         if (kind_of(item) != kNone && all.size() >= 2) {
-            back_to_saved();
-            const auto it = std::find(all.begin(), all.end(), g_active);
+            if (!g_dedicated_auto) back_to_saved();
+            const std::string& cur = g_dedicated_auto ? g_title_slot : g_active;
+            const auto it = std::find(all.begin(), all.end(), cur);
             const size_t n = all.size(), at = it == all.end() ? 0 : static_cast<size_t>(it - all.begin());
             g_pending = kPendNone;
+            g_delete_slot.clear();
             prompt_drop();      // a box read armed for the slot before (a title prompt that showed no box) is not this slot's
-            set_active(all[(at + n + (dir > 0 ? 1 : n - 1)) % n]);
+            const std::string picked = all[(at + n + (dir > 0 ? 1 : n - 1)) % n];
+            if (g_dedicated_auto) {
+                g_title_slot = picked;
+                NXLOG_I(kTag, "title selection: slot %s (auto remains in use)", g_title_slot.c_str());
+            } else {
+                set_active(picked);
+                NXLOG_I(kTag, "slot %s in use", g_active.c_str());
+            }
             changed = true;
-            NXLOG_I(kTag, "slot %s in use", g_active.c_str());
         }
     }
     if (changed) redraw(c, item);
@@ -928,70 +1267,119 @@ void on_saved_slot() {
     std::lock_guard<std::mutex> lk(g_mu);
     g_hero_trusted = true;              // Continue / Delete: the name comes back from the slot's own save
     g_pending = kPendNone;
+    g_snapshot_armed = false;
+    g_delete_slot.clear();
     g_load_slot.clear();
+    g_load_from_list = false;
     back_to_saved();
 }
 bool title_prompt(::Ctx* c, uint64_t item);
 void continue_acall(::Ctx* c) {
     on_saved_slot();
     if (title_prompt(c, c->x[0])) return;
+    if (g_dedicated_auto) {
+        std::lock_guard<std::mutex> lk(g_mu);
+        prepare_load_slot(loadable());
+    }
     pass(c, g_base + kContinueA);
 }
 void continue_new_acall(::Ctx* c) {
     on_saved_slot();
+    if (g_dedicated_auto) {
+        std::lock_guard<std::mutex> lk(g_mu);
+        prepare_load_slot(loadable());
+    }
     pass(c, g_base + kContinueNewA);
 }
 void delete_acall(::Ctx* c) {
     on_saved_slot();
+    if (g_dedicated_auto) {
+        std::lock_guard<std::mutex> lk(g_mu);
+        const std::string victim = loadable();
+        if (has_save(victim)) {
+            g_delete_slot = victim;
+            NXLOG_I(kTag, "Delete Save: targeting slot %s", victim.c_str());
+        }
+    }
     pass(c, g_base + kDeleteA);
 }
-// New Game: the next free folder is in use from here on. Backing out leaves an empty folder that the next New Game takes again; Continue
-// goes back to the slot before it. The folder starts empty, as the console's save does after Delete Save: each slot is a playthrough of its
-// own. Up to 0.3.4 it got a copy of the Global file of the slot in use, which says which routes are done and that Part 2 is open, but none of
-// the Route_* files: Part 2 then started with no route data and went back to the Strife Obelisk, and Part 1 showed no characters (#292).
-// [fefw] new_game_global = true keeps that copy. Files left in the folder without a save are set aside first (<slot>.old-N).
+// New Game: the next free folder is in use from here on (or a fresh "auto" folder when dedicated_auto_slot is on, with the previous
+// "auto" stashed in auto.before_new so backing out restores it cleanly). Backing out leaves an empty folder; Continue goes back to the
+// saved slot. The folder starts empty, as the console's save does after Delete Save: each slot is a playthrough of its own (#292).
+// [fefw] new_game_global = true keeps the Global copy. Files left in the folder without a save are set aside first (<slot>.old-N).
 void newgame_acall(::Ctx* c) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
+        g_snapshot_armed = false;
+        g_delete_slot.clear();
         g_load_slot.clear();
-        const std::string target = g_root.empty() ? g_active : next_free();
-        if (target.empty()) {      // 000 to 999 all hold a save: New Game would play over one
-            NXLOG_W(kTag, "New Game: every slot from 000 to 999 holds a save; delete one first");
-            c->x[0] = 0;
-            return;
-        }
-        g_hero_trusted = false;                          // the name in memory is the last playthrough's until shown otherwise
-        g_hero_at_new_game = hero_in_memory();
-        if (!g_root.empty()) {
-            const stdfs::path src = dir_of(g_active), dst = dir_of(target);
-            std::error_code ec;
-            // Files left in a folder without a save (an earlier New Game backed out of, a save deleted by hand: Global, Chapter_*, Route_*,
-            // note.txt, hero.txt) are not this game's: the folder is set aside whole as <slot>.old-N, and the new game starts empty.
-            bool leftovers = false;
-            for (stdfs::directory_iterator it(dst, ec), end; !ec && it != end; it.increment(ec)) leftovers = true;
-            ec.clear();
-            if (leftovers) {
-                stdfs::path aside;
-                for (int n = 1; n < 1000; ++n) {
-                    aside = root_path() / (target + ".old-" + std::to_string(n));
-                    if (!stdfs::exists(aside, ec)) break;
-                }
-                stdfs::rename(dst, aside, ec);
-                if (ec) NXLOG_W(kTag, "New Game: slot %s holds files of an earlier game that cannot be set aside (%s)", target.c_str(), ec.message().c_str());
-                else NXLOG_I(kTag, "New Game: slot %s held files of an earlier game, set aside as %s", target.c_str(), aside.filename().string().c_str());
+        g_load_from_list = false;
+        if (g_dedicated_auto) {
+            g_hero_trusted = false;
+            g_hero_at_new_game = hero_in_memory();
+            if (!g_root.empty()) {
+                const stdfs::path dst = dir_of(kAutoSlot);
+                const stdfs::path stash = root_path() / kAutoStashDir;
+                std::error_code ec;
+                bool has_any = false;
+                for (stdfs::directory_iterator it(dst, ec), end; !ec && it != end; it.increment(ec)) has_any = true;
                 ec.clear();
+                if (has_any) {
+                    const bool had_auto_save = has_save(kAutoSlot);
+                    if (stdfs::exists(stash, ec)) move_aside_old(stash, kAutoSlot);
+                    ec.clear();
+                    stdfs::rename(dst, stash, ec);
+                    if (ec) {
+                        NXLOG_W(kTag, "New Game: cannot stash %s (%s)", kAutoSlot, ec.message().c_str());
+                    } else {
+                        g_new_game_stashed = had_auto_save;
+                        NXLOG_I(kTag, "New Game: stashed previous %s in %s", kAutoSlot, kAutoStashDir);
+                    }
+                    ec.clear();
+                }
+                stdfs::create_directories(dst, ec);
+                if (!ec) {
+                    static const bool copy_global = config_get_bool("fefw", "new_game_global", false);
+                    if (copy_global && stdfs::exists(stash / "Global", ec) && !stdfs::exists(dst / "Global", ec))
+                        stdfs::copy_file(stash / "Global", dst / "Global", ec);
+                }
+                g_active = kAutoSlot;
+                g_had_save = false;
+                g_global_stale = true;
+                g_cache_ok = false;
+                NXLOG_I(kTag, "New Game: fresh %s slot in use", kAutoSlot);
             }
-            stdfs::create_directories(dst, ec);
-            if (ec) NXLOG_W(kTag, "cannot make slot %s (%s): the new game uses slot %s", target.c_str(), ec.message().c_str(), g_active.c_str());
-            else if (target != g_active) {
-                static const bool copy_global = config_get_bool("fefw", "new_game_global", false);
-                if (copy_global && stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
-                if (has_save(g_active)) g_before_new = g_active;
-                set_active(target);
-                NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
+        } else {
+            const std::string target = g_root.empty() ? g_active : next_free();
+            if (target.empty()) {      // 000 to 999 all hold a save: New Game would play over one
+                NXLOG_W(kTag, "New Game: every slot from 000 to 999 holds a save; delete one first");
+                c->x[0] = 0;
+                return;
             }
-            g_global_stale = true;      // a new game starts from the boot state, also in the slot already in use (after Delete Save)
+            g_hero_trusted = false;                          // the name in memory is the last playthrough's until shown otherwise
+            g_hero_at_new_game = hero_in_memory();
+            if (!g_root.empty()) {
+                const stdfs::path src = dir_of(g_active), dst = dir_of(target);
+                std::error_code ec;
+                // Files left in a folder without a save (an earlier New Game backed out of, a save deleted by hand: Global, Chapter_*, Route_*,
+                // note.txt, hero.txt) are not this game's: the folder is set aside whole as <slot>.old-N, and the new game starts empty.
+                bool leftovers = false;
+                for (stdfs::directory_iterator it(dst, ec), end; !ec && it != end; it.increment(ec)) leftovers = true;
+                ec.clear();
+                if (leftovers) move_aside_old(dst, target);
+                ec.clear();
+                stdfs::create_directories(dst, ec);
+                if (ec) NXLOG_W(kTag, "cannot make slot %s (%s): the new game uses slot %s", target.c_str(), ec.message().c_str(), g_active.c_str());
+                else if (target != g_active) {
+                    static const bool copy_global = config_get_bool("fefw", "new_game_global", false);
+                    if (copy_global && stdfs::exists(src / "Global", ec) && !stdfs::exists(dst / "Global", ec)) stdfs::copy_file(src / "Global", dst / "Global", ec);
+                    if (has_save(g_active)) g_before_new = g_active;
+                    set_active(target);
+                    NXLOG_I(kTag, "New Game: slot %s in use", target.c_str());
+                }
+                g_global_stale = true;      // a new game starts from the boot state, also in the slot already in use (after Delete Save)
+            }
         }
     }
     pass(c, g_base + kNewGameA);
@@ -1033,8 +1421,8 @@ const auto& kSaveNo = g_build.saveslot.kSaveNo;
 constexpr int kFnInvoke = 6;
 constexpr uint32_t kSeqLoad = 32, kPickRefused = 1, kPickDialog = 12, kPickRedraw = 13, kPickNothing = 0;
 constexpr auto kLoadConfirm = std::chrono::seconds(6);
-std::vector<std::string> g_rows;     // the Save tab's rows when the list was opened (main thread): the first free folder, then the slots
-int g_load_rows = 0;                 // the Load tab's: the slots (g_rows without its first)
+std::vector<std::string> g_save_rows;     // Save tab rows when the list was opened (main thread): New Slot, then saved slots
+std::vector<std::string> g_load_rows_vec; // Load tab rows when the list was opened (main thread): saved slots ("auto" first when dedicated)
 std::string g_row_active;
 uint64_t g_save_item = 0;
 int g_load_armed = -1;               // load_direct: the Load row that was pressed once
@@ -1043,12 +1431,14 @@ bool g_load_ok = false;              // the functions a load needs are there
 bool g_prompt_ok = false;            // and the game's Continue prompt can be used for it
 uint64_t g_prompt_no = 0;            // the game's own "No"
 
-int save_rows() { return static_cast<int>(g_rows.size()); }
+int save_rows() { return static_cast<int>(g_save_rows.size()); }
+int load_rows() { return static_cast<int>(g_load_rows_vec.size()); }
 bool is_load_row(int i) { return i >= save_rows(); }
 // The slot behind a row: empty for a row that is not there.
 std::string row_slot(int i) {
-    const int at = is_load_row(i) ? i - save_rows() + 1 : i;      // the Load tab has no row for the free folder
-    return at >= 0 && at < save_rows() && i < save_rows() + g_load_rows ? g_rows[static_cast<size_t>(at)] : std::string();
+    if (!is_load_row(i)) return i >= 0 && i < save_rows() ? g_save_rows[static_cast<size_t>(i)] : std::string();
+    const int at = i - save_rows();
+    return at >= 0 && at < load_rows() ? g_load_rows_vec[static_cast<size_t>(at)] : std::string();
 }
 int row_page(int i) { return is_load_row(i) ? 1 : 0; }
 void row_label(int i, char* out, size_t n) {
@@ -1067,6 +1457,11 @@ void row_label(int i, char* out, size_t n) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         note = read_note(slot);
+    }
+    if (is_auto_slot(slot)) {
+        if (note.empty()) std::snprintf(out, n, "Auto Save%s", slot == g_row_active ? " (in use)" : "");
+        else std::snprintf(out, n, "Auto Save%s: %s", slot == g_row_active ? "*" : "", utf8_cut(note, 24).c_str());
+        return;
     }
     if (note.empty()) std::snprintf(out, n, "Slot %s%s", slot.c_str(), slot == g_row_active ? " (in use)" : "");
     else std::snprintf(out, n, "Slot %s%s: %s", slot.c_str(), slot == g_row_active ? "*" : "", utf8_cut(note, 28).c_str());
@@ -1096,6 +1491,19 @@ void row_help(int i, char* out, size_t n) {
     std::string at = when.empty() ? std::string() : "Saved " + when + ".";
     if (saved && g_notes && services::swkbdui::prompt_enabled()) at = (note.empty() ? std::string() : "\"" + utf8_cut(note, 40) + "\"  ") + at + "  \xEE\x83\xA3 Note";
     if (!at.empty()) at += "\n";
+    if (g_dedicated_auto) {
+        if (is_load_row(i)) {
+            if (is_auto_slot(slot)) std::snprintf(out, n, "%sLoads the Auto Save slot.\nProgress since your last save is lost.", at.c_str());
+            else std::snprintf(out, n, "%sLoads this slot into Auto Save (this slot stays unchanged).\nProgress since your last save is lost.", at.c_str());
+        } else if (!saved) {
+            std::snprintf(out, n, "Saves a snapshot to a new slot.\nAuto-saves stay in Auto Save.");
+        } else if (is_auto_slot(slot)) {
+            std::snprintf(out, n, "%sSaves to the Auto Save slot.", at.c_str());
+        } else {
+            std::snprintf(out, n, "%sSaves a snapshot over this slot (old copy in .bak).\nAuto-saves stay in Auto Save.", at.c_str());
+        }
+        return;
+    }
     if (is_load_row(i)) std::snprintf(out, n, "%sLoads this slot.\nProgress since your last save is lost.", at.c_str());
     else if (!saved) std::snprintf(out, n, "Saves to a new slot.\nThe slot in use stays as it is.");
     else if (slot == g_row_active) std::snprintf(out, n, "%sSaves to the slot in use.", at.c_str());
@@ -1118,7 +1526,7 @@ void row_y(int i) {
     if (g_note_open.exchange(true)) return;
     services::swkbdui::Request r;
     r.title = "Fortune's Weave";
-    r.header = "Note for slot " + slot;
+    r.header = is_auto_slot(slot) ? "Note for Auto Save" : ("Note for slot " + slot);
     r.guide = "A name or note for this save";
     r.ok_text = "OK";
     r.initial = initial;
@@ -1148,7 +1556,8 @@ bool rows_close() {
     std::lock_guard<std::mutex> lk(g_mu);
     if (!g_close_list || Clock::now() - g_written_at < std::chrono::milliseconds(300)) return false;
     g_close_list = false;
-    NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)", g_active.c_str());
+    NXLOG_I(kTag, "Save: saved to slot %s, the list closes (it opens again with its rows as they are now)",
+            (g_dedicated_auto && !g_snapshot_target.empty() ? g_snapshot_target : g_active).c_str());
     return true;
 }
 // B on the list, or on a prompt over it: a row picked for Load is forgotten, and one picked for Save unless the game is already saving
@@ -1165,6 +1574,7 @@ void rows_back() {
         }
     }
     g_load_slot.clear();
+    g_load_from_list = false;
     prompt_drop();
 }
 
@@ -1174,14 +1584,14 @@ uint64_t save_root() {
     if (!rd(g_save_item + 0x8, &item_menu) || !item_menu) return 0;
     return rd(item_menu + 0x98, &root) && root ? root : item_menu;
 }
-// The slot becomes the one in use and the game is asked to load its Auto file (what the Continue prompt's Yes does).
+// The slot becomes the one in use (or is cloned into "auto" with dedicated_auto_slot) and the game is asked to load its Auto file.
 void load_now(::Ctx* c, const std::string& slot, uint64_t root, uint64_t seq) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
         g_before_new.clear();
-        set_active(slot);
-        NXLOG_I(kTag, "Load: slot %s in use, asking the main sequence for a load", slot.c_str());
+        if (!prepare_load_slot(slot)) return;
+        NXLOG_I(kTag, "Load: slot %s ready (active %s), asking the main sequence for a load", slot.c_str(), g_active.c_str());
     }
     call(c, g_base + kPendingLoad, {2, 0xffffffffull, 0});
     call(c, g_base + kProcEnd, {root});
@@ -1223,6 +1633,7 @@ uint32_t load_pick(::Ctx* c, int i) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_pending = kPendNone;
         g_load_slot = slot;
+        g_load_from_list = true;
         g_pick_at = Clock::now();
         prompt_drop();
         g_box_slot = slot;
@@ -1233,13 +1644,12 @@ uint32_t load_pick(::Ctx* c, int i) {
     return kPickDialog;
 }
 // A on the title's Continue: what the game's own ACall (0x16d4ae0) does, the Continue prompt for "000/Auto" (0x881540(root, &path, &fn),
-// root = [item+8]'s +0x98 or [item+8] itself, the same function object, answer 12), but with the path "vNNN/Auto" (NNN the slot in use, so
-// the same file) as the Load list does, so that the next "000/Auto" read is the box's and can get the copy. After left / right the slot in
-// use is another playthrough than the one in memory, and the box came up empty (Kai, Dec 6). Yes and No are the game's own (no slot set:
-// prompt_yes leaves the slot in use, prompt_no only drops the copy). False: not available, the game's own ACall runs.
+// root = [item+8]'s +0x98 or [item+8] itself, the same function object, answer 12), but with the path "v<slot>/Auto" as the Load list
+// does, so that the next "000/Auto" read is the box's and can get the copy. With dedicated_auto_slot, g_load_slot is set so prompt_yes
+// clones a chosen manual slot into "auto" before loading. False: not available, the game's own ACall runs.
 bool title_prompt(::Ctx* c, uint64_t item) {
     static const bool save_files = config_get_bool("fefw", "save_prompt_files", true);
-    if (!save_files || !g_prompt_ok || kind_of(item) != kContinue) return false;
+    if ((!save_files && !g_dedicated_auto) || !g_prompt_ok || kind_of(item) != kContinue) return false;
     uint64_t item_menu = 0, root = 0;
     if (!rd(item + 0x8, &item_menu) || !item_menu) return false;
     if (!rd(item_menu + 0x98, &root) || !root) root = item_menu;
@@ -1247,12 +1657,17 @@ bool title_prompt(::Ctx* c, uint64_t item) {
     static uint64_t view[2], fn[6];
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        if (g_root.empty() || !has_save(g_active)) return false;
-        std::snprintf(path, sizeof path, "v%s/Auto", g_active.c_str());
+        const std::string slot = g_dedicated_auto ? loadable() : g_active;
+        if (g_root.empty() || !has_save(slot)) return false;
+        std::snprintf(path, sizeof path, "v%s/Auto", slot.c_str());
         g_pick_at = Clock::now();
         prompt_drop();
-        g_box_slot = g_active;
-        g_prompt_armed = true;
+        g_box_slot = slot;
+        g_prompt_armed = save_files;
+        if (g_dedicated_auto) {
+            g_load_slot = slot;
+            g_load_from_list = false;
+        }
     }
     view[0] = reinterpret_cast<uint64_t>(path), view[1] = std::strlen(path);
     fn[0] = g_base + kVtContinueFn, fn[4] = reinterpret_cast<uint64_t>(fn);
@@ -1260,21 +1675,23 @@ bool title_prompt(::Ctx* c, uint64_t item) {
     c->x[0] = kPickDialog;
     return true;
 }
-// Slot 6 of the Continue prompt's Yes: the slot the Load list asked about becomes the one in use, then the game's own Yes loads it.
+// Slot 6 of the Continue prompt's Yes: prepares the chosen slot (cloning into "auto" with dedicated_auto_slot, or switching active slot),
+// then runs the game's own Yes.
 void prompt_yes(::Ctx* c) {
     bool from_list = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         prompt_drop();
         if (!g_load_slot.empty() && has_save(g_load_slot)) {
-            from_list = true;
+            from_list = g_load_from_list;
             g_pending = kPendNone;
             g_before_new.clear();
-            set_active(g_load_slot);
+            prepare_load_slot(g_load_slot);
             g_hero_trusted = true;      // the name comes back from that slot's save
-            NXLOG_I(kTag, "Load: yes, slot %s in use", g_load_slot.c_str());
+            NXLOG_I(kTag, "Load: yes, slot %s ready (active %s)", g_load_slot.c_str(), g_active.c_str());
         }
         g_load_slot.clear();
+        g_load_from_list = false;
     }
     pass(c, g_base + kPromptYes);
     // On the world map the load the game just asked for waited until the slot list was closed by hand (seen on a PC): close it here.
@@ -1302,6 +1719,7 @@ void prompt_no(::Ctx* c) {
         prompt_drop();
         if (!g_load_slot.empty()) NXLOG_I(kTag, "Load: no, slot %s stays as it is", g_load_slot.c_str());
         g_load_slot.clear();
+        g_load_from_list = false;
     }
     pass(c, g_prompt_no);
 }
@@ -1314,6 +1732,7 @@ uint32_t row_pick(::Ctx* c, int i) {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_close_list) return kPickRefused;      // the rows are out of date until the list opens again
         g_load_slot.clear();
+        g_load_from_list = false;
         g_target = slot;
         g_pending = kPendSave;
         g_deadline = Clock::now() + kPrompt;      // the game's prompt may stay up for a while
@@ -1340,23 +1759,27 @@ void save_acall(::Ctx* c) {
         std::lock_guard<std::mutex> lk(g_mu);
         known = !g_root.empty();
         g_pending = kPendNone;
+        g_snapshot_armed = false;
+        g_delete_slot.clear();
         g_load_slot.clear();
+        g_load_from_list = false;
         if (known) {
-            g_rows = scan();
-            g_load_rows = static_cast<int>(g_rows.size());
-            g_rows.insert(g_rows.begin(), next_free());
+            const std::vector<std::string> existing = scan();
+            g_load_rows_vec = existing;
+            g_save_rows = existing;
+            g_save_rows.insert(g_save_rows.begin(), next_free());
             g_row_active = g_active;
-            g_new_row = g_rows.front();
+            g_new_row = g_save_rows.front();
             g_close_list = false;
         }
     }
     if (known && rd(item + 0x52, &ready) && ready == 1) {
         OptList list;
-        list.pages = g_load_ok && g_load_rows > 0 ? 2 : 1;
+        list.pages = g_load_ok && load_rows() > 0 ? 2 : 1;
         list.titles[0] = "Save";
         list.titles[1] = "Load";
-        list.count = save_rows() + (list.pages == 2 ? g_load_rows : 0);
-        if (list.pages == 1) g_load_rows = 0;
+        list.count = save_rows() + (list.pages == 2 ? load_rows() : 0);
+        if (list.pages == 1) g_load_rows_vec.clear();
         list.page = row_page;
         list.label = row_label;
         list.value = row_value;
@@ -1402,10 +1825,12 @@ uint64_t saveslot_writes() { return g_writes.load(std::memory_order_relaxed); }
 std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target) {
     if (!config_file_path().empty()) return {};   // set_active writes [fefw] save_slot: never into an ini a test left loaded
     std::lock_guard<std::mutex> lk(g_mu);
+    const bool dedicated0 = g_dedicated_auto;
     const Pending pending0 = g_pending;
     const std::string root0 = g_root, active0 = g_active, target0 = g_target;
     const Clock::time_point deadline0 = g_deadline;
     const bool close0 = g_close_list, stale0 = g_global_stale.load(), had0 = g_had_save;
+    g_dedicated_auto = false;
     g_root = root;
     g_active = active;
     g_target = target;
@@ -1413,9 +1838,103 @@ std::string saveslot_save_to_for_tests(const std::string& root, const std::strin
     g_deadline = Clock::now() + std::chrono::minutes(1);
     apply_pending();
     const std::string landed = g_active;
+    g_dedicated_auto = dedicated0;
     g_root = root0, g_active = active0, g_target = target0, g_deadline = deadline0, g_pending = pending0;
     g_close_list = close0, g_global_stale = stale0, g_had_save = had0, g_cache_ok = false;
     return landed;
+}
+std::string saveslot_dedicated_save_for_tests(const std::string& root, const std::string& target, const std::string& new_auto_text,
+                                              std::string* active_after) {
+    if (!config_file_path().empty()) return {};
+    std::lock_guard<std::mutex> lk(g_mu);
+    const bool dedicated0 = g_dedicated_auto, close0 = g_close_list, stale0 = g_global_stale.load(), had0 = g_had_save;
+    const bool snap0 = g_snapshot_armed, bak0 = g_snapshot_bak_done, sync0 = g_snapshot_synced;
+    const Pending pending0 = g_pending;
+    const std::string root0 = g_root, active0 = g_active, target0 = g_target, snap_target0 = g_snapshot_target;
+    const Clock::time_point deadline0 = g_deadline, first0 = g_snapshot_first_at;
+    g_dedicated_auto = true;
+    g_root = root;
+    g_active = kAutoSlot;
+    g_target = target;
+    g_pending = kPendSave;
+    g_deadline = Clock::now() + std::chrono::minutes(1);
+    g_snapshot_armed = false;
+    g_snapshot_bak_done = false;
+    g_snapshot_synced = false;
+    g_snapshot_target.clear();
+    arm_dedicated_snapshot();
+    // Simulate the game writing its new Auto file into the active working slot ("auto") and committing.
+    {
+        std::error_code ec;
+        stdfs::create_directories(dir_of(g_active), ec);
+        std::ofstream f(dir_of(g_active) / "Auto", std::ios::binary | std::ios::trunc);
+        f << new_auto_text;
+    }
+    const std::string landed = finish_dedicated_snapshot();
+    if (active_after) *active_after = g_active;
+    g_dedicated_auto = dedicated0, g_root = root0, g_active = active0, g_target = target0, g_deadline = deadline0, g_pending = pending0;
+    g_snapshot_armed = snap0, g_snapshot_bak_done = bak0, g_snapshot_synced = sync0, g_snapshot_first_at = first0, g_snapshot_target = snap_target0;
+    g_close_list = close0, g_global_stale = stale0, g_had_save = had0, g_cache_ok = false;
+    return landed;
+}
+bool saveslot_dedicated_load_for_tests(const std::string& root, const std::string& slot, std::string* active_after) {
+    if (!config_file_path().empty()) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    const bool dedicated0 = g_dedicated_auto, stale0 = g_global_stale.load(), had0 = g_had_save, stashed0 = g_new_game_stashed;
+    const std::string root0 = g_root, active0 = g_active, title0 = g_title_slot;
+    g_dedicated_auto = true;
+    g_root = root;
+    g_active = kAutoSlot;
+    g_title_slot = slot;
+    g_new_game_stashed = false;
+    const bool ok = prepare_load_slot(slot);
+    if (active_after) *active_after = g_active;
+    g_dedicated_auto = dedicated0, g_root = root0, g_active = active0, g_title_slot = title0;
+    g_global_stale = stale0, g_had_save = had0, g_new_game_stashed = stashed0, g_cache_ok = false;
+    return ok;
+}
+std::string saveslot_dedicated_seed_for_tests(const std::string& root, const std::string& seed_slot) {
+    if (!config_file_path().empty()) return {};
+    std::lock_guard<std::mutex> lk(g_mu);
+    const bool dedicated0 = g_dedicated_auto, had0 = g_had_save;
+    const std::string root0 = g_root, active0 = g_active, seed0 = g_seed_slot, title0 = g_title_slot;
+    g_dedicated_auto = true;
+    g_root = root;
+    g_seed_slot = seed_slot;
+    seed_auto_slot_if_needed();
+    const std::string active = g_active;
+    g_dedicated_auto = dedicated0, g_root = root0, g_active = active0, g_seed_slot = seed0, g_title_slot = title0, g_had_save = had0, g_cache_ok = false;
+    return active;
+}
+bool saveslot_dedicated_newgame_cancel_for_tests(const std::string& root, bool write_new_save) {
+    if (!config_file_path().empty()) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    const bool dedicated0 = g_dedicated_auto, stale0 = g_global_stale.load(), had0 = g_had_save, stashed0 = g_new_game_stashed;
+    const std::string root0 = g_root, active0 = g_active, title0 = g_title_slot;
+    g_dedicated_auto = true;
+    g_root = root;
+    g_active = kAutoSlot;
+    g_new_game_stashed = false;
+    // Stash existing auto as newgame_acall does.
+    const stdfs::path dst = dir_of(kAutoSlot), stash = root_path() / kAutoStashDir;
+    std::error_code ec;
+    if (has_save(kAutoSlot)) {
+        if (stdfs::exists(stash, ec)) move_aside_old(stash, kAutoSlot);
+        ec.clear();
+        stdfs::rename(dst, stash, ec);
+        if (!ec) g_new_game_stashed = true;
+    }
+    stdfs::create_directories(dst, ec);
+    if (write_new_save) {
+        std::ofstream(dst / "Auto", std::ios::binary | std::ios::trunc) << "new game save";
+        archive_stashed_auto();
+    } else {
+        back_to_saved();
+    }
+    const bool ok = has_save(kAutoSlot);
+    g_dedicated_auto = dedicated0, g_root = root0, g_active = active0, g_title_slot = title0;
+    g_global_stale = stale0, g_had_save = had0, g_new_game_stashed = stashed0, g_cache_ok = false;
+    return ok;
 }
 bool saveslot_header(const std::string& file, SaveHeader* out) {
     const SaveInfo v = read_info(stdfs::path(std::u8string(file.begin(), file.end())));
@@ -1428,10 +1947,19 @@ void saveslot_install(uint64_t base) {
     g_base = base;
     g_on = config_get_bool("fefw", "save_slots", true);
     if (!g_on) return;
+    g_dedicated_auto = config_get_bool("fefw", "dedicated_auto_slot", true);
     const std::string slot = config_get_str("fefw", "save_slot", "000");
-    if (slot_name(slot)) g_active = slot;
+    if (manual_slot_name(slot)) {
+        g_seed_slot = slot;
+        if (!g_dedicated_auto) g_active = slot;
+    }
+    if (g_dedicated_auto) {
+        g_active = kAutoSlot;
+        g_title_slot = kAutoSlot;
+    }
     g_notes = config_get_bool("fefw", "save_notes", true);
     services::set_save_path_hook(&path_hook);      // before the game mounts its save data
+    if (g_dedicated_auto) services::set_save_commit_hook(&commit_hook);
 }
 
 // ---- Global follows the slot ([fefw] reread_global) --------------------------------------------------------------------------------------
@@ -1493,6 +2021,13 @@ void global_frame() {
 
 // Main thread, once per frame: hooks the entries once the game's data is there and is the build the addresses are for.
 void saveslot_frame() {
+    if (g_hooked && g_dedicated_auto && save_idle()) {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_snapshot_armed) {
+            if (!g_snapshot_synced && Clock::now() - g_written_at >= std::chrono::milliseconds(100)) finish_dedicated_snapshot();
+            if (g_snapshot_synced || Clock::now() - g_written_at >= std::chrono::milliseconds(100)) g_snapshot_armed = false;
+        }
+    }
     if (g_hooked && g_tc_ok) title_continue_frame();
     if (g_hooked && g_global_ok) global_frame();
     if (g_hooked || g_failed || !g_on || !g_base) return;

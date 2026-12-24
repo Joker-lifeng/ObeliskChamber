@@ -191,6 +191,12 @@ uint64_t saveslot_writes();            // how many writes the game made to its s
 // game's next save write runs it (no game, no mounted save); the slot the save went to (empty, nothing done, while an ini is loaded).
 // The module's own state is put back after.
 std::string saveslot_save_to_for_tests(const std::string& root, const std::string& active, const std::string& target);
+// Tests (games/ObeliskChamber/tests): dedicated auto slot helpers (snapshot on commit, clone on load, seed migration, New Game stash/restore).
+std::string saveslot_dedicated_save_for_tests(const std::string& root, const std::string& target, const std::string& new_auto_text,
+                                              std::string* active_after = nullptr);
+bool saveslot_dedicated_load_for_tests(const std::string& root, const std::string& slot, std::string* active_after = nullptr);
+std::string saveslot_dedicated_seed_for_tests(const std::string& root, const std::string& seed_slot);
+bool saveslot_dedicated_newgame_cancel_for_tests(const std::string& root, bool write_new_save);
 bool save_idle();                     // no save or load of the game is running (ObeliskChamber_saveslot.cpp)
 struct SaveHeader {
     int route = 0, part = 0, chapter = 0, hours = 0, minutes = 0;
