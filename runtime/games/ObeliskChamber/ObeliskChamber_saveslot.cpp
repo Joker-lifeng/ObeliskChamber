@@ -110,6 +110,7 @@ std::string g_active = "000";    // the folder the game's "000" means ("auto" wh
 std::string g_title_slot = "auto"; // dedicated_auto: the slot shown on the title's Continue / Delete Save
 std::string g_before_new;        // the slot in use before New Game moved to an empty one (Continue goes back to it)
 bool g_had_save = false;         // the slot in use was seen with a save: when it has none any more, it was deleted
+bool g_hero_trusted = true;      // hero name in memory belongs to the active playthrough (cleared on New Game)
 Pending g_pending = kPendNone;   // what the game's next write to the save does first
 std::string g_target;
 Clock::time_point g_deadline;
@@ -896,7 +897,6 @@ void apply_pending() {
 // After New Game the string may still hold the playthrough played before it (the game may clear it only at its naming scene): it is
 // trusted again once a save sees it empty or different from what it held at New Game, or after a Continue / Load.
 const auto& kHeroName = g_build.saveslot.kHeroName;
-bool g_hero_trusted = true;
 std::string g_hero_at_new_game;
 std::string hero_in_memory() {
     const uint64_t at = g_base + kHeroName;
